@@ -1,0 +1,12 @@
+{
+  "type": "call",
+  "id": "call-03",
+  "provider": { "key": "openai-compatible", "url": "https://gateway.example/v1", "apiKey": "sk-test-not-real" },
+  "model": "test-model",
+  "messages": [
+    { "role": "user", "content": [{ "type": "text", "text": "checkpoint the conversation" }] }
+  ],
+  "tools": [],
+  "maxOutputTokens": 16384,
+  "providerOptions": { "openai": { "reasoningEffort": "low" } }
+}
