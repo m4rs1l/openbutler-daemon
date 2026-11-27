@@ -583,6 +583,7 @@ impl TurnRunner {
                                                 &state,
                                                 &definition,
                                                 &context,
+                                                &fingerprint,
                                             )
                                             .await
                                         }
@@ -805,8 +806,14 @@ impl TurnRunner {
         state: &SessionState,
         definition: &crate::tool_runtime::pipeline::ToolDefinition,
         context: &ToolCallContext,
+        fingerprint: &str,
     ) -> Option<crate::auto_review::reviewer::Answer> {
         let host = self.host.upgrade()?;
+        // The same call, asked twice, is answered once: only an identical
+        // fingerprint is reused, and an escalation is never cached.
+        if let Some(answer) = host.review_cache().get(fingerprint) {
+            return Some(answer);
+        }
         let (model, timeout) = {
             let guard = host.settings();
             let loaded = guard.as_ref()?;
@@ -849,7 +856,9 @@ impl TurnRunner {
             messages: serde_json::json!([{ "role": "user", "content": document.to_string() }]),
             max_output_tokens: Some(256),
         });
-        Some(crate::auto_review::reviewer::ask(&self.door, call, timeout, gap).await)
+        let answer = crate::auto_review::reviewer::ask(&self.door, call, timeout, gap).await;
+        host.review_cache().put(fingerprint, answer.clone());
+        Some(answer)
     }
 
     /// Drains one door stream into the transcript: the step's outcome,

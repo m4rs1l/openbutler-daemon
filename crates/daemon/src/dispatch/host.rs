@@ -164,6 +164,8 @@ pub struct Host {
     /// restart/stop broadcast). Registered by the server per connection;
     /// the requester is always skipped by pointer identity.
     clients: crate::dispatch::clients::Clients,
+    /// Auto-review's short memory: an identical call is reviewed once.
+    review_cache: std::sync::Arc<crate::auto_review::cache::Cache>,
 }
 
 impl Host {
@@ -190,7 +192,13 @@ impl Host {
             catalog: std::sync::OnceLock::new(),
             catalog_warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             clients: crate::dispatch::clients::Clients::new(),
+            review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
         }
+    }
+
+    /// Auto-review's verdict cache (one per process).
+    pub fn review_cache(&self) -> &std::sync::Arc<crate::auto_review::cache::Cache> {
+        &self.review_cache
     }
 
     /// The live-connection roster host notifications walk.

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A verdict cache for the reviewer: an identical tool call in the same
+  workspace reuses the decision it already got, so a step that repeats the
+  same command is reviewed once. Escalations are never cached - a call that
+  needed a human keeps needing one - and every verdict expires, so a stale
+  decision cannot outlive the context it was made in.
+
 - Denials and the one-shot approval that lifts one (`auto_review/approvals.rs`):
   a denial is remembered by a fingerprint of the call — tool, canonical input,
   workspace — so the same command in the same place is recognised when it comes

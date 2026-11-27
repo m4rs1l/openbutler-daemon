@@ -19,6 +19,7 @@
 //! lands it inherits exactly the [`policy::Judgement::Escalate`] tail.
 
 pub mod approvals;
+pub mod cache;
 pub mod decision;
 pub mod policy;
 pub mod prompt;

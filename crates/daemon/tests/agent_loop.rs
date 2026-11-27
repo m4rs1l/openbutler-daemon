@@ -237,8 +237,16 @@ async fn chat(
         // The batch scenarios answer the first request with one tool call
         // and the second with final text: request count decides the step.
         "auto_review_deny" => {
-            let requests = mock.bodies.lock().unwrap().len();
-            if requests == 1 {
+            // Chat requests only: the review call also lands in `bodies`,
+            // and counting it would shift the script.
+            let chats = mock
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| !body.contains("\"response_format\""))
+                .count();
+            if chats <= 2 {
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     tool_call_chunk(
@@ -2786,21 +2794,25 @@ async fn auto_review_asks_the_reviewer_and_its_deny_stops_the_command() {
     let turn = runner.send(req).await.expect("turn settles");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
 
-    let asked = mock
+    let reviews = mock
         .bodies
         .lock()
         .unwrap()
         .iter()
-        .any(|body| body.contains("response_format"));
-    assert!(asked, "the reviewer must be asked with a schema");
+        .filter(|body| body.contains("response_format"))
+        .count();
+    // Two identical calls, one review: the second step hits the verdict
+    // cache instead of paying for another decision.
+    assert_eq!(reviews, 1, "one review for two identical calls");
 
     let record = saved(&root);
     let conversation = serde_json::to_string(&record.conversation).unwrap_or_default();
     // The call itself carries the command; the *result* decides whether it
     // ran, and a denied result is the proof it did not.
-    assert!(
-        conversation.contains("\"status\":\"denied\""),
-        "the tool result must say denied: {conversation}"
+    assert_eq!(
+        conversation.matches("\"status\":\"denied\"").count(),
+        2,
+        "both identical calls are denied: {conversation}"
     );
     assert!(
         !conversation.contains("\"status\":\"completed\""),

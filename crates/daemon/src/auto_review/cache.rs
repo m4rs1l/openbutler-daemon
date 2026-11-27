@@ -1,0 +1,162 @@
+//! The reviewer's short memory: the same call, asked twice, is answered once.
+//!
+//! A turn that lists a directory ten times should not pay for ten reviews. The
+//! key is the call's fingerprint (tool, canonical input, workspace) — the same
+//! identity the approval store uses — so only an *identical* call is reused;
+//! nothing is inferred from similarity.
+//!
+//! Only definitive answers are kept: an `Allow` or a `Deny`. An escalation is
+//! never cached, because it means "a human has to decide", and asking the same
+//! question again must reach a human again.
+
+use std::collections::{HashMap, VecDeque};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use super::reviewer::Answer;
+
+/// How long a verdict stays valid. Long enough to cover a working turn, short
+/// enough that a stale allow cannot outlive the situation it was granted for.
+pub const DEFAULT_TTL: Duration = Duration::from_secs(600);
+/// How many verdicts are kept; the oldest fall out first.
+pub const DEFAULT_CAPACITY: usize = 256;
+
+struct Entry {
+    answer: Answer,
+    at: Instant,
+}
+
+struct Inner {
+    entries: HashMap<String, Entry>,
+    order: VecDeque<String>,
+}
+
+/// The cache itself. The host owns one for the whole process.
+pub struct Cache {
+    ttl: Duration,
+    capacity: usize,
+    inner: Mutex<Inner>,
+}
+
+impl Cache {
+    /// A cache with the shipped defaults.
+    pub fn new() -> Self {
+        Self::with_limits(DEFAULT_TTL, DEFAULT_CAPACITY)
+    }
+
+    /// A cache with explicit limits (the tests use a short TTL).
+    pub fn with_limits(ttl: Duration, capacity: usize) -> Self {
+        Self {
+            ttl,
+            capacity: capacity.max(1),
+            inner: Mutex::new(Inner {
+                entries: HashMap::new(),
+                order: VecDeque::new(),
+            }),
+        }
+    }
+
+    /// The verdict for this fingerprint, if one is still fresh.
+    pub fn get(&self, fingerprint: &str) -> Option<Answer> {
+        let mut inner = self.lock();
+        let entry = inner.entries.get(fingerprint)?;
+        if entry.at.elapsed() >= self.ttl {
+            inner.entries.remove(fingerprint);
+            inner.order.retain(|key| key != fingerprint);
+            return None;
+        }
+        Some(entry.answer.clone())
+    }
+
+    /// Remembers a definitive verdict. An escalation is dropped on the floor.
+    pub fn put(&self, fingerprint: &str, answer: Answer) {
+        if answer == Answer::Escalate {
+            return;
+        }
+        let mut inner = self.lock();
+        if inner.entries.contains_key(fingerprint) {
+            inner.order.retain(|key| key != fingerprint);
+        }
+        while inner.entries.len() >= self.capacity {
+            let Some(oldest) = inner.order.pop_front() else {
+                break;
+            };
+            inner.entries.remove(&oldest);
+        }
+        inner.order.push_back(fingerprint.to_owned());
+        inner.entries.insert(
+            fingerprint.to_owned(),
+            Entry {
+                answer,
+                at: Instant::now(),
+            },
+        );
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
+        self.inner
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl Default for Cache {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Cache;
+    use crate::auto_review::reviewer::Answer;
+    use std::time::Duration;
+
+    fn allow() -> Answer {
+        Answer::Allow
+    }
+
+    fn deny() -> Answer {
+        Answer::Deny {
+            reason: "not this time".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_verdict_is_reused_until_it_expires() {
+        let cache = Cache::with_limits(Duration::from_millis(60), 8);
+        cache.put("fp", allow());
+        assert_eq!(cache.get("fp"), Some(allow()));
+        std::thread::sleep(Duration::from_millis(90));
+        assert_eq!(cache.get("fp"), None, "an expired verdict is not reusable");
+    }
+
+    #[test]
+    fn an_escalation_is_never_remembered() {
+        let cache = Cache::with_limits(Duration::from_secs(60), 8);
+        cache.put("fp", Answer::Escalate);
+        assert_eq!(cache.get("fp"), None);
+    }
+
+    #[test]
+    fn the_oldest_verdict_falls_out_at_capacity() {
+        let cache = Cache::with_limits(Duration::from_secs(60), 2);
+        cache.put("a", allow());
+        cache.put("b", deny());
+        cache.put("c", allow());
+        assert_eq!(cache.get("a"), None, "the oldest is evicted");
+        assert_eq!(cache.get("b"), Some(deny()));
+        assert_eq!(cache.get("c"), Some(allow()));
+    }
+
+    #[test]
+    fn rewriting_a_key_keeps_one_entry() {
+        let cache = Cache::with_limits(Duration::from_secs(60), 2);
+        cache.put("a", allow());
+        cache.put("a", deny());
+        assert_eq!(cache.get("a"), Some(deny()));
+        // The rewrite must not have left a second slot occupied.
+        cache.put("b", allow());
+        assert_eq!(cache.get("b"), Some(allow()));
+    }
+}
