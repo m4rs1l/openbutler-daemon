@@ -6,7 +6,7 @@
 //! malformed JSON, a breached frame cap, EOF — close this connection only.
 //!
 //! A remote connection passes the admission gate first: its opening frame
-//! must be `login`, `auth`, or the legacy `pair` (`openbutler_protocol::auth` owns the rules and
+//! must be `login` or `auth` (`openbutler_protocol::auth` owns the rules and
 //! the wording), answered before dispatch ever runs. A refused, malformed,
 //! or silent socket is closed — fail closed, so an open port never holds an
 //! unauthenticated connection alive.
@@ -16,16 +16,14 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openbutler_protocol::auth::{
-    self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess, PairSuccess,
-};
+use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
 use openbutler_protocol::{DaemonResponse, FrameDecoder, MAX_DAEMON_FRAME_BYTES};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::mpsc;
 
 use crate::auth::sessions::expires_at_iso;
-use crate::auth::{AdminAccount, AuthError, SessionStore, TokenStore, now_ms};
+use crate::auth::{AdminAccount, AuthError, SessionStore, now_ms};
 use crate::dispatch::{self, Host};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
@@ -354,15 +352,11 @@ async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) 
             }
         }
         FirstFrame::Auth { id, token } => {
-            // A session is the credential this host issues now. The legacy
-            // token store is still consulted so a token minted before the
-            // account existed keeps working during the transition; it goes
-            // away with `daemon token` and `daemon pair`.
+            // A login session is the only remote credential this host issues.
             let admitted = SessionStore::new(data_dir)
                 .verify(token, now_ms())
                 .unwrap_or(None)
-                .is_some()
-                || TokenStore::new(data_dir).verify(token).unwrap_or(false);
+                .is_some();
             if admitted {
                 let result = serde_json::to_value(AuthSuccess {
                     authenticated: true,
@@ -380,36 +374,19 @@ async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) 
                 false
             }
         }
-        FirstFrame::Pair { id, code } => {
-            // The code is consumed only when the token was actually minted;
-            // a store failure must not cost the owner the one-time code.
-            let redeemed = host
-                .pairing()
-                .redeem_with(code, now_ms(), || TokenStore::new(data_dir).mint());
-            match redeemed {
-                None => {
-                    let _ = reply(
-                        outbound,
-                        dispatch::envelope_failure(id, auth_plane::PAIR_FAILED),
-                    )
-                    .await;
-                    false
-                }
-                Some(Ok(minted)) => {
-                    let result = serde_json::to_value(PairSuccess {
-                        token: minted.token,
-                    })
-                    .unwrap_or(Value::Null);
-                    reply(outbound, dispatch::envelope_success(id, result))
-                        .await
-                        .is_ok()
-                }
-                Some(Err(error)) => {
-                    let _ =
-                        reply(outbound, dispatch::envelope_failure(id, &error.to_string())).await;
-                    false
-                }
-            }
+        FirstFrame::Pair { id, .. } => {
+            // Pairing codes belong to the token era: this host issues
+            // credentials through `login` and nothing else. The frame keeps
+            // its wire shape and is refused here.
+            let _ = reply(
+                outbound,
+                dispatch::envelope_failure(
+                    id,
+                    "Pairing codes are not accepted. Sign in with: openbutler connect <host>:<port> <username>",
+                ),
+            )
+            .await;
+            false
         }
         FirstFrame::Refused { id } => {
             let _ = reply(

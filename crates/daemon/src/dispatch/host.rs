@@ -32,7 +32,7 @@ pub fn program_name() -> String {
         .unwrap_or_else(|| env!("CARGO_PKG_NAME").to_owned())
 }
 use crate::agent::TurnExecutor;
-use crate::auth::{PairingCodes, SignInGate};
+use crate::auth::SignInGate;
 use crate::settings::{LoadedSettings, SettingsError, load_settings};
 
 /// The chat this connection has opened. `session.load` records it; the
@@ -68,9 +68,10 @@ pub struct DispatchState {
     /// a process that exits first would lose the answer.
     pub(super) shutdown_after_response: bool,
     /// Whether this connection arrived through the remote TCP door. The
-    /// server sets it for `Admission::Remote`; credential-minting actions
-    /// (`pair.create`, `token.*`) refuse a remote caller — a new contract,
-    /// the source had no gate there.
+    /// server sets it for `Admission::Remote`; identity and process
+    /// actions stay on the host machine even for a signed-in session:
+    /// the account is the trust boundary for content, never for the
+    /// machine credentials.
     pub remote: bool,
 }
 
@@ -116,7 +117,6 @@ pub struct Host {
     started_at: String,
     connected_clients: AtomicU32,
     shutdown: watch::Sender<bool>,
-    pairing: PairingCodes,
     sign_in: SignInGate,
     /// The live settings copy every runtime read goes through. Loaded and
     /// reloaded only by `reload_settings` — one writer for the host.
@@ -177,7 +177,6 @@ impl Host {
             started_at,
             connected_clients: AtomicU32::new(0),
             shutdown,
-            pairing: PairingCodes::new(),
             sign_in: SignInGate::new(),
             settings: RwLock::new(None),
             executor: RwLock::new(None),
@@ -272,12 +271,6 @@ impl Host {
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(fresh);
         Ok(())
-    }
-
-    /// The shared pairing state: `pair.create` issues through it, the
-    /// admission gate redeems through it.
-    pub fn pairing(&self) -> &PairingCodes {
-        &self.pairing
     }
 
     /// The shared sign-in lock: every remote connection counts its failures

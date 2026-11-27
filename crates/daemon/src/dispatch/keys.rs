@@ -5,8 +5,9 @@
 //! source read and wrote `config.yaml` from the CLI process; the store is
 //! the daemon's here, so `keys list` answers display fragments (…tails,
 //! never a key) and `keys add`/`keys remove` are the only writers — and
-//! they are **local-only**, the same credential contract as `token.create`
-//! and `pair.create` (a new gate: the source had none).
+//! session is the trust boundary: a signed-in remote session may write them,
+//! while the credential-free surfaces (`admin.create`, `logs.tail`,
+//! `sessions.prune`) stay local-only.
 //!
 //! Keys arrive in the payload because the masked prompt runs where the
 //! terminal is; they are never echoed back — the answer carries a count.

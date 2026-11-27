@@ -21,8 +21,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `settings.setup`, `keys.add` and `keys.remove` accept a signed-in remote
   session. The admin account is the trust boundary, so a remote admin can
-  configure the host it owns; `admin.create`, `token.*`, `pair.create`,
-  `logs.tail`, `mcp.manage` add and `sessions.prune` stay local-only.
+  configure the host it owns; `admin.create`, `logs.tail`, `mcp.manage` add
+  and `sessions.prune` stay local-only.
 - Component installers (`install.sh`, `install.ps1`): select the release for
   the platform, verify it against `SHA256SUMS`, unpack into
   `~/.openbutler/bin` (`%USERPROFILE%\.openbutler\bin`), run the installed
@@ -912,6 +912,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `workspace_scope.rs`, `tool_output.rs`).
   - Both transport doors sit under `src/server/` (`socket/` for IPC,
     `http/` for the browser surface), each keeping its own authority.
+
+### Removed
+
+- The token-era remote credentials: `openbutler daemon token`
+  (`create`/`list`/`revoke`), `openbutler daemon pair`, and the `token.create`,
+  `token.list`, `token.revoke` and `pair.create` actions. The admin account and
+  its sessions are the only remote identity; a `pair` first frame is answered
+  with the command that works instead.
+
+- The legacy token store and the `auth` fallback that accepted its tokens.
+  `auth` verifies a session minted by `login`, nothing else.
 
 ### Fixed
 

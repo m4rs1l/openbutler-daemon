@@ -1,23 +1,19 @@
-//! Remote admission state: the token store and the one-shot pairing codes.
+//! Remote admission state: the admin account, its sign-in throttle and the
+//! device sessions it mints.
 //!
-//! Ported from the TypeScript `auth-tokens.ts` and the host's `pendingPair`
-//! state (read 2026-11-16). The wire contract for the frames that reach
-//! these lives in `openbutler_protocol::auth`; this module is the daemon
-//! side that actually says yes or no.
+//! The wire contract for the frames that reach these lives in
+//! `openbutler_protocol::auth`; this module is the daemon side that actually
+//! says yes or no.
 
 pub mod account;
-pub mod pair;
 pub mod sessions;
-pub mod store;
 pub mod throttle;
 
 use std::fs;
 use std::path::Path;
 
 pub use account::{AccountSummary, AdminAccount, MIN_PASSWORD_LENGTH};
-pub use pair::PairingCodes;
 pub use sessions::{IssuedSession, SessionStore, SessionSummary};
-pub use store::{Minted, TokenStore, TokenSummary};
 pub use throttle::SignInGate;
 
 /// Everything a credential operation can fail with. The messages are the
@@ -28,20 +24,6 @@ pub enum AuthError {
     /// An I/O failure underneath (the message is the OS's own).
     #[error(transparent)]
     Io(#[from] std::io::Error),
-    /// The store exists but is not JSON.
-    #[error(
-        "The auth token store at {path} is not valid JSON. Fix or delete it to mint a new token."
-    )]
-    StoreNotJson { path: String },
-    /// The store parses but is not a mapping.
-    #[error("The auth token store at {path} must be a JSON object.")]
-    StoreNotObject { path: String },
-    /// The mapping has no `tokens` array.
-    #[error("The auth token store at {path} needs a \"tokens\" array.")]
-    StoreMissingTokens { path: String },
-    /// A record inside `tokens` is missing a required string field.
-    #[error("The auth token store at {path} has a malformed token record.")]
-    StoreMalformedRecord { path: String },
     /// There is no admin account yet.
     #[error(
         "This host has no admin account yet. Create one on the host machine with: openbutler admin create"
@@ -92,12 +74,6 @@ pub enum AuthError {
     /// The OS would not provide entropy for a stored credential.
     #[error("Could not read system entropy for a credential: {0}")]
     Entropy(String),
-    /// The OS would not provide entropy for a pairing code.
-    #[error("Could not read system entropy for a pairing code: {0}")]
-    PairingEntropy(String),
-    /// The pairing state lock is unavailable (a holder panicked).
-    #[error("The pairing state is unavailable.")]
-    PairingUnavailable,
 }
 
 /// The remote admission deadline: a socket that sends nothing is closed, so
@@ -105,11 +81,8 @@ pub enum AuthError {
 /// (TypeScript `REMOTE_AUTH_TIMEOUT_MS = 10_000`.)
 pub const REMOTE_AUTH_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
-/// Pairing codes live five minutes. (`PAIRING_CODE_TTL_MS = 5 * 60_000`.)
-pub(crate) const PAIRING_CODE_TTL_MS: u64 = 5 * 60_000;
-
-/// Epoch milliseconds — the clock `pair.create` and the gate share
-/// (the daemon-wide reading lives in `ledger::now_ms`).
+/// Epoch milliseconds — the clock every credential gate shares (the
+/// daemon-wide reading lives in `ledger::now_ms`).
 pub(crate) fn now_ms() -> u64 {
     crate::ledger::now_ms().max(0) as u64
 }
