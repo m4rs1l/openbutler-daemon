@@ -437,6 +437,8 @@ pub fn sidecar_call(id: &str, provider_key: &str) -> SidecarCall {
         tools: Vec::new(),
         max_output_tokens: None,
         provider_options: None,
+        kind: openbutler_protocol::sidecar::SidecarCallKind::Call,
+        schema: None,
     }
 }
 

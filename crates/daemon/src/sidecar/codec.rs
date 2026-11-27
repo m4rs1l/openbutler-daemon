@@ -13,11 +13,12 @@ use tokio::sync::mpsc;
 use super::{DoorConfig, DoorError};
 
 /// Every event type the door understands today.
-const KNOWN_EVENT_TYPES: [&str; 7] = [
+const KNOWN_EVENT_TYPES: [&str; 8] = [
     "ready",
     "text-delta",
     "reasoning-delta",
     "tool-call",
+    "object",
     "usage",
     "finish",
     "error",

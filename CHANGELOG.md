@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The sidecar door's `review` call kind: one schema-constrained decision
+  (`generateObject`) whose answer arrives as an `object` event, plus the
+  decoder and router support for it. Ordinary calls stay byte-identical — the
+  `kind` key is absent for them — so an older sidecar reads new commands as
+  before. The auto-review judge lands on this next.
+
 - `auto_review`: the deterministic half of the `auto-review` permission mode.
   A policy engine (`auto_review/policy.rs`) proves a call read-only — a bare
   program from a short list, no shell metacharacters, no writing flag — and

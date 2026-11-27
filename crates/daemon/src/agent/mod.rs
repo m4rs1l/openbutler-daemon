@@ -962,6 +962,9 @@ impl TurnRunner {
                             break;
                         }
                         SidecarEvent::Ready { .. } => {}
+                        // A chat step never answers with a structured object;
+                        // the review calls read theirs on their own path.
+                        SidecarEvent::Object { .. } => {}
                     },
                     Some(Err(DoorError::Cancelled)) => {
                         cancelled = true;

@@ -2,7 +2,7 @@
 // step, emit the door's event shapes. The error taxonomy here is the
 // classification the host's retry policy reads.
 
-import { APICallError, isStepCount, streamText } from "ai";
+import { APICallError, generateObject, isStepCount, streamText } from "ai";
 import { jsonSchema } from "@ai-sdk/provider-utils";
 
 import { resolveModel } from "./providers.mjs";
@@ -61,6 +61,74 @@ export function classify(error) {
     status: null,
     retryAfterMs: null,
     message: String(error?.message ?? error),
+  };
+}
+
+/// One schema-constrained decision (the auto-review judge). The SDK asks the
+/// provider for a JSON object that matches `call.schema`; nothing streams,
+/// because the host needs the finished object or nothing.
+export async function runReview(call, { signal, emit }) {
+  const resolved = await resolveModel(call);
+  if (resolved.error) {
+    emit({
+      type: "error",
+      id: call.id,
+      kind: "invalid-request",
+      retryable: false,
+      status: null,
+      retryAfterMs: null,
+      message: resolved.error,
+    });
+    return;
+  }
+  if (call.schema == null) {
+    emit({
+      type: "error",
+      id: call.id,
+      kind: "invalid-request",
+      retryable: false,
+      status: null,
+      retryAfterMs: null,
+      message: "a review call needs a schema",
+    });
+    return;
+  }
+
+  const result = await generateObject({
+    model: resolved.model,
+    messages: call.messages,
+    ...(call.system != null && { system: call.system }),
+    schema: jsonSchema(call.schema),
+    ...(call.maxOutputTokens != null && { maxOutputTokens: call.maxOutputTokens }),
+    ...(call.providerOptions != null && { providerOptions: call.providerOptions }),
+    // Retries belong to the host: a review is one attempt or a refusal.
+    maxRetries: 0,
+    abortSignal: signal,
+  });
+
+  emit({ type: "object", id: call.id, object: result.object });
+  emit({ type: "usage", id: call.id, ...usageFields(result.usage) });
+  emit({
+    type: "finish",
+    id: call.id,
+    finishReason: result.finishReason ?? null,
+    providerMetadata: result.providerMetadata ?? null,
+    responseId: result.response?.id ?? null,
+  });
+}
+
+/// The one usage shape both paths emit (`SidecarEvent::Usage`).
+function usageFields(usage) {
+  return {
+    promptTokens: usage.inputTokens ?? null,
+    completionTokens: usage.outputTokens ?? null,
+    reasoningTokens: usage.outputTokenDetails?.reasoningTokens ?? null,
+    totalTokens: usage.totalTokens ?? null,
+    noCacheTokens: usage.inputTokenDetails?.noCacheTokens ?? null,
+    cacheReadTokens: usage.inputTokenDetails?.cacheReadTokens ?? null,
+    cacheWriteTokens: usage.inputTokenDetails?.cacheWriteTokens ?? null,
+    textTokens: usage.outputTokenDetails?.textTokens ?? null,
+    raw: usage.raw ?? null,
   };
 }
 

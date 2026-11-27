@@ -82,6 +82,7 @@ pub(crate) fn event_id(event: &SidecarEvent) -> Option<&str> {
         SidecarEvent::TextDelta { id, .. }
         | SidecarEvent::ReasoningDelta { id, .. }
         | SidecarEvent::ToolCall { id, .. }
+        | SidecarEvent::Object { id, .. }
         | SidecarEvent::Usage { id, .. }
         | SidecarEvent::Finish { id, .. }
         | SidecarEvent::Error { id, .. } => Some(id),

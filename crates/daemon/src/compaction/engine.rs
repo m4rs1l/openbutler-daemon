@@ -684,6 +684,8 @@ fn build_call(
         tools,
         max_output_tokens: max_output.map(|maximum| maximum.max(0) as u64),
         provider_options: request.provider_options.clone(),
+        kind: openbutler_protocol::sidecar::SidecarCallKind::Call,
+        schema: None,
     }
 }
 

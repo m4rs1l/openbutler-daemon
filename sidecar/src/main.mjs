@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 
 import { PROVIDER_KEYS } from "./providers.mjs";
 import { readCommands, writeEvent } from "./framing.mjs";
-import { classify, runCall } from "./runner.mjs";
+import { classify, runCall, runReview } from "./runner.mjs";
 
 const PROTOCOL_VERSION = 1;
 const controllers = new Map();
@@ -66,7 +66,8 @@ async function handleCall(call) {
   const controller = new AbortController();
   controllers.set(call.id, controller);
   try {
-    await runCall(call, { signal: controller.signal, emit: writeEvent });
+    const run = call.kind === "review" ? runReview : runCall;
+    await run(call, { signal: controller.signal, emit: writeEvent });
   } catch (error) {
     // Setup failures (factory throw, bad schema) land here; an abort is
     // the host's own cancel and answers nothing.
