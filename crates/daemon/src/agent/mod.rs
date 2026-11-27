@@ -564,9 +564,28 @@ impl TurnRunner {
                                     // auto-review could not prove this call safe: ask the
                                     // reviewer. No reviewer, no answer, or an escalation
                                     // falls through to the owner - never to a silent allow.
+                                    let fingerprint = crate::auto_review::approvals::fingerprint(
+                                        definition.name,
+                                        &context.input,
+                                        &context.workspace_root.display().to_string(),
+                                    );
+                                    // `approve` is a retry, not a standing yes: the
+                                    // marker is taken here and gone next time.
                                     let reviewed = if gate_reason == "manual-review" {
-                                        self.review_action(&request, &state, &definition, &context)
+                                        if crate::auto_review::approvals::consume_approval(
+                                            &self.data_root,
+                                            &fingerprint,
+                                        ) {
+                                            Some(crate::auto_review::reviewer::Answer::Allow)
+                                        } else {
+                                            self.review_action(
+                                                &request,
+                                                &state,
+                                                &definition,
+                                                &context,
+                                            )
                                             .await
+                                        }
                                     } else {
                                         None
                                     };
@@ -577,6 +596,26 @@ impl TurnRunner {
                                         Some(crate::auto_review::reviewer::Answer::Deny {
                                             reason,
                                         }) => {
+                                            let input_preview: String = context
+                                                .input
+                                                .to_string()
+                                                .chars()
+                                                .take(200)
+                                                .collect();
+                                            let _ = crate::auto_review::approvals::record_denial(
+                                                &self.data_root,
+                                                crate::auto_review::approvals::Denial {
+                                                    fingerprint: fingerprint.clone(),
+                                                    tool: definition.name.to_owned(),
+                                                    input_preview,
+                                                    workspace: context
+                                                        .workspace_root
+                                                        .display()
+                                                        .to_string(),
+                                                    reason: reason.clone(),
+                                                    denied_at_ms: Utc::now().timestamp_millis(),
+                                                },
+                                            );
                                             push_notice(
                                                 &mut state,
                                                 &turn_id,

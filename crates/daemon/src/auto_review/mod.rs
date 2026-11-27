@@ -18,6 +18,7 @@
 //! never auto-approves something it cannot reason about. When the reviewer
 //! lands it inherits exactly the [`policy::Judgement::Escalate`] tail.
 
+pub mod approvals;
 pub mod decision;
 pub mod policy;
 pub mod prompt;

@@ -9,6 +9,7 @@
 
 mod about;
 mod admin;
+mod approve;
 mod attach;
 mod catalog_pick;
 pub mod clients;
@@ -47,6 +48,7 @@ const PRE_ATTACH: &[&str] = &[
     "catalog.listProviders",
     "catalog.listModels",
     "catalog.listToolModels",
+    "auto_review.approve",
     "usage.report",
     "stop",
     "settings.reload",
@@ -507,6 +509,12 @@ pub fn handle(
         // here: rows, counts and the narrowing sentence are finished on this
         // side of the wire.
         "catalog.listToolModels" => match model_list::list_tool_models(host, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        // The denials auto-review recorded, and the one-shot retry a user may
+        // grant for exactly one of them.
+        "auto_review.approve" => match approve::manage(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },

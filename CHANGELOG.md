@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Denials and the one-shot approval that lifts one (`auto_review/approvals.rs`):
+  a denial is remembered by a fingerprint of the call — tool, canonical input,
+  workspace — so the same command in the same place is recognised when it comes
+  back; `auto_review.approve` lists them numbered and marks one approved, and
+  the gate consumes that marker before asking the reviewer again. A file that
+  stops parsing is moved aside, never trusted half-read.
+
 - An end-to-end pin for the reviewer: a mock provider answers the structured
   request with a decision, and the test asserts the request carried the
   schema, the tool result says `denied`, no `completed` result exists, and the
