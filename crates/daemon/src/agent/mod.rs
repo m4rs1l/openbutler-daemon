@@ -561,49 +561,81 @@ impl TurnRunner {
                             let approval = match assess(&definition, &context) {
                                 GateDecision::AutoApproved => ApprovalOutcome::Approved,
                                 GateDecision::NeedsApproval { gate_reason } => {
-                                    let queue_request = ToolCallRequest {
-                                        request_id: tool_call.call_id.clone(),
-                                        provider_id: request.provider_key.clone(),
-                                        name: tool_call.name.clone(),
-                                        title: None,
-                                        input: tool_call
-                                            .arguments
-                                            .as_object()
-                                            .cloned()
-                                            .unwrap_or_default(),
-                                        effect: serde_json::from_str(definition.effect_json)
-                                            .unwrap_or(ToolEffect {
-                                                change: ToolChange::Unknown,
-                                                data: ToolData::Unknown,
-                                                network: ToolNetwork::Unknown,
-                                                reversible: ToolReversible::Unknown,
-                                                outbound: ToolOutbound::Unknown,
-                                            }),
-                                        timeout_seconds: Some(context.timeout_seconds),
-                                        gate_reason: Some(gate_reason.to_owned()),
+                                    // auto-review could not prove this call safe: ask the
+                                    // reviewer. No reviewer, no answer, or an escalation
+                                    // falls through to the owner - never to a silent allow.
+                                    let reviewed = if gate_reason == "manual-review" {
+                                        self.review_action(&request, &state, &definition, &context)
+                                            .await
+                                    } else {
+                                        None
                                     };
-                                    let outcome = self
-                                        .request_manual_approval(
-                                            &mut state,
-                                            &turn_id,
-                                            queue_request,
-                                            gate_reason,
-                                            request
-                                                .approval_timeout_seconds
-                                                .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECONDS),
-                                        )
-                                        .await;
-                                    if let ApprovalOutcome::TimedOut { seconds } = outcome {
-                                        push_notice(
-                                            &mut state,
-                                            &turn_id,
-                                            &format!(
-                                                "No approval decision within {seconds} seconds; the action was not run."
-                                            ),
-                                            Some(NoticeTone::Warn),
-                                        );
+                                    match reviewed {
+                                        Some(crate::auto_review::reviewer::Answer::Allow) => {
+                                            ApprovalOutcome::Approved
+                                        }
+                                        Some(crate::auto_review::reviewer::Answer::Deny {
+                                            reason,
+                                        }) => {
+                                            push_notice(
+                                                &mut state,
+                                                &turn_id,
+                                                &format!(
+                                                    "Auto-review denied this action: {reason}"
+                                                ),
+                                                Some(NoticeTone::Warn),
+                                            );
+                                            ApprovalOutcome::AutoReviewDenied { reason }
+                                        }
+                                        Some(crate::auto_review::reviewer::Answer::Escalate)
+                                        | None => {
+                                            let queue_request = ToolCallRequest {
+                                                request_id: tool_call.call_id.clone(),
+                                                provider_id: request.provider_key.clone(),
+                                                name: tool_call.name.clone(),
+                                                title: None,
+                                                input: tool_call
+                                                    .arguments
+                                                    .as_object()
+                                                    .cloned()
+                                                    .unwrap_or_default(),
+                                                effect: serde_json::from_str(
+                                                    definition.effect_json,
+                                                )
+                                                .unwrap_or(ToolEffect {
+                                                    change: ToolChange::Unknown,
+                                                    data: ToolData::Unknown,
+                                                    network: ToolNetwork::Unknown,
+                                                    reversible: ToolReversible::Unknown,
+                                                    outbound: ToolOutbound::Unknown,
+                                                }),
+                                                timeout_seconds: Some(context.timeout_seconds),
+                                                gate_reason: Some(gate_reason.to_owned()),
+                                            };
+                                            let outcome = self
+                                                .request_manual_approval(
+                                                    &mut state,
+                                                    &turn_id,
+                                                    queue_request,
+                                                    gate_reason,
+                                                    request.approval_timeout_seconds.unwrap_or(
+                                                        DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+                                                    ),
+                                                )
+                                                .await;
+                                            if let ApprovalOutcome::TimedOut { seconds } = outcome {
+                                                push_notice(
+                                                    &mut state,
+                                                    &turn_id,
+                                                    &format!(
+                                                        "No approval decision within {seconds} seconds; the action was not run."
+                                                    ),
+                                                    Some(NoticeTone::Warn),
+                                                );
+                                            }
+                                            outcome
+                                        }
                                     }
-                                    outcome
                                 }
                             };
                             match ledger.as_mut() {
@@ -719,6 +751,66 @@ impl TurnRunner {
         self.publish_now(&state, Some(&turn_id), None, false);
 
         Ok(TurnReport { turn_id, outcome })
+    }
+
+    /// auto-review's judge: one structured decision before the owner is asked.
+    ///
+    /// `None` means "ask the owner" - no reviewer configured, a door that will
+    /// not take the call, a timeout, or an answer that chose to escalate. The
+    /// review rides the turn's own provider because that key is already in
+    /// hand; a `review` role bound to another provider falls back to the turn's
+    /// model (divergence recorded in the CHANGELOG).
+    async fn review_action(
+        &self,
+        request: &TurnRequest,
+        state: &SessionState,
+        definition: &crate::tool_runtime::pipeline::ToolDefinition,
+        context: &ToolCallContext,
+    ) -> Option<crate::auto_review::reviewer::Answer> {
+        let host = self.host.upgrade()?;
+        let (model, timeout) = {
+            let guard = host.settings();
+            let loaded = guard.as_ref()?;
+            let choice = crate::default_model::resolve_role_model(
+                &loaded.store,
+                host.catalog().as_deref(),
+                &[],
+                "review",
+            );
+            let model = match choice {
+                Some(choice) if choice.provider_id == request.provider_key => choice.model_id,
+                _ => request.model.clone(),
+            };
+            let timeout = loaded
+                .store
+                .auto_review_timeout_seconds
+                .unwrap_or(30)
+                .clamp(5, 600);
+            (model, std::time::Duration::from_secs(timeout))
+        };
+        let effect: Value = serde_json::from_str(definition.effect_json).unwrap_or(Value::Null);
+        let transcript = crate::auto_review::reviewer::transcript(&state.record.conversation);
+        let gap = transcript["dropped"].as_u64().unwrap_or(0) > 0;
+        let document = crate::auto_review::reviewer::document(
+            definition.name,
+            &context.input,
+            &effect,
+            &context.workspace_root.display().to_string(),
+            gap,
+            transcript,
+        );
+        let call = crate::auto_review::request::call(crate::auto_review::request::ReviewCall {
+            id: format!("{}-rv", context.session_id),
+            provider: openbutler_protocol::sidecar::SidecarProvider {
+                key: request.provider_key.clone(),
+                url: request.provider_url.clone(),
+                api_key: request.provider_api_key.clone(),
+            },
+            model,
+            messages: serde_json::json!([{ "role": "user", "content": document }]),
+            max_output_tokens: Some(256),
+        });
+        Some(crate::auto_review::reviewer::ask(&self.door, call, timeout, gap).await)
     }
 
     /// Drains one door stream into the transcript: the step's outcome,

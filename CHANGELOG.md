@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The reviewer call path. When the prover cannot vouch for a call, the turn
+  asks the reviewer: one `review` call over the door with the decision schema,
+  the effect flags the host derived and a labelled transcript tail; the
+  `object` answer is parsed and put through the coherence rules. An allow runs
+  the call, a deny becomes `AutoReviewDenied` with the model's sentence, and
+  everything else (no reviewer, a dead door, a timeout, an incoherent answer)
+  asks the owner. The review rides the turn's own provider because that key is
+  already in hand.
+
 - `auto_review/request.rs`: the review call's one authority. The `SidecarCall`
   it builds is always a `review` with the decision schema and the policy
   system prompt, no tools and no provider options — so the call path, when it
@@ -809,6 +818,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unsafe_code = "forbid"` lint, CI gates, MIT license.
 
 ### Changed
+
+- `auto-review` now actually reviews. The mode used to share one arm with
+  `workspace`; it now proves what it can, asks the reviewer for the rest, and
+  falls back to the owner. A `review` role bound to a different provider than
+  the turn falls back to the turn's model — the divergence is listed here
+  because resolving another provider's key is a separate slice.
 
 - `auto-review` is no longer an alias of `workspace`. Both used to share one
   arm and auto-approve every in-workspace call, so the mode's promise had no

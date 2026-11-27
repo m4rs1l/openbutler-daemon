@@ -22,6 +22,7 @@ pub mod decision;
 pub mod policy;
 pub mod prompt;
 pub mod request;
+pub mod reviewer;
 
 use crate::tool_runtime::pipeline::{GateDecision, ToolCallContext, ToolDefinition};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
