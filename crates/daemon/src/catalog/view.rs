@@ -215,6 +215,18 @@ fn resolve_provider(
     }
 }
 
+/// One catalog model resolved the way the view resolves a registered one:
+/// settings specs beat the catalog per field, and a model the catalog does not
+/// carry is labelled from its spec alone. The `--list-models` walk needs this
+/// per model instead of per registered id.
+pub fn resolve_model_row(
+    model_id: &str,
+    catalog: Option<&CatalogProvider>,
+    spec: Option<&ProviderModelSpec>,
+) -> ResolvedModel {
+    resolve_model(model_id, catalog, spec)
+}
+
 fn resolve_model(
     model_id: &str,
     catalog: Option<&CatalogProvider>,

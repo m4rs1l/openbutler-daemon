@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `catalog.listToolModels`: the `--list-models` answer, composed on the host.
+  It walks the configured providers, keeps the models the catalog marks
+  `tool_call: true` (an absent flag counts only for a settings-only provider
+  that carries a package, the source's `toolCallMode` rule), then applies the
+  substring filter, the 200-row default and the narrowing sentence. The
+  source's help line promised tool-capable models while its table listed
+  every catalog model; the promise is kept here.
+
 - Text continuations carry the stream they belong to (`text` | `reasoning`).
   The patch builder labels each delta from the entry it grows, so a client
   applies the label instead of inferring one from the index; ordinary text

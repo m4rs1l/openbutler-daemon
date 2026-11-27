@@ -18,6 +18,7 @@ pub mod fanout;
 mod host;
 mod keys;
 mod logs_tail;
+mod model_list;
 mod permissions;
 pub(crate) mod schedule;
 mod session_control;
@@ -45,6 +46,7 @@ const PRE_ATTACH: &[&str] = &[
     "config.report",
     "catalog.listProviders",
     "catalog.listModels",
+    "catalog.listToolModels",
     "usage.report",
     "stop",
     "settings.reload",
@@ -83,6 +85,7 @@ const VIEW_ONLY_ACTIONS: &[&str] = &[
     "config.report",
     "catalog.listProviders",
     "catalog.listModels",
+    "catalog.listToolModels",
     "session.list",
     "session.entries-range",
     "session.find-attachment",
@@ -497,6 +500,13 @@ pub fn handle(
             Err(error) => failure(request, error),
         },
         "catalog.listModels" => match catalog_pick::list_models(host, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        // The models a tool-using turn can run on, host-wide and filtered
+        // here: rows, counts and the narrowing sentence are finished on this
+        // side of the wire.
+        "catalog.listToolModels" => match model_list::list_tool_models(host, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
