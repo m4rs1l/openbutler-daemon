@@ -27,7 +27,7 @@ mod sessions_prune;
 mod skills;
 mod usage_report;
 
-pub use host::{DispatchState, Host};
+pub use host::{DispatchState, Host, program_name};
 
 /// Fixed sentences (verbatim): the custodian refusal on load and the miss
 /// every read of an unopened or vanished chat reports.

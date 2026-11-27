@@ -773,6 +773,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- `status` names the running daemon and its version (`build: openbutlerd 0.0.6`)
+  instead of the hardcoded `source`, and reports that version as its build
+  identity. The program name is read from the running executable, so a renamed
+  or forked build reports itself. The value is informational: requests and
+  responses are gated by the wire protocol version, and the client and host
+  wire protocol version, and the client and host version independently.
+
 - Identity is a registry: every entity kind has a prefix and a shape, and one
   validator enforces it. Session ids are `ses-` plus nine Crockford base32
   characters (`ses-CAFEBABE1`) instead of UUIDs, the same nine-character shape

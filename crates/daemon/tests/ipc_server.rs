@@ -133,10 +133,24 @@ async fn status_reports_this_process_over_the_wire() {
     };
     let status: openbutler_protocol::DaemonStatus = serde_json::from_value(result).unwrap();
     assert_eq!(status.pid, std::process::id());
+    // The build line names the daemon that answered and its version: the
+    // client's own version is its own, so this string is informational and is
+    // never compared against the client's. The name comes from the running
+    // executable, which under a test harness is the test binary.
+    let version = env!("CARGO_PKG_VERSION");
     assert_eq!(
         status.build_id,
-        Some(None),
-        "a source run reports buildId as explicit null"
+        Some(Some(version.to_owned())),
+        "the host reports its own build identity"
+    );
+    let expected = format!("{} {version}", openbutler_daemon::dispatch::program_name());
+    assert!(
+        status
+            .lines
+            .iter()
+            .any(|line| line.text.starts_with("build:") && line.text.ends_with(&expected)),
+        "the screen names the running program: {:?}",
+        status.lines
     );
     assert!(status.started_at.ends_with('Z'));
 

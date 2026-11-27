@@ -18,6 +18,19 @@ use openbutler_protocol::runtime::RuntimeViewData;
 use tokio::sync::watch;
 
 use super::fanout::{self, Fanout};
+
+/// The name of the program that is running: the executable's file stem, so a
+/// fork or a renamed binary reports its own name instead of a literal. The
+/// package name is the fallback when the executable cannot be resolved.
+pub fn program_name() -> String {
+    std::env::current_exe()
+        .ok()
+        .and_then(|path| {
+            path.file_stem()
+                .map(|stem| stem.to_string_lossy().into_owned())
+        })
+        .unwrap_or_else(|| env!("CARGO_PKG_NAME").to_owned())
+}
 use crate::agent::TurnExecutor;
 use crate::auth::{PairingCodes, SignInGate};
 use crate::settings::{LoadedSettings, SettingsError, load_settings};
@@ -432,13 +445,15 @@ impl Host {
         // The status screen, composed here: the rows the source printed,
         // label-padded to fourteen columns, with the optional rows only when
         // the host actually reports them. A client prints it.
+        // The row names the daemon that answered and its version: a support
+        // conversation needs both, and the name is read from the running
+        // executable so a renamed or forked build reports itself.
+        let version = env!("CARGO_PKG_VERSION");
         let lines = vec![
             ScreenLine::plain(format!("{:<14} {}", "pid:", std::process::id())),
             ScreenLine::plain(format!("{:<14} {}", "started:", self.started_at)),
             ScreenLine::plain(format!("{:<14} {connected_clients}", "clients:")),
-            // A source run reports an explicit null (contract: null = source
-            // run, absent = older host), and the screen's row says `source`.
-            ScreenLine::plain(format!("{:<14} source", "build:")),
+            ScreenLine::plain(format!("{:<14} {} {version}", "build:", program_name())),
         ];
         DaemonStatus {
             pid: std::process::id(),
@@ -452,9 +467,10 @@ impl Host {
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner())
                 .clone(),
-            // A source run reports an explicit null (contract: null = source
-            // run, absent = older host).
-            build_id: Some(None),
+            // The build identity is informational: the client's own version is
+            // its own, and compatibility is decided by the protocol version on
+            // the wire, never by comparing these strings.
+            build_id: Some(Some(version.to_owned())),
             lines,
         }
     }
@@ -482,5 +498,23 @@ impl Host {
 impl Default for Host {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::program_name;
+
+    #[test]
+    fn the_program_name_is_the_running_executable() {
+        let exe = match std::env::current_exe() {
+            Ok(path) => path,
+            Err(error) => panic!("current exe: {error}"),
+        };
+        let stem = match exe.file_stem() {
+            Some(stem) => stem.to_string_lossy().into_owned(),
+            None => panic!("the executable has a file stem"),
+        };
+        assert_eq!(program_name(), stem);
     }
 }
