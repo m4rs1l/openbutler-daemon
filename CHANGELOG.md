@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- An end-to-end pin for the reviewer: a mock provider answers the structured
+  request with a decision, and the test asserts the request carried the
+  schema, the tool result says `denied`, no `completed` result exists, and the
+  denial sentence reached the transcript. The mock learned to answer a
+  `response_format` request with one JSON body instead of a stream.
+
 - The reviewer call path. When the prover cannot vouch for a call, the turn
   asks the reviewer: one `review` call over the door with the decision schema,
   the effect flags the host derived and a labelled transcript tail; the
@@ -984,6 +990,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `auth` verifies a session minted by `login`, nothing else.
 
 ### Fixed
+
+- The review call sent its document as a JSON object inside `content`, which
+  the SDK reads as text or as parts: every review died with
+  `message.content.map is not a function` and no provider request was ever
+  made. The document now travels as text, and the end-to-end pin fails without
+  this change.
 
 - A turn's opening chunk no longer disappears. Two losses stacked: the
   first publish only seeded the baseline, so a state the client was never

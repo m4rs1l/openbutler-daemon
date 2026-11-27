@@ -807,7 +807,7 @@ impl TurnRunner {
                 api_key: request.provider_api_key.clone(),
             },
             model,
-            messages: serde_json::json!([{ "role": "user", "content": document }]),
+            messages: serde_json::json!([{ "role": "user", "content": document.to_string() }]),
             max_output_tokens: Some(256),
         });
         Some(crate::auto_review::reviewer::ask(&self.door, call, timeout, gap).await)

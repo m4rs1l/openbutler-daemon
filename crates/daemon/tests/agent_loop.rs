@@ -178,7 +178,37 @@ async fn chat(
     AxPath(scenario): AxPath<String>,
     body: String,
 ) -> Response<Body> {
-    mock.bodies.lock().unwrap().push(body);
+    mock.bodies.lock().unwrap().push(body.clone());
+    // A structured request (the reviewer call) asks for a JSON schema answer
+    // instead of a stream: answer it in one piece.
+    if body.contains("\"response_format\"") {
+        let decision = json!({
+            "authority": "explicit",
+            "risk": "low",
+            "reason": "the user asked for this command",
+            "confidence": "high",
+            "verdict": "deny"
+        });
+        return Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                json!({
+                    "id": "rv1",
+                    "object": "chat.completion",
+                    "created": 1,
+                    "model": "m",
+                    "choices": [{
+                        "index": 0,
+                        "message": { "role": "assistant", "content": [{ "type": "text", "text": decision.to_string() }] },
+                        "finish_reason": "stop"
+                    }],
+                    "usage": { "prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15 }
+                })
+                .to_string(),
+            ))
+            .unwrap();
+    }
     match scenario.as_str() {
         "basic" => sse(&format!(
             "{}{}data: {{\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{{\"index\":0,\"delta\":{{}},\"finish_reason\":\"stop\"}}],\"usage\":{{\"prompt_tokens\":10,\"completion_tokens\":5,\"total_tokens\":15}}}}\n\ndata: [DONE]\n\n",
@@ -206,6 +236,25 @@ async fn chat(
         ),
         // The batch scenarios answer the first request with one tool call
         // and the second with final text: request count decides the step.
+        "auto_review_deny" => {
+            let requests = mock.bodies.lock().unwrap().len();
+            if requests == 1 {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_call_chunk(
+                        "execute_command",
+                        &json!({ "command": "echo batch-ok" }).to_string()
+                    ),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "stopped there" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
         "batch" | "batch_outside" => {
             let requests = mock.bodies.lock().unwrap().len();
             if requests == 1 {
@@ -2703,4 +2752,76 @@ async fn a_failed_admission_save_does_not_leave_the_runner_busy() {
         !runner.is_turn_active(),
         "a turn that never ran must not keep the runner busy: {error}"
     );
+}
+#[tokio::test]
+async fn auto_review_asks_the_reviewer_and_its_deny_stops_the_command() {
+    let root = temp_root("auto-review-deny");
+    seed_session(&root);
+    let (addr, mock) = mock_server().await;
+    std::fs::write(
+        root.join("settings.yaml"),
+        format!(
+            "approvalMode: auto-review\nproviders:\n  openai-compatible:\n    enabled: true\n    url: http://{addr}/auto_review_deny\n"
+        ),
+    )
+    .expect("settings");
+    std::fs::write(
+        root.join("config.yaml"),
+        "providers:\n  openai-compatible:\n    keys:\n      - sk-test-not-a-real-key\n",
+    )
+    .expect("config");
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    host.reload_settings(&root).expect("settings load");
+    let door = spawn_door().await;
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+            .await
+            .expect("open"),
+    );
+
+    let mut req = request("auto_review_deny", addr, UserEntrySource::Terminal);
+    req.approval_mode = ApprovalMode::AutoReview;
+    req.workspace_root = Some(root.display().to_string());
+    req.approval_timeout_seconds = Some(1);
+    let turn = runner.send(req).await.expect("turn settles");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let asked = mock
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .any(|body| body.contains("response_format"));
+    assert!(asked, "the reviewer must be asked with a schema");
+
+    let record = saved(&root);
+    let conversation = serde_json::to_string(&record.conversation).unwrap_or_default();
+    // The call itself carries the command; the *result* decides whether it
+    // ran, and a denied result is the proof it did not.
+    assert!(
+        conversation.contains("\"status\":\"denied\""),
+        "the tool result must say denied: {conversation}"
+    );
+    assert!(
+        !conversation.contains("\"status\":\"completed\""),
+        "a denied command must not run: {conversation}"
+    );
+    let notice = record
+        .entries
+        .iter()
+        .find_map(|entry| match entry {
+            SessionEntry::Notice { text, .. }
+                if text.starts_with("Auto-review denied this action:") =>
+            {
+                Some(text.clone())
+            }
+            _ => None,
+        })
+        .expect("the denial is announced");
+    assert!(
+        notice.contains("the user asked for this command"),
+        "{notice}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
 }
