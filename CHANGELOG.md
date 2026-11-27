@@ -9,6 +9,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- One review per step: the calls a step carries are judged in a single
+  request, so the reviewer reads the step as one intent and the host pays for
+  one decision instead of one per call; a step with a single reviewable call
+  keeps the cheaper one-call prompt. A partial list, a duplicate index, or an
+  index outside the step escalates the whole answer. On OpenAI-compatible
+  endpoints the provider request carries the shape in the prompt (the SDK
+  falls back to `json_object` there), so the strict parse on the host side is
+  what enforces it.
+
 - A verdict cache for the reviewer: an identical tool call in the same
   workspace reuses the decision it already got, so a step that repeats the
   same command is reviewed once. Escalations are never cached - a call that

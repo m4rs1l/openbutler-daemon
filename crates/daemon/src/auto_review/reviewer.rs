@@ -108,44 +108,80 @@ pub async fn ask(
     timeout: Duration,
     user_context_gap: bool,
 ) -> Answer {
+    ask_with(door, call, timeout, Answer::Escalate, |object| {
+        interpret_with_gap(object, user_context_gap)
+    })
+    .await
+}
+
+/// Asks for one decision per call in the step. A partial list, a duplicate
+/// index, or a dead door escalates what it cannot vouch for - never a silent
+/// allow.
+pub async fn ask_step(
+    door: &SidecarDoor,
+    call: SidecarCall,
+    timeout: Duration,
+    count: usize,
+    user_context_gap: bool,
+) -> Vec<Answer> {
+    let fallback = vec![Answer::Escalate; count];
+    ask_with(door, call, timeout, fallback, |object| {
+        interpret_step(object, count, user_context_gap)
+    })
+    .await
+}
+
+async fn ask_with<T: Clone>(
+    door: &SidecarDoor,
+    call: SidecarCall,
+    timeout: Duration,
+    fallback: T,
+    interpret: impl Fn(&Value) -> T,
+) -> T {
     let id = call.id.clone();
     let mut stream = match door.call(Lane::Interactive, call).await {
         Ok(stream) => stream,
-        Err(_) => return Answer::Escalate,
+        Err(_) => return fallback,
     };
-    match tokio::time::timeout(timeout, read_object(&mut stream, &id, user_context_gap)).await {
+    match tokio::time::timeout(
+        timeout,
+        read_object(&mut stream, &id, &fallback, &interpret),
+    )
+    .await
+    {
         Ok(answer) => answer,
         Err(_) => {
             // The call outlived its budget: cancel it so the door does not keep
             // a route open for an answer nobody reads.
             stream.cancel().await;
-            Answer::Escalate
+            fallback
         }
     }
 }
 
-async fn read_object(
+async fn read_object<T: Clone>(
     stream: &mut crate::sidecar::CallStream,
     id: &str,
-    user_context_gap: bool,
-) -> Answer {
+    fallback: &T,
+    interpret: &impl Fn(&Value) -> T,
+) -> T {
     loop {
         let Some(item) = stream.next().await else {
-            return Answer::Escalate;
+            return fallback.clone();
         };
         match item {
             Ok(SidecarEvent::Object {
                 id: event_id,
                 object,
             }) if event_id == id => {
-                return interpret_with_gap(&object, user_context_gap);
+                return interpret(&object);
             }
             // The answer already carries its verdict; usage and finish add
             // nothing to the decision.
-            Ok(SidecarEvent::Finish { .. }) => return Answer::Escalate,
-            Ok(SidecarEvent::Error { .. }) => return Answer::Escalate,
+            Ok(SidecarEvent::Finish { .. }) => return fallback.clone(),
+            Ok(SidecarEvent::Error { .. }) => return fallback.clone(),
             Ok(_) => continue,
-            Err(_) => return Answer::Escalate,
+            Err(_) => return fallback.clone(),
         }
     }
 }
@@ -167,6 +203,75 @@ pub fn interpret_with_gap(object: &Value, user_context_gap: bool) -> Answer {
             Err(_) => Answer::Escalate,
         },
     }
+}
+
+/// One call inside a step document: what the reviewer needs to judge it, with
+/// the index its decision has to come back under.
+pub fn call_entry(
+    index: usize,
+    tool: &str,
+    input: &Value,
+    effect: &Value,
+    workspace_root: &str,
+) -> Value {
+    let flags: Vec<&str> = prompt::derive_effect_flags(effect)
+        .iter()
+        .map(|flag| flag.as_str())
+        .collect();
+    json!({
+        "index": index,
+        "tool": tool,
+        "input": input,
+        "workspaceRoot": workspace_root,
+        "effectFlags": flags,
+    })
+}
+
+/// The document a step review reads: every call the step carries plus the one
+/// transcript they share.
+pub fn step_document(calls: Vec<Value>, user_context_gap: bool, transcript: Value) -> Value {
+    json!({
+        "step": { "calls": calls.len() },
+        "calls": calls,
+        "userContextGap": user_context_gap,
+        "transcript": transcript,
+    })
+}
+
+/// One answer per call. A malformed list, a duplicate index, or an index the
+/// schema would not have allowed escalates the whole answer: a partial decision
+/// list cannot be trusted item by item. A call the model simply left out keeps
+/// its escalation.
+pub fn interpret_step(object: &Value, count: usize, user_context_gap: bool) -> Vec<Answer> {
+    let escalate = || vec![Answer::Escalate; count];
+    let Some(map) = object.as_object() else {
+        return escalate();
+    };
+    if map.keys().any(|key| key != "decisions") {
+        return escalate();
+    }
+    let Some(decisions) = map.get("decisions").and_then(Value::as_array) else {
+        return escalate();
+    };
+    let mut answers = escalate();
+    let mut seen = vec![false; count];
+    for decision in decisions {
+        let Some(item) = decision.as_object() else {
+            return escalate();
+        };
+        let Some(index) = item.get("index").and_then(Value::as_u64) else {
+            return escalate();
+        };
+        let index = index as usize;
+        if index >= count || seen[index] {
+            return escalate();
+        }
+        seen[index] = true;
+        let mut copy = item.clone();
+        copy.remove("index");
+        answers[index] = interpret_with_gap(&Value::Object(copy), user_context_gap);
+    }
+    answers
 }
 
 #[cfg(test)]
@@ -231,5 +336,76 @@ mod tests {
         assert_eq!(doc["effectFlags"], json!(["uses-network"]));
         assert_eq!(doc["userContextGap"], false);
         assert_eq!(doc["workspaceRoot"], "/work");
+    }
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::{Answer, interpret_step};
+    use serde_json::json;
+
+    fn decision(index: usize, verdict: &str) -> serde_json::Value {
+        json!({
+            "index": index,
+            "authority": "explicit",
+            "risk": "low",
+            "reason": "the user asked for it",
+            "confidence": "high",
+            "verdict": verdict
+        })
+    }
+
+    #[test]
+    fn each_decision_lands_on_its_own_call() {
+        let answers = interpret_step(
+            &json!({ "decisions": [decision(1, "deny"), decision(0, "allow")] }),
+            2,
+            false,
+        );
+        assert_eq!(answers[0], Answer::Allow);
+        assert!(
+            matches!(answers[1], Answer::Deny { .. }),
+            "{:?}",
+            answers[1]
+        );
+    }
+
+    #[test]
+    fn a_duplicate_index_escalates_the_whole_step() {
+        let answers = interpret_step(
+            &json!({ "decisions": [decision(0, "allow"), decision(0, "allow")] }),
+            2,
+            false,
+        );
+        assert_eq!(answers, vec![Answer::Escalate, Answer::Escalate]);
+    }
+
+    #[test]
+    fn a_missing_decision_leaves_that_call_escalated() {
+        let answers = interpret_step(&json!({ "decisions": [decision(0, "allow")] }), 2, false);
+        assert_eq!(answers, vec![Answer::Allow, Answer::Escalate]);
+    }
+
+    #[test]
+    fn an_index_outside_the_step_escalates_the_whole_step() {
+        let answers = interpret_step(&json!({ "decisions": [decision(3, "allow")] }), 2, false);
+        assert_eq!(answers, vec![Answer::Escalate, Answer::Escalate]);
+    }
+
+    #[test]
+    fn an_unknown_top_level_field_escalates_the_whole_step() {
+        let answers = interpret_step(
+            &json!({ "decisions": [decision(0, "allow")], "extra": 1 }),
+            1,
+            false,
+        );
+        assert_eq!(answers, vec![Answer::Escalate]);
+    }
+
+    #[test]
+    fn the_single_call_answer_is_not_a_step_answer() {
+        // A plain decision has no decisions array: every call escalates.
+        let answers = interpret_step(&decision(0, "allow"), 2, false);
+        assert_eq!(answers, vec![Answer::Escalate, Answer::Escalate]);
     }
 }

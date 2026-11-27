@@ -39,6 +39,16 @@ pub fn call(request: ReviewCall) -> SidecarCall {
     }
 }
 
+/// Builds the call for a step that carries several calls: the same door shape,
+/// with the step schema and the step policy, so one request answers for every
+/// call in the step.
+pub fn step_call(request: ReviewCall, count: usize) -> SidecarCall {
+    let mut call = call(request);
+    call.schema = Some(prompt::step_decision_schema(count));
+    call.system = Some(prompt::step_policy(count));
+    call
+}
+
 #[cfg(test)]
 mod tests {
     use super::{ReviewCall, call};

@@ -173,6 +173,23 @@ fn tool_call_chunk(tool: &str, arguments: &str) -> String {
     }))
 }
 
+/// Several tool calls in one step: the model may ask for a whole batch, so the
+/// mock has to be able to hand the host more than one call at a time.
+fn tool_calls_chunk(calls: &[(&str, &str)]) -> String {
+    let calls: Vec<serde_json::Value> = calls
+        .iter()
+        .enumerate()
+        .map(|(index, (tool, arguments))| {
+            json!({
+                "index": index,
+                "id": format!("call_s{index}"),
+                "function": { "name": tool, "arguments": arguments }
+            })
+        })
+        .collect();
+    chunk(json!({ "tool_calls": calls }))
+}
+
 async fn chat(
     State(mock): State<Mock>,
     AxPath(scenario): AxPath<String>,
@@ -182,13 +199,29 @@ async fn chat(
     // A structured request (the reviewer call) asks for a JSON schema answer
     // instead of a stream: answer it in one piece.
     if body.contains("\"response_format\"") {
-        let decision = json!({
-            "authority": "explicit",
-            "risk": "low",
-            "reason": "the user asked for this command",
-            "confidence": "high",
-            "verdict": "deny"
-        });
+        // A step review asks for one decision per call; a single-call review
+        // asks for one decision. Both answer a body the schema allows.
+        let allow = |index: usize| {
+            json!({
+                "index": index,
+                "authority": "explicit",
+                "risk": "low",
+                "reason": "the user asked for these commands",
+                "confidence": "high",
+                "verdict": "allow"
+            })
+        };
+        let decision = if body.contains("This step carries") {
+            json!({ "decisions": [allow(0), allow(1), allow(2)] })
+        } else {
+            json!({
+                "authority": "explicit",
+                "risk": "low",
+                "reason": "the user asked for this command",
+                "confidence": "high",
+                "verdict": "deny"
+            })
+        };
         return Response::builder()
             .status(StatusCode::OK)
             .header(header::CONTENT_TYPE, "application/json")
@@ -259,6 +292,34 @@ async fn chat(
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     chunk(json!({ "role": "assistant", "content": "stopped there" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
+        // Three different calls in one step: the reviewer must be asked once
+        // for the whole step, not once per call.
+        "auto_review_step" => {
+            let chats = mock
+                .bodies
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|body| !body.contains("\"response_format\""))
+                .count();
+            if chats <= 1 {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_calls_chunk(&[
+                        ("execute_command", "{\"command\":\"echo one\"}"),
+                        ("execute_command", "{\"command\":\"echo two\"}"),
+                        ("execute_command", "{\"command\":\"echo three\"}"),
+                    ]),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "all three ran" })),
                     finish_chunk("stop"),
                 ))
             }
@@ -2836,4 +2897,64 @@ async fn auto_review_asks_the_reviewer_and_its_deny_stops_the_command() {
     );
 
     let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_step_with_three_calls_spends_one_review() {
+    let root = temp_root("auto-review-step");
+    seed_session(&root);
+    let (addr, mock) = mock_server().await;
+    std::fs::write(
+        root.join("settings.yaml"),
+        format!(
+            "approvalMode: auto-review\nproviders:\n  openai-compatible:\n    enabled: true\n    url: http://{addr}/auto_review_step\n"
+        ),
+    )
+    .expect("settings");
+    std::fs::write(
+        root.join("config.yaml"),
+        "providers:\n  openai-compatible:\n    keys:\n      - sk-test-not-a-real-key\n",
+    )
+    .expect("config");
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    host.reload_settings(&root).expect("settings load");
+    let door = spawn_door().await;
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+            .await
+            .expect("open"),
+    );
+
+    let mut req = request("auto_review_step", addr, UserEntrySource::Terminal);
+    req.approval_mode = ApprovalMode::AutoReview;
+    req.workspace_root = Some(root.display().to_string());
+    req.approval_timeout_seconds = Some(1);
+    let turn = runner.send(req).await.expect("turn settles");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let (reviews, asked_for_a_step) = {
+        let bodies = mock.bodies.lock().unwrap();
+        let reviews = bodies
+            .iter()
+            .filter(|body| body.contains("\"response_format\""))
+            .count();
+        let step = bodies
+            .iter()
+            .any(|body| body.contains("This step carries 3 tool calls"));
+        (reviews, step)
+    };
+    assert_eq!(reviews, 1, "one review for a three-call step");
+    assert!(asked_for_a_step, "the step prompt reached the provider");
+
+    let record = saved(&root);
+    let conversation = serde_json::to_string(&record.conversation).unwrap_or_default();
+    assert_eq!(
+        conversation.matches("\"status\":\"completed\"").count(),
+        3,
+        "the step's allow covers all three calls: {conversation}"
+    );
+    assert!(
+        !conversation.contains("\"status\":\"denied\""),
+        "the reviewer allowed the step: {conversation}"
+    );
 }

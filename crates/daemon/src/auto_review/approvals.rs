@@ -147,6 +147,15 @@ pub fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
     write_json(&path, &file).is_ok()
 }
 
+/// Whether a marker is waiting for this fingerprint, without taking it: the
+/// step review skips a call whose marker the loop will lift exactly once.
+pub fn has_approval(data_dir: &Path, fingerprint: &str) -> bool {
+    read_approvals(&approvals_path(data_dir))
+        .approved
+        .iter()
+        .any(|item| item == fingerprint)
+}
+
 fn read_denials(path: &Path) -> DenialFile {
     match std::fs::read_to_string(path) {
         Ok(text) => match serde_json::from_str::<DenialFile>(&text) {

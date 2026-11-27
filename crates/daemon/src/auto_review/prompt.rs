@@ -65,6 +65,50 @@ pub fn decision_schema() -> Value {
     })
 }
 
+/// The decision shape for a step that carries several calls: the same decision,
+/// keyed by the call's index inside the step. The array length is fixed, so a
+/// short answer is a schema violation rather than a silent gap.
+pub fn step_decision_schema(count: usize) -> Value {
+    let mut item = decision_schema();
+    if let Some(properties) = item.get_mut("properties").and_then(Value::as_object_mut) {
+        properties.insert(
+            "index".to_owned(),
+            json!({
+                "type": "integer",
+                "minimum": 0,
+                "maximum": count.saturating_sub(1)
+            }),
+        );
+    }
+    if let Some(required) = item.get_mut("required").and_then(Value::as_array_mut) {
+        required.insert(0, json!("index"));
+    }
+    json!({
+        "type": "object",
+        "properties": {
+            "decisions": {
+                "type": "array",
+                "minItems": count,
+                "maxItems": count,
+                "items": item
+            }
+        },
+        "required": ["decisions"],
+        "additionalProperties": false
+    })
+}
+
+/// The policy a step review reads: the same rules, plus the shape of the
+/// answer. A step is judged as one intent, because what the calls do together
+/// matters as much as each alone.
+pub fn step_policy(count: usize) -> String {
+    format!(
+        "{}\n\n## This step\n\nThis step carries {count} tool calls. Judge them as one intent. Answer one decision per call, keyed by the index field (0 to {}), and leave no call without one.",
+        policy(),
+        count.saturating_sub(1)
+    )
+}
+
 /// One effect fact the host derives from a tool's declaration.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum EffectFlag {
@@ -268,4 +312,44 @@ pub fn confidence_definitions() -> [(&'static str, &'static str); 3] {
             "The verdict is a guess, or the deciding evidence is hidden or contradictory.",
         ),
     ]
+}
+
+#[cfg(test)]
+mod step_tests {
+    use super::{decision_schema, step_decision_schema, step_policy};
+    use serde_json::json;
+
+    #[test]
+    fn the_single_schema_carries_no_index() {
+        let schema = decision_schema();
+        assert!(schema["properties"].get("index").is_none());
+    }
+
+    #[test]
+    fn the_step_schema_fixes_one_decision_per_call() {
+        let schema = step_decision_schema(3);
+        let decisions = &schema["properties"]["decisions"];
+        assert_eq!(decisions["minItems"], json!(3));
+        assert_eq!(decisions["maxItems"], json!(3));
+        let item = &decisions["items"];
+        assert_eq!(item["required"][0], json!("index"));
+        assert_eq!(item["properties"]["index"]["maximum"], json!(2));
+        // The decision itself is unchanged: the step only adds the key.
+        assert_eq!(
+            item["properties"]["verdict"],
+            decision_schema()["properties"]["verdict"]
+        );
+    }
+
+    #[test]
+    fn the_step_policy_names_the_step_and_the_index() {
+        let policy = step_policy(3);
+        assert!(
+            policy.contains("This step carries 3 tool calls"),
+            "{policy}"
+        );
+        assert!(policy.contains("keyed by the index field"), "{policy}");
+        // The rules themselves are the single-call rules.
+        assert!(policy.contains("OpenButler Auto-review"), "{policy}");
+    }
 }
