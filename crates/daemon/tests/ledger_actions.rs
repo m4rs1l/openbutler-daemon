@@ -30,7 +30,7 @@ fn action(request_id: &str, state: ToolActionState) -> ToolActionUpdate {
     ToolActionUpdate {
         request_id: request_id.to_owned(),
         workspace_root: "C:\\work\\proj".to_owned(),
-        session_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+        session_id: "ses-222222222".to_owned(),
         event_id: None,
         provider_id: "host".to_owned(),
         name: "execute_command".to_owned(),

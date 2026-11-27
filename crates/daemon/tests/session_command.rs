@@ -16,7 +16,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{bound_state, pretty_session, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -174,7 +174,7 @@ fn command_routes_stop_with_its_payload_intact() {
     let executor = RecordingExecutor::default();
     host.set_executor(Arc::new(executor.clone()));
     let mut state = bound_state();
-    let id = uuid(1);
+    let id = session_id(1);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -219,7 +219,7 @@ fn command_resolves_compact_to_the_routed_action() {
     let dir = temp_data_dir("cmd-compact");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(2);
+    let id = session_id(2);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 

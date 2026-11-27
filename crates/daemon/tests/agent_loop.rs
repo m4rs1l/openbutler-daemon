@@ -40,7 +40,7 @@ fn temp_root(tag: &str) -> PathBuf {
     dir
 }
 
-const SESSION_ID: &str = "22222222-2222-4222-8222-222222222222";
+const SESSION_ID: &str = "ses-222222222";
 
 /// Seeds an empty session through the real write path (c1a), then the loop
 /// opens it the way the runtime will.

@@ -8,7 +8,7 @@
 
 mod common;
 
-use common::{temp_data_dir, uuid};
+use common::{session_id, temp_data_dir};
 use openbutler_daemon::state::{decode_base64_image, store_attachment, verify_attachment_path};
 
 /// Eight PNG magic bytes plus filler — `imageTypeFromBytes` only sniffs.
@@ -54,7 +54,7 @@ fn decoding_rejects_empty_invalid_and_oversized_payloads() {
 #[test]
 fn storing_is_content_addressed_and_idempotent() {
     let dir = temp_data_dir("attach-store");
-    let session = uuid(9);
+    let session = session_id(9);
     let bytes = png_bytes(64);
 
     let first =
@@ -75,7 +75,7 @@ fn storing_is_content_addressed_and_idempotent() {
 #[test]
 fn storing_refuses_mismatched_declared_types_and_oversized_images() {
     let dir = temp_data_dir("attach-guard");
-    let session = uuid(10);
+    let session = session_id(10);
 
     let jpeg_magic = [0xFF, 0xD8, 0xFF, 0x00];
     assert_eq!(
@@ -107,7 +107,7 @@ fn storing_refuses_mismatched_declared_types_and_oversized_images() {
 #[test]
 fn verification_fails_on_a_tampered_file() {
     let dir = temp_data_dir("attach-verify");
-    let session = uuid(11);
+    let session = session_id(11);
     let stored =
         store_attachment(&dir, &session, &png_bytes(32), "shot.png", "image/png").expect("store");
 
@@ -122,7 +122,7 @@ fn verification_fails_on_a_tampered_file() {
 #[test]
 fn names_are_sanitised_and_extensionless_files_fall_back() {
     let dir = temp_data_dir("attach-name");
-    let session = uuid(12);
+    let session = session_id(12);
     let stored = store_attachment(
         &dir,
         &session,

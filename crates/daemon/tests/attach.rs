@@ -16,7 +16,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{temp_data_dir, uuid, write_session};
+use common::{session_id, temp_data_dir, write_session};
 use openbutler_daemon::dispatch::{DispatchState, Host, fanout::EventSink};
 use openbutler_protocol::envelope::DaemonEvent;
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -68,7 +68,7 @@ fn failure_text(response: DaemonResponse) -> String {
 
 /// Seeds one readable chat record and returns its id.
 fn seed_chat(data_dir: &Path) -> String {
-    let id = "33333333-3333-4333-8333-333333333333".to_owned();
+    let id = "ses-333333333".to_owned();
     let body = json!({
         "version": 1,
         "id": id,
@@ -671,8 +671,8 @@ fn a_read_only_connection_may_read_but_not_send() {
 #[test]
 fn an_attached_session_list_scopes_to_the_bound_workspace() {
     let dir = temp_data_dir("gate-list-scope");
-    let chat_a = common::uuid(1);
-    let chat_b = common::uuid(2);
+    let chat_a = common::session_id(1);
+    let chat_b = common::session_id(2);
     common::write_session(
         &dir,
         &chat_a,
@@ -735,8 +735,8 @@ fn an_attached_session_list_scopes_to_the_bound_workspace() {
 #[test]
 fn session_load_rebinds_the_connection_to_the_loaded_chat() {
     let dir = temp_data_dir("gate-rebind");
-    let chat_a = common::uuid(3);
-    let chat_b = common::uuid(4);
+    let chat_a = common::session_id(3);
+    let chat_b = common::session_id(4);
     common::write_session(
         &dir,
         &chat_a,
@@ -821,7 +821,7 @@ fn seed_schedule(dir: &Path, id: &str, workspace_root: &str) {
             name: "Variant-ladder schedule".to_owned(),
             enabled: true,
             workspace_root: workspace_root.to_owned(),
-            origin_session_id: "00000000-0000-4000-8000-000000000001".to_owned(),
+            origin_session_id: "ses-CSTDN0001".to_owned(),
             instruction: "Report the result.".to_owned(),
             trigger: openbutler_daemon::state::schedules::ScheduleTrigger {
                 adapter: "interval".to_owned(),
@@ -912,8 +912,8 @@ fn the_custodian_gate_runs_before_the_worker_gates() {
                     "workspaceRoot",
                     json!(dir.join("custodian").to_string_lossy()),
                 ),
-                ("workerSessionId", json!(uuid(1))),
-                ("runningWorkerOf", json!(uuid(2))),
+                ("workerSessionId", json!(session_id(1))),
+                ("runningWorkerOf", json!(session_id(2))),
             ],
         ),
     );
@@ -970,8 +970,8 @@ fn two_worker_view_modes_are_refused() {
         request(
             "v5",
             &[
-                ("workerSessionId", json!(uuid(1))),
-                ("runningWorkerOf", json!(uuid(2))),
+                ("workerSessionId", json!(session_id(1))),
+                ("runningWorkerOf", json!(session_id(2))),
             ],
         ),
     );
@@ -991,7 +991,7 @@ fn a_worker_view_cannot_open_an_isolated_session() {
         request(
             "v6",
             &[
-                ("workerSessionId", json!(uuid(1))),
+                ("workerSessionId", json!(session_id(1))),
                 ("isolatedSession", json!(true)),
             ],
         ),
@@ -1015,7 +1015,7 @@ fn a_worker_view_cannot_open_a_schedule() {
         request(
             "v7",
             &[
-                ("workerSessionId", json!(uuid(1))),
+                ("workerSessionId", json!(session_id(1))),
                 ("scheduleId", json!("sched-1")),
             ],
         ),
@@ -1080,7 +1080,7 @@ fn a_worker_id_without_a_worker_record_is_refused() {
         &host,
         &dir,
         &mut state,
-        request("v10", &[("workerSessionId", json!(uuid(1)))]),
+        request("v10", &[("workerSessionId", json!(session_id(1)))]),
     );
     assert_eq!(
         failure_text(response),
@@ -1118,7 +1118,7 @@ fn a_running_worker_view_needs_a_running_worker() {
         &host,
         &dir,
         &mut state,
-        request("v12", &[("runningWorkerOf", json!(uuid(1)))]),
+        request("v12", &[("runningWorkerOf", json!(session_id(1)))]),
     );
     assert_eq!(
         failure_text(response),

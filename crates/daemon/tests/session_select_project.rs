@@ -15,7 +15,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{bound_state, pretty_session, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -176,7 +176,7 @@ fn select_project_guards_the_active_chat_and_a_started_chat() {
     );
 
     // A chat that already carries a user message refuses the binding.
-    let started = uuid(9);
+    let started = session_id(9);
     write_session(
         &dir,
         &started,

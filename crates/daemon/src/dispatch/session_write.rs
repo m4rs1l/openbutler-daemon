@@ -240,7 +240,7 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path) -> SessionRecord {
         meta: SessionMeta {
             project: None,
             version: 1,
-            id: uuid::Uuid::new_v4().to_string(),
+            id: crate::id::SESSION.mint(),
             title: "New session".to_owned(),
             created_at: now.clone(),
             updated_at: now.clone(),

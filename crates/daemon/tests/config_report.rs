@@ -93,7 +93,7 @@ fn host_over(dir: &Path) -> Host {
 fn seed_usage(dir: &Path, provider: &str, model: &str, at_ms: i64) {
     let mut ledger = LedgerWriter::open(dir).expect("ledger opens");
     let usage = UsageInput {
-        session_id: "11111111-1111-4111-8111-111111111111".to_owned(),
+        session_id: "ses-111111111".to_owned(),
         event_id: None,
         run_kind: "chat",
         workspace_root: None,

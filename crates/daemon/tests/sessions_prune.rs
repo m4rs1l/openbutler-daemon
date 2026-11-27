@@ -18,9 +18,9 @@ use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
 const OLD: u64 = 1_577_934_245; // 2020-01-02T03:04:05Z, the row's UTC date
-const CUSTODIAN: &str = "00000000-0000-4000-8000-000000000000";
-const OLD_ID: &str = "11111111-1111-4111-8111-111111111111";
-const FRESH_ID: &str = "22222222-2222-4222-8222-222222222222";
+const CUSTODIAN: &str = "ses-CSTDN0000";
+const OLD_ID: &str = "ses-111111111";
+const FRESH_ID: &str = "ses-222222222";
 
 fn old_moment() -> SystemTime {
     UNIX_EPOCH + Duration::from_secs(OLD)

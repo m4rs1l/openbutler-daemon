@@ -8,7 +8,7 @@ use crate::shape::is_absolute_path;
 
 /// The machine custodian is an internal session, not a chat: reserved id on
 /// every install, never listed, never removable.
-pub const CUSTODIAN_SESSION_ID: &str = "00000000-0000-4000-8000-000000000000";
+pub const CUSTODIAN_SESSION_ID: &str = "ses-CSTDN0000";
 
 /// The sessions root inside a data directory.
 pub fn sessions_directory(data_root: &Path) -> PathBuf {
@@ -24,31 +24,11 @@ pub fn session_directory(data_root: &Path, id: &str) -> Result<PathBuf, StateErr
     Ok(sessions_directory(data_root).join(id))
 }
 
-/// Session id shape: 8-4-4-4-12 hex,
-/// version nibble 1–8, variant `[89ab]`, case-insensitive.
+/// Session id shape: the registry's `ses-` kind - the prefix plus nine
+/// Crockford base32 characters. Legacy UUID sessions are not accepted: the
+/// short form is the only shape this build writes or reads.
 pub fn is_session_id(value: &str) -> bool {
-    let bytes = value.as_bytes();
-    if bytes.len() != 36 {
-        return false;
-    }
-    let groups: [&[u8]; 5] = [
-        &bytes[0..8],
-        &bytes[9..13],
-        &bytes[14..18],
-        &bytes[19..23],
-        &bytes[24..36],
-    ];
-    if bytes[8] != b'-' || bytes[13] != b'-' || bytes[18] != b'-' || bytes[23] != b'-' {
-        return false;
-    }
-    if !groups
-        .iter()
-        .all(|group| group.iter().all(u8::is_ascii_hexdigit))
-    {
-        return false;
-    }
-    matches!(bytes[14], b'1'..=b'8')
-        && matches!(bytes[19].to_ascii_lowercase(), b'8' | b'9' | b'a'..=b'b')
+    crate::id::SESSION.matches(value)
 }
 
 /// Path equality: lexical resolution of

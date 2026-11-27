@@ -221,7 +221,7 @@ mod tests {
     #[test]
     fn a_record_that_changed_after_selection_is_left_alone() {
         let root = std::env::temp_dir().join(format!("prune-identity-{}", std::process::id()));
-        let id = "33333333-3333-4333-8333-333333333333";
+        let id = "ses-333333333";
         let folder = root.join("sessions").join(id);
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{id}.json"));
@@ -245,7 +245,7 @@ mod tests {
     #[test]
     fn a_record_whose_size_changed_is_left_alone() {
         let root = std::env::temp_dir().join(format!("prune-size-{}", std::process::id()));
-        let id = "44444444-4444-4444-8444-444444444444";
+        let id = "ses-444444444";
         let folder = root.join("sessions").join(id);
         fs::create_dir_all(&folder).unwrap();
         let path = folder.join(format!("{id}.json"));

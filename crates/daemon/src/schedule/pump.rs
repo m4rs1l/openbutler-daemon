@@ -355,7 +355,7 @@ fn persistent_session_id(
     {
         return Ok(session_id);
     }
-    let session_id = uuid::Uuid::new_v4().to_string();
+    let session_id = crate::id::SESSION.mint();
     writer
         .set_state(&state_key, &session_id)
         .map_err(|error| error.to_string())?;

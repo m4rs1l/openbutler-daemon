@@ -54,14 +54,7 @@ impl AskChannel {
     /// queue → wake the turn's publish select → wait; a stop that wins
     /// the race clears the entry (the source's stop handler, L1259).
     async fn queue_and_wait(&self, text: String, options: Option<Vec<String>>) -> Option<String> {
-        let question_id = format!(
-            "question-{}-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|since| since.as_millis())
-                .unwrap_or(0),
-            &Uuid::new_v4().to_string()[..6]
-        );
+        let question_id = crate::id::QUESTION.mint();
         let (sender, receiver) = tokio::sync::oneshot::channel();
         *self
             .question

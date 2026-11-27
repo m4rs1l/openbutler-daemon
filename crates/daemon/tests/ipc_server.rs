@@ -10,7 +10,7 @@ use std::path::Path;
 use std::sync::Arc;
 use std::time::Duration;
 
-use common::{pretty_session, temp_data_dir, uuid, write_session};
+use common::{pretty_session, session_id, temp_data_dir, write_session};
 use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server;
 use openbutler_protocol::{DAEMON_PROTOCOL_VERSION, DaemonResponse, validate_response};
@@ -153,7 +153,7 @@ async fn status_reports_this_process_over_the_wire() {
 #[tokio::test]
 async fn session_list_returns_summaries_from_disk() {
     let data_dir = temp_data_dir("ipc-list");
-    let id = uuid(21);
+    let id = session_id(21);
     write_session(
         &data_dir,
         &id,
@@ -233,7 +233,7 @@ async fn unknown_action_is_a_failure_response() {
     // A bound connection is required for an unknown action to even reach
     // the switch: an unattached frame is refused by the workspaceKey
     // gate first (daemon-host.ts L3478 precedes the L359 default arm).
-    let chat = uuid(7);
+    let chat = session_id(7);
     write_session(
         &data_dir,
         &chat,

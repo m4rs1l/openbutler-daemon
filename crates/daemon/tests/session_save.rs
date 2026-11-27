@@ -32,7 +32,7 @@ fn record_json(entries: &str, conversation: &str) -> String {
     format!(
         r#"{{
   "version": 1,
-  "id": "11111111-1111-4111-8111-111111111111",
+  "id": "ses-111111111",
   "title": "A session",
   "createdAt": "2026-01-01T00:00:00.000Z",
   "updatedAt": "2026-01-02T00:00:00.000Z",
@@ -143,8 +143,7 @@ fn a_session_without_user_entries_is_skipped_unless_allowed() {
 #[test]
 fn an_invalid_session_is_refused_with_the_source_message() {
     let root = temp_root("invalid");
-    let json = record_json(WITH_USER, CONVERSATION)
-        .replace("11111111-1111-4111-8111-111111111111", "not-a-uuid");
+    let json = record_json(WITH_USER, CONVERSATION).replace("ses-111111111", "not-a-uuid");
     let record = parse_record(&json).expect("record parses");
 
     let error = save_session(&root, &record, false).expect_err("id is invalid");

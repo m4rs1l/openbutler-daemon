@@ -93,7 +93,7 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
         workspace.to_path_buf(),
         workspace.join("scratch"),
         workspace.to_path_buf(),
-        "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_owned(),
+        "ses-AAAAAAAAA".to_owned(),
         None,
     )
     .expect("plain input carries no timeout field")

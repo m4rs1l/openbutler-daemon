@@ -773,6 +773,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Identity is a registry: every entity kind has a prefix and a shape, and one
+  validator enforces it. Session ids are `ses-` plus nine Crockford base32
+  characters (`ses-CAFEBABE1`) instead of UUIDs, the same nine-character shape
+  covers devices, schedules, attachments, approvals, questions and ledger
+  events, and log records take `log-` plus sixteen mixed-case characters.
+  Crockford drops `I`, `L`, `O` and `U`, so `0`/`O` and `1`/`I` cannot be
+  confused, and uppercase-only session ids survive case-insensitive file
+  systems. Legacy UUID session ids are no longer accepted: the short form is
+  the only shape this build writes or reads.
+
 - `status` no longer prints a workspace count. The number was a legacy screen
   value nothing computed; the status reports the pid, the start time, the
   connected clients and the rows the host actually knows.

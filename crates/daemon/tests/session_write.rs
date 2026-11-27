@@ -18,7 +18,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{bound_state, pretty_session, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -144,7 +144,7 @@ fn new_refuses_while_the_current_chat_runs() {
     *executor.busy.lock().unwrap() = true;
     host.set_executor(Arc::new(executor));
     let mut state = bound_state();
-    let id = uuid(1);
+    let id = session_id(1);
     write_session(&dir, &id, &pretty_session(&id, None, "Busy chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -250,7 +250,7 @@ fn add_entry_rejects_malformed_entries_with_the_source_messages() {
     let dir = temp_data_dir("sw-entry-bad");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(2);
+    let id = session_id(2);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -288,7 +288,7 @@ fn add_entry_appends_a_notice_immediately() {
     let dir = temp_data_dir("sw-entry-notice");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(3);
+    let id = session_id(3);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -330,7 +330,7 @@ fn add_entry_gates_everything_but_notices_on_a_view_only_chat() {
     let dir = temp_data_dir("sw-entry-view");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(4);
+    let id = session_id(4);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
     state.read_only = true;
@@ -371,7 +371,7 @@ fn save_reasoning_persists_with_the_chat() {
     let dir = temp_data_dir("sw-reasoning");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(5);
+    let id = session_id(5);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -411,7 +411,7 @@ fn save_reasoning_validates_the_variant_id() {
     let dir = temp_data_dir("sw-reasoning-bad");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(6);
+    let id = session_id(6);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -432,7 +432,7 @@ fn save_show_reasoning_toggles_with_the_chat() {
     let dir = temp_data_dir("sw-show");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(7);
+    let id = session_id(7);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
 
@@ -514,7 +514,7 @@ fn flush_passes_for_an_open_chat_and_reports_a_missing_one() {
     let dir = temp_data_dir("sw-flush");
     let host = Host::new();
     let mut state = bound_state();
-    let id = uuid(8);
+    let id = session_id(8);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
 
     let response = call(&host, &dir, &mut state, request("1", "session.flush", &[]));

@@ -214,7 +214,11 @@ async fn a_queued_schedule_event_runs_in_the_background_session_and_delivers() {
         .expect("state read")
         .expect("mapped session id");
     assert_eq!(target, &mapped);
-    assert_eq!(mapped.len(), 36, "a UUID session id: {mapped}");
+    assert!(
+        openbutler_daemon::id::SESSION.matches(&mapped),
+        "a registry session id: {mapped}"
+    );
+    assert_eq!(mapped.len(), 13, "ses- plus nine characters: {mapped}");
     let path = record_path(&data_dir, &mapped).expect("record path");
     let record = state::read_session_record(&path, &mapped).expect("background record");
     assert_eq!(
@@ -288,7 +292,7 @@ async fn a_failed_turn_marks_the_event_failed_with_the_turn_error() {
 async fn the_origin_session_wins_when_it_is_alive() {
     let data_dir = temp_data_dir("origin");
     let workspace = temp_data_dir("origin-ws");
-    let schedule = daily_schedule("abc123", &workspace, "00000000-0000-4000-8000-000000000001");
+    let schedule = daily_schedule("abc123", &workspace, "ses-CSTDN0001");
     state::schedules::save(&data_dir, &[schedule]).expect("save");
     let writer = LedgerWriter::open(&data_dir).expect("ledger");
     let event_id = queue_event(&writer, "abc123", json!({}));
@@ -298,7 +302,7 @@ async fn the_origin_session_wins_when_it_is_alive() {
         .origins_alive
         .lock()
         .unwrap()
-        .push("00000000-0000-4000-8000-000000000001".to_owned());
+        .push("ses-CSTDN0001".to_owned());
     let host = Host::new();
     host.reload_settings(&data_dir).expect("settings load");
     host.set_executor(executor.clone());
@@ -311,7 +315,7 @@ async fn the_origin_session_wins_when_it_is_alive() {
     assert_eq!(spawned.len(), 1);
     // The report appears where the schedule was asked for — no
     // provenance note, because the origin still exists.
-    assert_eq!(spawned[0].0, "00000000-0000-4000-8000-000000000001");
+    assert_eq!(spawned[0].0, "ses-CSTDN0001");
     assert!(
         !spawned[0].1.starts_with("Created in session"),
         "text = {:?}",

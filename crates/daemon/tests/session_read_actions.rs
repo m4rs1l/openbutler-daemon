@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{bound_state, pretty_session, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_protocol::payload::require_string;
 use openbutler_protocol::session::read::{InlineAttachment, load_session_id};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -97,7 +97,7 @@ fn session_with_attachments(id: &str) -> String {
 #[test]
 fn load_returns_the_saved_record_with_meta_and_entries() {
     let dir = temp_data_dir("load-view");
-    let id = uuid(1);
+    let id = session_id(1);
     write_session(&dir, &id, &pretty_session(&id, None, "A chat", true));
 
     let host = Host::new();
@@ -120,7 +120,7 @@ fn load_returns_the_saved_record_with_meta_and_entries() {
 #[test]
 fn load_answers_a_tail_window_with_markers() {
     let dir = temp_data_dir("load-window");
-    let id = uuid(3);
+    let id = session_id(3);
     let texts: Vec<String> = (0..250).map(|index| format!("m{index:03}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
@@ -145,7 +145,7 @@ fn load_answers_a_tail_window_with_markers() {
 #[test]
 fn load_honors_an_explicit_entries_window() {
     let dir = temp_data_dir("load-window-explicit");
-    let id = uuid(4);
+    let id = session_id(4);
     let texts: Vec<String> = (0..120).map(|index| format!("m{index:03}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
@@ -184,7 +184,7 @@ fn load_honors_an_explicit_entries_window() {
 #[test]
 fn load_refuses_an_invalid_entries_window() {
     let dir = temp_data_dir("load-window-bad");
-    let id = uuid(5);
+    let id = session_id(5);
     write_session(&dir, &id, &pretty_session(&id, None, "A chat", true));
     let host = Host::new();
     let mut state = bound_state();
@@ -209,7 +209,7 @@ fn load_refuses_an_invalid_entries_window() {
 #[test]
 fn the_windowed_load_feeds_entries_range_for_the_rest() {
     let dir = temp_data_dir("load-window-range");
-    let id = uuid(6);
+    let id = session_id(6);
     let texts: Vec<String> = (0..120).map(|index| format!("m{index:03}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
     let host = Host::new();
@@ -279,7 +279,7 @@ fn load_reports_an_unknown_chat_as_not_found() {
         &host,
         &dir,
         &mut state,
-        request("r1", "session.load", &[("sessionId", json!(uuid(9)))]),
+        request("r1", "session.load", &[("sessionId", json!(session_id(9)))]),
     ));
     assert_eq!(error, "Chat not found.");
 }
@@ -322,7 +322,7 @@ fn load_validates_the_payload_with_the_fixed_wording() {
 #[test]
 fn range_pages_the_chat_this_connection_loaded() {
     let dir = temp_data_dir("range-pages");
-    let id = uuid(2);
+    let id = session_id(2);
     let texts: Vec<String> = (0..120).map(|index| format!("m{index:03}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
@@ -393,7 +393,7 @@ fn range_without_a_loaded_chat_is_not_found() {
 #[test]
 fn range_validates_limit_and_before_with_the_fixed_wording() {
     let dir = temp_data_dir("range-validate");
-    let id = uuid(3);
+    let id = session_id(3);
     let texts: Vec<String> = (0..5).map(|index| format!("m{index}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
     let host = Host::new();
@@ -428,8 +428,8 @@ fn range_validates_limit_and_before_with_the_fixed_wording() {
 #[test]
 fn range_follows_the_last_loaded_chat_on_the_same_connection() {
     let dir = temp_data_dir("range-switch");
-    let first = uuid(4);
-    let second = uuid(5);
+    let first = session_id(4);
+    let second = session_id(5);
     let first_texts: Vec<String> = (0..120).map(|index| format!("a{index:03}")).collect();
     let second_texts: Vec<String> = (0..10).map(|index| format!("b{index:03}")).collect();
     write_session(&dir, &first, &session_with_entries(&first, &first_texts));
@@ -465,7 +465,7 @@ fn range_follows_the_last_loaded_chat_on_the_same_connection() {
 #[test]
 fn find_attachment_resolves_inline_images_and_nulls_everything_else() {
     let dir = temp_data_dir("find-attachment");
-    let id = uuid(6);
+    let id = session_id(6);
     write_session(&dir, &id, &session_with_attachments(&id));
 
     let host = Host::new();
@@ -575,7 +575,7 @@ fn payload_entry_points_stay_re_exported() {
 #[test]
 fn loading_the_current_chat_skips_the_busy_gate() {
     let dir = temp_data_dir("load-shortcut");
-    let id = uuid(1);
+    let id = session_id(1);
     write_session(&dir, &id, &pretty_session(&id, None, "Busy chat", true));
     let host = Host::new();
     let executor = common::RecordingExecutor::default();
@@ -604,8 +604,8 @@ fn loading_the_current_chat_skips_the_busy_gate() {
 #[test]
 fn switching_away_from_a_running_chat_is_refused() {
     let dir = temp_data_dir("load-busy");
-    let current = uuid(1);
-    let other = uuid(2);
+    let current = session_id(1);
+    let other = session_id(2);
     write_session(
         &dir,
         &current,

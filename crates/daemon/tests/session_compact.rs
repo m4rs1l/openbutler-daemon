@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use common::{bound_state, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::executor::DoorExecutor;
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
@@ -120,7 +120,7 @@ fn seed_chat(dir: &Path) -> String {
         "providers:\n  mock:\n    keys:\n      - sk-test-key\n",
     )
     .unwrap();
-    let id = uuid(7);
+    let id = session_id(7);
     let body = format!(
         "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"title\": \"compact chat\",\n  \"createdAt\": \"2026-11-18T00:00:00.000Z\",\n  \"updatedAt\": \"2026-11-18T00:00:00.000Z\",\n  \"providerId\": \"mock\",\n  \"modelId\": \"test-model\",\n  \"contextTokens\": 12345,\n  \"workspaceRoot\": \"work/chat\",\n  \"entries\": [\n    {{\n      \"kind\": \"user\",\n      \"text\": \"start the work\",\n      \"source\": \"terminal\",\n      \"turnId\": \"turn-1\"\n    }},\n    {{\n      \"kind\": \"assistant\",\n      \"text\": \"working on it\"\n    }}\n  ],\n  \"conversation\": [\n    {{ \"role\": \"user\", \"content\": \"start the work\" }},\n    {{ \"role\": \"assistant\", \"content\": \"{{{{\\\"type\\\":\\\"text\\\",\\\"text\\\":\\\"working on it\\\"}}}}\" }}\n  ]\n}}\n"
     );

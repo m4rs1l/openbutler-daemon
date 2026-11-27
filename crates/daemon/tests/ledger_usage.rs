@@ -59,7 +59,7 @@ fn report(at_ms: i64) -> StepUsageReport {
 
 fn input(run_kind: &'static str, report: StepUsageReport) -> UsageInput {
     UsageInput {
-        session_id: "22222222-2222-4222-8222-222222222222".to_owned(),
+        session_id: "ses-222222222".to_owned(),
         event_id: None,
         run_kind,
         workspace_root: Some("C:\\work\\proj".to_owned()),
@@ -88,10 +88,7 @@ fn a_usage_row_records_every_column() {
     );
     assert_eq!(rows.len(), 1, "exactly one row");
     let row = &rows[0];
-    assert_eq!(
-        row[0],
-        "22222222-2222-4222-8222-222222222222:1700000000000:1"
-    );
+    assert_eq!(row[0], "ses-222222222:1700000000000:1");
     assert_eq!(row[1], "1700000000000");
     assert_eq!(row[2], "1700000001500");
     assert_eq!(row[3], "1500", "durationMs = ended - at");
@@ -106,7 +103,7 @@ fn a_usage_row_records_every_column() {
             .local_minus_utc(),
     ) / 60;
     assert_eq!(row[4], expected_offset.to_string());
-    assert_eq!(row[5], "22222222-2222-4222-8222-222222222222");
+    assert_eq!(row[5], "ses-222222222");
     assert_eq!(row[6], "chat");
     assert_eq!(row[7], "C:\\work\\proj");
     assert_eq!(row[8], "gateway");
@@ -185,10 +182,7 @@ fn absent_tokens_record_usage_source_absent() {
 #[test]
 fn the_id_is_the_source_key() {
     let usage = input("compaction", report(1_700_000_000_400));
-    assert_eq!(
-        usage.row_id(),
-        "22222222-2222-4222-8222-222222222222:1700000000400:1"
-    );
+    assert_eq!(usage.row_id(), "ses-222222222:1700000000400:1");
     assert_eq!(usage.report.attempt, 1);
 }
 

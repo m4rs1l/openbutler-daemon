@@ -54,8 +54,18 @@ pub fn pretty_session(
     )
 }
 
-pub fn uuid(seed: u8) -> String {
-    format!("{seed:08x}-0000-4000-8000-000000000001")
+/// A deterministic session id for fixtures: the registry's prefix plus the
+/// seed in Crockford base32, nine characters wide. Real ids are random; a test
+/// needs the same value twice.
+pub fn session_id(seed: u8) -> String {
+    const CROCKFORD: &[u8] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+    let mut value = seed as u32;
+    let mut out = [b'0'; 9];
+    for slot in out.iter_mut().rev() {
+        *slot = CROCKFORD[(value & 31) as usize];
+        value >>= 5;
+    }
+    format!("ses-{}", std::str::from_utf8(&out).expect("ascii"))
 }
 
 pub fn write_session(root: &Path, id: &str, body: &str) {

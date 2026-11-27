@@ -14,15 +14,15 @@ use openbutler_protocol::SessionSummary;
 
 mod common;
 
-use common::{pretty_session, temp_data_dir as temp_root, uuid, write_session};
+use common::{pretty_session, session_id, temp_data_dir as temp_root, write_session};
 
 #[test]
 fn list_reads_headers_orders_and_filters() {
     let root = temp_root("list");
-    let older = uuid(1);
-    let newer = uuid(2);
-    let other_workspace = uuid(3);
-    let no_message = uuid(4);
+    let older = session_id(1);
+    let newer = session_id(2);
+    let other_workspace = session_id(3);
+    let no_message = session_id(4);
     let custodian = state::CUSTODIAN_SESSION_ID;
 
     // Older activity first-in-file, newer activity later: list must invert.
@@ -90,7 +90,7 @@ fn list_reads_headers_orders_and_filters() {
 #[test]
 fn a_flat_layout_file_is_not_a_session() {
     let root = temp_root("flat");
-    let id = uuid(5);
+    let id = session_id(5);
     fs::write(
         root.join("sessions").join(format!("{id}.json")),
         pretty_session(&id, None, "Stray file", true),
@@ -109,9 +109,9 @@ fn a_flat_layout_file_is_not_a_session() {
 #[test]
 fn one_damaged_file_never_blocks_the_list() {
     let root = temp_root("damage");
-    let good = uuid(6);
+    let good = session_id(6);
     write_session(&root, &good, &pretty_session(&good, None, "Survivor", true));
-    let broken = uuid(7);
+    let broken = session_id(7);
     fs::create_dir_all(root.join("sessions").join(&broken)).unwrap();
     fs::write(
         root.join("sessions")
@@ -120,11 +120,11 @@ fn one_damaged_file_never_blocks_the_list() {
         "{ this is not json",
     )
     .unwrap();
-    let wrong_id = uuid(8);
+    let wrong_id = session_id(8);
     write_session(
         &root,
         &wrong_id,
-        &pretty_session(&uuid(9), None, "Impostor", true),
+        &pretty_session(&session_id(9), None, "Impostor", true),
     );
 
     let sessions =
@@ -138,7 +138,7 @@ fn one_damaged_file_never_blocks_the_list() {
 #[test]
 fn header_read_cuts_at_the_entries_boundary() {
     let root = temp_root("header");
-    let id = uuid(10);
+    let id = session_id(10);
     write_session(&root, &id, &pretty_session(&id, None, "Header chat", true));
     let path = root.join("sessions").join(&id).join(format!("{id}.json"));
 
@@ -154,13 +154,13 @@ fn header_read_cuts_at_the_entries_boundary() {
 #[test]
 fn header_read_rejects_a_mismatched_id() {
     let root = temp_root("idcheck");
-    let id = uuid(11);
+    let id = session_id(11);
     write_session(&root, &id, &pretty_session(&id, None, "Real", true));
     let path = root.join("sessions").join(&id).join(format!("{id}.json"));
 
     // Parsing succeeded but the record names another session: the read must
     // refuse rather than hand back a header under the wrong identity.
-    assert!(state::read_session_header(&path, &uuid(12)).is_none());
+    assert!(state::read_session_header(&path, &session_id(12)).is_none());
 
     fs::remove_dir_all(&root).ok();
 }
@@ -168,7 +168,7 @@ fn header_read_rejects_a_mismatched_id() {
 #[test]
 fn missing_denormalised_fields_are_derived_from_entries() {
     let root = temp_root("derive");
-    let id = uuid(14);
+    let id = session_id(14);
     // A record saved before preview/hasUserMessage existed: header fields are
     // absent, but the transcript is there, so the four summaries derive.
     let body = format!(
@@ -199,7 +199,7 @@ fn path_helpers_validate_ids_and_stay_inside_root() {
     );
 
     let root = temp_root("paths");
-    let id = uuid(13);
+    let id = session_id(13);
     let dir = state::session_directory(&root, &id).expect("valid id");
     assert!(dir.starts_with(root.join("sessions")));
 

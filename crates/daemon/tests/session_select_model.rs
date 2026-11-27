@@ -13,7 +13,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{bound_state, temp_data_dir, uuid, with_binding, write_session};
+use common::{bound_state, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -117,7 +117,7 @@ fn seed_chat(dir: &Path) -> String {
         "providers:\n  mock:\n    keys:\n      - sk-test-key\n",
     )
     .unwrap();
-    let id = uuid(7);
+    let id = session_id(7);
     let body = format!(
         "{{\n  \"version\": 1,\n  \"id\": \"{id}\",\n  \"title\": \"pick chat\",\n  \"createdAt\": \"2026-11-18T00:00:00.000Z\",\n  \"updatedAt\": \"2026-11-18T00:00:00.000Z\",\n  \"providerId\": \"mock\",\n  \"modelId\": \"test-model\",\n  \"workspaceRoot\": \"work/chat\",\n  \"entries\": [],\n  \"conversation\": []\n}}\n"
     );
