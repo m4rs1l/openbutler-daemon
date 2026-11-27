@@ -18,7 +18,9 @@
 //! never auto-approves something it cannot reason about. When the reviewer
 //! lands it inherits exactly the [`policy::Judgement::Escalate`] tail.
 
+pub mod decision;
 pub mod policy;
+pub mod prompt;
 
 use crate::tool_runtime::pipeline::{GateDecision, ToolCallContext, ToolDefinition};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;

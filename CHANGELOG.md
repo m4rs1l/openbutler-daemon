@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The reviewer's contract: `auto_review/prompt.rs` carries the decision
+  schema, the policy procedure and the authority/risk/confidence tables
+  (verbatim from the source), plus effect flags derived against each field's
+  neutral value so a missing or unknown value reads as a flag, never as
+  quiet. `auto_review/decision.rs` parses an answer the way the schema would
+  have allowed it and applies the coherence rules: an allow that rests on a
+  non-granting authority, an unbounded risk, a guess, or a transcript gap is
+  downgraded to an escalation. The call path is still to come — the gate's
+  prover runs alone until then.
+
 - The sidecar door's `review` call kind: one schema-constrained decision
   (`generateObject`) whose answer arrives as an `object` event, plus the
   decoder and router support for it. Ordinary calls stay byte-identical — the
