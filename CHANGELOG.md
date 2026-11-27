@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `auto_review/request.rs`: the review call's one authority. The `SidecarCall`
+  it builds is always a `review` with the decision schema and the policy
+  system prompt, no tools and no provider options — so the call path, when it
+  is wired, cannot assemble a review that differs from what the contract
+  pins.
+
 - The reviewer's contract: `auto_review/prompt.rs` carries the decision
   schema, the policy procedure and the authority/risk/confidence tables
   (verbatim from the source), plus effect flags derived against each field's
