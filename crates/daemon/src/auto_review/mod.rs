@@ -1,0 +1,142 @@
+//! Auto-review: the gate's own judgement for `auto-review` mode.
+//!
+//! The mode exists because `workspace` mode answers one question — "is the call
+//! inside the workspace?" — and therefore runs a destructive command inside the
+//! folder unattended. The judgement is built in two layers, cheapest first:
+//!
+//! 1. [`policy`]: deterministic rules that either prove a call read-only or
+//!    refuse to judge it. No model, no latency, and every rule is a test
+//!    fixture.
+//! 2. The model reviewer (the source's `auto-review.ts`): **not ported yet**. It
+//!    needs a schema-constrained sidecar call, which is a door-contract change;
+//!    until that lands the gate treats "not proven safe" as "ask the owner".
+//!
+//! Divergence from the source, deliberate and recorded: without a reviewer the
+//! mode is a *prover*, not a judge — it auto-approves only what it can prove
+//! read-only and escalates everything else. That is strictly safer than
+//! `workspace` mode (which approves everything inside the workspace) and it
+//! never auto-approves something it cannot reason about. When the reviewer
+//! lands it inherits exactly the [`policy::Judgement::Escalate`] tail.
+
+pub mod policy;
+
+use crate::tool_runtime::pipeline::{GateDecision, ToolCallContext, ToolDefinition};
+use crate::tool_runtime::workspace_scope::WorkspaceScope;
+
+/// The gate's answer for `auto-review` mode.
+pub fn gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
+    match (definition.scope)(context) {
+        // Outside the workspace the answer does not depend on the mode.
+        WorkspaceScope::Outside => GateDecision::NeedsApproval {
+            gate_reason: "outside-workspace",
+        },
+        WorkspaceScope::Unknown => GateDecision::NeedsApproval {
+            gate_reason: "unknown-scope",
+        },
+        WorkspaceScope::Workspace => match policy::judge(definition.name, &context.input) {
+            policy::Judgement::Proven => GateDecision::AutoApproved,
+            // `manual-review` is the source's own reason for "a scope that
+            // neither auto-approves nor classifies" (registry L349); it fits
+            // exactly here, so the reason vocabulary stays closed.
+            policy::Judgement::Escalate => GateDecision::NeedsApproval {
+                gate_reason: "manual-review",
+            },
+        },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use serde_json::json;
+
+    use super::gate;
+    use crate::settings::ApprovalMode;
+    use crate::tool_runtime::pipeline::{
+        GateDecision, ToolCallContext, ToolDefinition, ToolFuture,
+    };
+    use crate::tool_runtime::workspace_scope::WorkspaceScope;
+
+    fn definition(scope: WorkspaceScope) -> ToolDefinition {
+        fn workspace(_: &ToolCallContext) -> WorkspaceScope {
+            WorkspaceScope::Workspace
+        }
+        fn outside(_: &ToolCallContext) -> WorkspaceScope {
+            WorkspaceScope::Outside
+        }
+        fn unknown(_: &ToolCallContext) -> WorkspaceScope {
+            WorkspaceScope::Unknown
+        }
+        fn execute(_: &ToolCallContext) -> ToolFuture {
+            Box::pin(async { json!({}) })
+        }
+        let scope_fn: fn(&ToolCallContext) -> WorkspaceScope = match scope {
+            WorkspaceScope::Workspace => workspace,
+            WorkspaceScope::Outside => outside,
+            WorkspaceScope::Unknown => unknown,
+        };
+        ToolDefinition {
+            provider_id: "openbutler",
+            name: "execute_command",
+            description: String::new(),
+            parameters: json!({}),
+            effect_json: "{}",
+            scope: scope_fn,
+            execute,
+        }
+    }
+
+    fn context(command: &str) -> ToolCallContext {
+        ToolCallContext {
+            input: json!({ "command": command }),
+            timeout_seconds: 60,
+            approval_mode: ApprovalMode::AutoReview,
+            workspace_root: PathBuf::from("."),
+            scratch_root: PathBuf::from("."),
+            data_dir: PathBuf::from("."),
+            session_id: "ses-000000001".to_owned(),
+            command_shell: None,
+            ask: None,
+            stop: None,
+        }
+    }
+
+    #[test]
+    fn a_proven_reader_inside_the_workspace_runs_unattended() {
+        assert_eq!(
+            gate(
+                &definition(WorkspaceScope::Workspace),
+                &context("ls -la src")
+            ),
+            GateDecision::AutoApproved
+        );
+    }
+
+    #[test]
+    fn everything_else_asks_the_owner() {
+        assert_eq!(
+            gate(
+                &definition(WorkspaceScope::Workspace),
+                &context("rm -rf build")
+            ),
+            GateDecision::NeedsApproval {
+                gate_reason: "manual-review"
+            }
+        );
+        // Outside and unknown scopes keep the workspace mode's reasons: the
+        // mode must not widen the door.
+        assert_eq!(
+            gate(&definition(WorkspaceScope::Outside), &context("ls")),
+            GateDecision::NeedsApproval {
+                gate_reason: "outside-workspace"
+            }
+        );
+        assert_eq!(
+            gate(&definition(WorkspaceScope::Unknown), &context("ls")),
+            GateDecision::NeedsApproval {
+                gate_reason: "unknown-scope"
+            }
+        );
+    }
+}

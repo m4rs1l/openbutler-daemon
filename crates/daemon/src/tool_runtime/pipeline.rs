@@ -224,24 +224,28 @@ pub enum ApprovalOutcome {
     TimedOut { seconds: u64 },
 }
 
-/// The gate: full-access runs everything without consulting scope at all
-/// (the source computes scope only for workspace/auto-review, L312);
-/// those two modes auto-approve exactly the in-workspace calls (L341).
-///
-/// The `manual-review` reason exists in the source's mapping but only for
-/// a scope that neither auto-approves nor classifies — unreachable with
-/// today's three modes; the arm stays so the mapping stays complete.
+/// The gate. `full-access` runs everything without consulting scope at all
+/// (the source computed scope only for workspace/auto-review, L312);
+/// `workspace` auto-approves exactly the in-workspace calls (L341) and asks for
+/// the rest; `auto-review` adds the prover in `crate::auto_review` on top of the
+/// same scope answer, so it can only ever be stricter than `workspace`.
 pub fn assess(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
     match context.approval_mode {
         ApprovalMode::FullAccess => GateDecision::AutoApproved,
-        ApprovalMode::Workspace | ApprovalMode::AutoReview => match (definition.scope)(context) {
-            WorkspaceScope::Workspace => GateDecision::AutoApproved,
-            WorkspaceScope::Outside => GateDecision::NeedsApproval {
-                gate_reason: "outside-workspace",
-            },
-            WorkspaceScope::Unknown => GateDecision::NeedsApproval {
-                gate_reason: "unknown-scope",
-            },
+        ApprovalMode::Workspace => scope_gate(definition, context),
+        ApprovalMode::AutoReview => crate::auto_review::gate(definition, context),
+    }
+}
+
+/// The scope-only answer both non-full modes share.
+fn scope_gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
+    match (definition.scope)(context) {
+        WorkspaceScope::Workspace => GateDecision::AutoApproved,
+        WorkspaceScope::Outside => GateDecision::NeedsApproval {
+            gate_reason: "outside-workspace",
+        },
+        WorkspaceScope::Unknown => GateDecision::NeedsApproval {
+            gate_reason: "unknown-scope",
         },
     }
 }

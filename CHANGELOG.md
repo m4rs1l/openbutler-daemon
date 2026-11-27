@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `auto_review`: the deterministic half of the `auto-review` permission mode.
+  A policy engine (`auto_review/policy.rs`) proves a call read-only — a bare
+  program from a short list, no shell metacharacters, no writing flag — and
+  the gate runs only those unattended; everything else asks the owner with
+  the source's `manual-review` reason. The mode can only ever be stricter
+  than `workspace`, never wider.
+
 - `catalog.listToolModels`: the `--list-models` answer, composed on the host.
   It walks the configured providers, keeps the models the catalog marks
   `tool_call: true` (an absent flag counts only for a settings-only provider
@@ -780,6 +787,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unsafe_code = "forbid"` lint, CI gates, MIT license.
 
 ### Changed
+
+- `auto-review` is no longer an alias of `workspace`. Both used to share one
+  arm and auto-approve every in-workspace call, so the mode's promise had no
+  machinery behind it. The model reviewer (`auto-review.ts`) is still not
+  ported — it needs a schema-constrained sidecar call — so the mode is a
+  prover today: proven readers run, the rest ask. The `AutoReviewDenied`
+  outcome and `approve` remain unwired until the reviewer lands.
 
 - `status` names the running daemon and its version (`build: openbutlerd 0.0.6`)
   instead of the hardcoded `source`, and reports that version as its build

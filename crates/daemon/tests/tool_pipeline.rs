@@ -131,14 +131,30 @@ fn gate_decisions_follow_the_source_rules() {
         GateDecision::AutoApproved
     ));
 
-    // Workspace / auto-review auto-approve an in-workspace scope (L341).
-    for mode in [ApprovalMode::Workspace, ApprovalMode::AutoReview] {
-        let ctx = context(&dir, mode);
-        assert!(matches!(
-            assess(&echo_tool(), &ctx),
-            GateDecision::AutoApproved
-        ));
-    }
+    // Workspace auto-approves an in-workspace scope (L341).
+    let ctx = context(&dir, ApprovalMode::Workspace);
+    assert!(matches!(
+        assess(&echo_tool(), &ctx),
+        GateDecision::AutoApproved
+    ));
+
+    // Auto-review adds the prover (`auto_review/policy.rs`): a proven reader
+    // runs unattended, anything else asks the owner. `echo` is not on the
+    // read-only list, so the stand-in escalates...
+    let ctx = context(&dir, ApprovalMode::AutoReview);
+    assert!(matches!(
+        assess(&echo_tool(), &ctx),
+        GateDecision::NeedsApproval {
+            gate_reason: "manual-review"
+        }
+    ));
+    // ...while a bare reader inside the workspace does not.
+    let mut reader = context(&dir, ApprovalMode::AutoReview);
+    reader.input = json!({ "command": "ls -la" });
+    assert!(matches!(
+        assess(&echo_tool(), &reader),
+        GateDecision::AutoApproved
+    ));
 
     // Outside scope: gateReason is scope-first, mode-agnostic (L349).
     for mode in [ApprovalMode::Workspace, ApprovalMode::AutoReview] {
