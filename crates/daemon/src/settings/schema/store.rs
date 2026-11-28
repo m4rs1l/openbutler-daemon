@@ -23,7 +23,7 @@ pub struct SettingsStore {
     pub roles: Option<BTreeMap<String, RoleBinding>>,
     pub approval_timeout_seconds: Option<u64>,
     pub command_shell: Option<String>,
-    pub default_workspace_root: Option<String>,
+
     pub daemon: Option<DaemonSettings>,
     pub telegram: Option<TelegramSettings>,
     pub team: Option<TeamSettings>,
@@ -56,7 +56,7 @@ pub fn default_settings() -> SettingsStore {
         roles: None,
         approval_timeout_seconds: None,
         command_shell: None,
-        default_workspace_root: None,
+
         daemon: None,
         telegram: None,
         team: None,

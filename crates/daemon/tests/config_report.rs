@@ -155,7 +155,7 @@ fn mcp_rows_and_the_two_kv_lines_match_the_source() {
     assert_eq!(mcp[1]["id"], "remote");
     assert_eq!(mcp[1]["transport"], "sse");
     assert_eq!(mcp[1]["endpoint"], "https://mcp.example/sse");
-    assert_eq!(report["defaultWorkspace"], workspace.as_str());
+
     assert_eq!(
         report["toolAccess"],
         "Approve for me (Auto-review outside workspace)"

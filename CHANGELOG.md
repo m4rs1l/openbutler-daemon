@@ -9,9 +9,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `settings.set-default-workspace` says so when the saved root is a filesystem
-  root or the home directory: the workspace approval mode then treats every
-  path as inside, so the answer carries a warning beside the success line.
 
 - A review in flight dies with the abort: stopping a turn drops the pending
   reviewer call and cancels its route instead of waiting out the budget.
@@ -197,17 +194,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   roots in source order, frontmatter metadata (name must match the
   directory, description 1..=1024 chars, first 8 KiB, symlinks refused),
   dedupe with later roots winning, 128 per scope, ordered builtin →
-  workspace → global then by name; the workspace is the stored default,
-  else `<data>/custodian`, and an explicit path canonicalizes. Pins: the
+  workspace → global then by name; the workspace is `<data>/custodian`
+  unless one is named, and an explicit path canonicalizes. Pins: the
   scope ordering, the duplicate override, mismatched names, description
   bounds, an unclosed frontmatter block, invalid directory names, the
   action's roots/default, and an explicit workspace scanned end to end.
-- `settings.set-default-workspace` — the workspace bare launches use:
-  `{path}` canonicalizes through `canonical_scope_root` (the single
-  normalizer every workspace path already resolves through) and saves
-  `defaultWorkspaceRoot`; `{}`/`{path: null}` answers it, `null` when
-  nobody chose one. Source: `runWorkspaceCommand` (cli-main.ts L340-352);
-  the source wrote settings from the CLI process.
+
 - `openbutler about` — the source's `runAbout` screen from the host's
   `about.report`: this CLI's version, the host's version and pid, the
   resolved command shell (the same authority the `execute_command` tool
@@ -1015,6 +1007,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `http/` for the browser surface), each keeping its own authority.
 
 ### Removed
+
+- `settings.set-default-workspace` and the `defaultWorkspaceRoot` setting: a
+  session that names no directory now works in its own scratch directory
+  (`<tmp>/openbutler-daemon/<date>/<session-id>`), a chat with no project
+  carries no project binding and no directory is created for it, and an
+  attachment that names no directory makes no workspace claim instead of
+  falling back to the directory the daemon happened to start in. A settings
+  file written by an older build still loads; the next save drops the key.
 
 - The token-era remote credentials: `openbutler daemon token`
   (`create`/`list`/`revoke`), `openbutler daemon pair`, and the `token.create`,

@@ -204,11 +204,9 @@ pub(crate) fn build_turn_system(
         .unwrap_or_else(default_home);
     // The label travels only when a workspace is known; the assembly
     // still needs a root, so it falls back to the process directory.
-    let env_workspace = workspace_root.map(str::to_owned).unwrap_or_else(|| {
-        std::env::current_dir()
-            .map(|path| path.display().to_string())
-            .unwrap_or_default()
-    });
+    let env_workspace = workspace_root
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::config::scratch_root().display().to_string());
     let env = PromptEnvironment {
         data_root: data_dir.to_path_buf(),
         workspace_root: PathBuf::from(env_workspace),
@@ -258,10 +256,13 @@ pub fn resolve_turn_context(
         provider_state.and_then(|provider| provider.npm.as_deref()),
         &meta.provider_id,
     );
-    let workspace_root = meta
-        .workspace_root
-        .clone()
-        .or_else(|| loaded.store.default_workspace_root.clone());
+    let workspace_root = meta.workspace_root.clone().or_else(|| {
+        Some(
+            crate::config::session_scratch_root(&meta.id)
+                .display()
+                .to_string(),
+        )
+    });
     let team = loaded.store.team.as_ref().map(|team| TeamInfo {
         team_name: team.team_name.clone(),
         member_name: team.member_name.clone(),

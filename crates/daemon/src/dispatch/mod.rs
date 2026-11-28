@@ -58,7 +58,6 @@ const PRE_ATTACH: &[&str] = &[
     "web.report",
     "mcp.manage",
     "settings.set-listen",
-    "settings.set-default-workspace",
     "keys.list",
     "keys.add",
     "keys.remove",
@@ -485,14 +484,7 @@ pub fn handle(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        // The workspace bare launches use: the daemon writes it (the
-        // source wrote settings from the CLI process).
-        "settings.set-default-workspace" => {
-            match crate::settings::workspace::handle(host, data_dir, request) {
-                Ok(payload) => success(request, payload),
-                Err(error) => failure(request, error),
-            }
-        }
+
         // The manager screen's whole state: host-wide, needs no binding, and
         // safe on a view-only attachment (counts, never key material).
         // The setup pickers read the host's catalog; nothing here is a

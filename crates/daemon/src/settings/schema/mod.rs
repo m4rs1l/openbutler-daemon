@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::SettingsError;
 use crate::listen_target::{ListenTargetError, parse_listen_target};
-use crate::shape::{as_record, is_absolute_path, js_len};
+use crate::shape::as_record;
 
 use enums::{is_shell_setting_value, is_variant_id};
 use helpers::{string_array, timeout_seconds};
@@ -219,19 +219,7 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
     if let Some(value) = doc.get("approvalTimeoutSeconds") {
         settings.approval_timeout_seconds = Some(timeout_seconds(value, "approvalTimeoutSeconds")?);
     }
-    if let Some(value) = doc.get("defaultWorkspaceRoot") {
-        let Some(text) = value.as_str() else {
-            return Err(SettingsError(
-                "defaultWorkspaceRoot must be an absolute path.".to_owned(),
-            ));
-        };
-        if js_len(text) > 32_768 || !is_absolute_path(text) {
-            return Err(SettingsError(
-                "defaultWorkspaceRoot must be an absolute path.".to_owned(),
-            ));
-        }
-        settings.default_workspace_root = Some(text.to_owned());
-    }
+
     if let Some(value) = doc.get("telegram") {
         settings.telegram = Some(parse_telegram_settings(value)?);
     }

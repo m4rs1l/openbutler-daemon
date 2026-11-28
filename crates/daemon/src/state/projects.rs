@@ -133,62 +133,48 @@ fn matches_id_pattern(value: &str) -> bool {
 }
 
 /// `resolveProjectSelection` - a selected project wins with its first
-/// (canonicalised) folder; a null selection runs where the runtime
-/// already points, falling back to `<data>/workspace` created here so
-/// nothing can resolve to an empty path.
+/// (canonicalised) folder. A chat without a project carries no binding at
+/// all; there is no directory to invent for it.
 fn resolve_selection(
-    id: Option<&str>,
-    fallback_root: Option<&str>,
+    id: &str,
     data_dir: &Path,
 ) -> Result<(String, Option<ProjectContext>), String> {
-    if let Some(id) = id {
-        let project = read_projects(data_dir)?
-            .into_iter()
-            .find(|stored| stored.id == id)
-            .ok_or_else(|| "Project not found.".to_owned())?;
-        let folders = project
-            .folders
-            .iter()
-            .map(|folder| project_folder(folder))
-            .collect::<Result<Vec<_>, _>>()?;
-        // `read_projects` guarantees 1..=16 folders, so the first exists;
-        // the empty-string belt can never fire and still answers with a
-        // source sentence should validation ever loosen.
-        let workspace_root = match folders.first() {
-            Some(root) => root.clone(),
-            None => project_folder("")?,
-        };
-        return Ok((
-            workspace_root,
-            Some(ProjectContext {
-                name: project.name,
-                folders,
-            }),
-        ));
-    }
-    if let Some(fallback) = fallback_root.filter(|value| !value.is_empty()) {
-        return Ok((project_folder(fallback)?, None));
-    }
-    let folder = data_dir.join("workspace");
-    std::fs::create_dir_all(&folder).map_err(|error| error.to_string())?;
-    Ok((project_folder(&folder.display().to_string())?, None))
+    let project = read_projects(data_dir)?
+        .into_iter()
+        .find(|stored| stored.id == id)
+        .ok_or_else(|| "Project not found.".to_owned())?;
+    let folders = project
+        .folders
+        .iter()
+        .map(|folder| project_folder(folder))
+        .collect::<Result<Vec<_>, _>>()?;
+    // `read_projects` guarantees 1..=16 folders, so the first exists;
+    // the empty-string belt can never fire and still answers with a
+    // source sentence should validation ever loosen.
+    let workspace_root = match folders.first() {
+        Some(root) => root.clone(),
+        None => project_folder("")?,
+    };
+    Ok((
+        workspace_root,
+        Some(ProjectContext {
+            name: project.name,
+            folders,
+        }),
+    ))
 }
 
 /// `sessionProject` - the binding shape the record carries: the request
 /// id passes through untouched, name and folders come from the resolved
 /// context, and a fresh binding is never locked.
-pub fn session_project(
-    id: Option<&str>,
-    fallback_root: Option<&str>,
-    data_dir: &Path,
-) -> Result<SessionProject, String> {
-    let (workspace_root, context) = resolve_selection(id, fallback_root, data_dir)?;
+pub fn session_project(id: &str, data_dir: &Path) -> Result<SessionProject, String> {
+    let (workspace_root, context) = resolve_selection(id, data_dir)?;
     let (name, folders) = match context {
         Some(context) => (Some(context.name), context.folders),
         None => (None, Vec::new()),
     };
     Ok(SessionProject {
-        id: id.map(str::to_owned),
+        id: Some(id.to_owned()),
         name,
         folders,
         workspace_root,

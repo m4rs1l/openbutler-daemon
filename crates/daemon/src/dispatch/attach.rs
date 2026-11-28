@@ -195,29 +195,18 @@ pub fn attach_chat(
 /// every gate has passed. No attachment state is touched here — every
 /// variant either refuses or stops at the runtime gap.
 fn attach_non_chat(
-    host: &Host,
+    _host: &Host,
     data_dir: &std::path::Path,
     request: &DaemonRequest,
 ) -> Result<Value, String> {
-    // scopeRoot (L3326): the requested root, else the configured default,
-    // else the launch directory — all through the one canonicalizer.
-    let requested = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
-        Some(text) => text.to_owned(),
-        None => {
-            let configured = host
-                .settings()
-                .as_ref()
-                .and_then(|loaded| loaded.store.default_workspace_root.clone());
-            match configured {
-                Some(text) => text,
-                None => std::env::current_dir()
-                    .map_err(|error| error.to_string())?
-                    .to_string_lossy()
-                    .into_owned(),
-            }
-        }
+    // scopeRoot (L3326): only what the client names. An attachment that names
+    // no directory makes no workspace claim, so there is nothing to compare
+    // and nothing to invent — the directory the daemon happens to run in is
+    // not a workspace either.
+    let scope_root = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
+        Some(text) => Some(state::canonical_scope_root(text)?),
+        None => None,
     };
-    let scope_root = state::canonical_scope_root(&requested)?;
 
     // Every attachment names what it is attached to (L3365):
     // `isolatedSession !== true` selects nothing.
@@ -233,11 +222,14 @@ fn attach_non_chat(
     // The custodian is the host's own conversation, reached through the
     // channels that drive it (L3371): the data directory never opens as a
     // workspace.
-    let custodian_root = state::canonical_child_root(data_dir, "custodian");
-    if super::workspace_key_eq(&scope_root, &custodian_root) {
-        return Err(
-            "The OpenButler custodian data directory cannot be selected as a workspace.".to_owned(),
-        );
+    if let Some(scope_root) = &scope_root {
+        let custodian_root = state::canonical_child_root(data_dir, "custodian");
+        if super::workspace_key_eq(scope_root, &custodian_root) {
+            return Err(
+                "The OpenButler custodian data directory cannot be selected as a workspace."
+                    .to_owned(),
+            );
+        }
     }
     // The worker-view gates (L3376-3384).
     if worker_session.is_some() && running_of.is_some() {
@@ -273,15 +265,16 @@ fn attach_non_chat(
     if let Some(value) = schedule_id {
         let id = super::require(Some(value), "scheduleId", 64)?;
         let schedules = state::schedules::load(data_dir).map_err(|error| error.to_string())?;
-        let belongs = schedules
-            .iter()
-            .find(|schedule| schedule.id == id)
-            .map(|schedule| {
-                state::canonical_scope_root(&schedule.workspace_root)
-                    .map(|root| super::workspace_key_eq(&root, &scope_root))
-            })
-            .transpose()?
-            .unwrap_or(false);
+        let belongs = match schedules.iter().find(|schedule| schedule.id == id) {
+            None => false,
+            Some(schedule) => match &scope_root {
+                None => true,
+                Some(scope_root) => {
+                    let root = state::canonical_scope_root(&schedule.workspace_root)?;
+                    super::workspace_key_eq(&root, scope_root)
+                }
+            },
+        };
         if !belongs {
             return Err("The schedule does not belong to the requested workspace.".to_owned());
         }

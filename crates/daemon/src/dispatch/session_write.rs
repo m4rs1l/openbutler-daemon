@@ -207,7 +207,7 @@ fn current_record(data_dir: &Path, state: &DispatchState) -> Result<SessionRecor
 /// one half of the pair here would let the screen and a run disagree.
 pub(crate) fn create_draft(host: &Host, data_dir: &Path) -> SessionRecord {
     let settings = host.settings();
-    let (provider_id, model_id, workspace_root) = match settings.as_ref() {
+    let (provider_id, model_id) = match settings.as_ref() {
         Some(loaded) => {
             let catalog = host.catalog();
             let rows = crate::ledger::usage_pick_rows(
@@ -221,26 +221,29 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path) -> SessionRecord {
                 &rows,
                 "agent",
             ) {
-                Some(choice) => (
-                    choice.provider_id,
-                    choice.model_id,
-                    loaded.store.default_workspace_root.clone(),
-                ),
+                Some(choice) => (choice.provider_id, choice.model_id),
                 None => (
                     loaded.store.default_provider.clone(),
                     loaded.store.default_model.clone(),
-                    loaded.store.default_workspace_root.clone(),
                 ),
             }
         }
-        None => (String::new(), String::new(), None),
+        None => (String::new(), String::new()),
     };
     let now = now_iso();
+    let id = crate::id::SESSION.mint();
+    // A session that names no directory works in its own scratch: disposable,
+    // dated, and never shared with another session.
+    let workspace_root = Some(
+        crate::config::session_scratch_root(&id)
+            .display()
+            .to_string(),
+    );
     SessionRecord {
         meta: SessionMeta {
             project: None,
             version: 1,
-            id: crate::id::SESSION.mint(),
+            id,
             title: "New session".to_owned(),
             created_at: now.clone(),
             updated_at: now.clone(),
@@ -426,22 +429,16 @@ pub fn save_approval_mode(
 /// authority: the attach snapshot, the attach binding and the
 /// `session.load` rebind all resolve through here.
 pub(super) fn chat_workspace_root(
-    host: &Host,
+    _host: &Host,
     view: &openbutler_protocol::SessionView,
 ) -> Option<String> {
-    view.meta
-        .workspace_root
-        .clone()
-        .or_else(|| {
-            host.settings()
-                .as_ref()
-                .and_then(|loaded| loaded.store.default_workspace_root.clone())
-        })
-        .or_else(|| {
-            std::env::current_dir()
-                .ok()
-                .map(|path| path.display().to_string())
-        })
+    view.meta.workspace_root.clone().or_else(|| {
+        Some(
+            crate::config::session_scratch_root(&view.meta.id)
+                .display()
+                .to_string(),
+        )
+    })
 }
 
 /// The attach snapshot + runtime: workspace resolution, the tail window
@@ -572,15 +569,12 @@ pub fn select_project(
     {
         return Err("Wait for the running task to finish before choosing a project.".to_owned());
     }
-    // "No project" means where the runtime already points: this build's
-    // runtime pointer is the settings default scope; the connection's
-    // own launch scope arrives with the client-scope plumbing.
-    let fallback = host
-        .settings()
-        .as_ref()
-        .and_then(|loaded| loaded.store.default_workspace_root.clone());
-    let project = state::session_project(project_id.as_deref(), fallback.as_deref(), data_dir)?;
-    record.meta.project = Some(project);
+    // "No project" means no project: the binding is cleared, and no directory
+    // is invented for it.
+    match project_id.as_deref() {
+        None => record.meta.project = None,
+        Some(id) => record.meta.project = Some(state::session_project(id, data_dir)?),
+    }
     state::save_session(data_dir, &record, true).map_err(|error| error.to_string())?;
     // The source's `publish(false)`: the connection sees the re-bound
     // chat after its response, through the same pending queue the

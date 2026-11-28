@@ -233,7 +233,7 @@ fn select_project_refuses_while_a_run_is_live() {
 }
 
 #[test]
-fn select_project_binds_null_to_the_data_workspace() {
+fn select_project_null_binds_nothing_and_invents_no_directory() {
     let dir = temp_data_dir("proj-null");
     let host = Host::new();
     let mut state = bound_state();
@@ -251,17 +251,15 @@ fn select_project_binds_null_to_the_data_workspace() {
     );
     assert_eq!(success_result(response), json!({ "accepted": true }));
 
-    // The data-dir workspace folder is created and the binding lands on
-    // the draft record.
-    let workspace = dir.join("workspace");
-    assert!(workspace.is_dir(), "data/workspace is created");
     let record = read_record(&dir, &id);
-    let project = &record["project"];
-    assert_eq!(project["id"], Value::Null);
-    assert_eq!(project["name"], Value::Null);
-    assert_eq!(project["folders"], json!([]));
-    assert_eq!(project["locked"], json!(false));
-    assert_eq!(project["workspaceRoot"], json!(realpath(&workspace)));
+    assert!(
+        record["project"].is_null(),
+        "a null selection binds nothing: {record}"
+    );
+    assert!(
+        !dir.join("workspace").exists(),
+        "no directory is invented for a chat without a project"
+    );
 }
 
 #[test]

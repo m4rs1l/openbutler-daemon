@@ -180,10 +180,6 @@ custodian:
     assert_eq!(roles["review"].model, "gpt-x");
     assert_eq!(roles["custodian"].provider, "test-provider");
 
-    assert_eq!(
-        settings.default_workspace_root.as_deref(),
-        Some(absolute_root())
-    );
     assert_eq!(settings.daemon.as_ref().unwrap().listen, "127.0.0.1:45278");
 
     let telegram = settings.telegram.as_ref().unwrap();
@@ -287,15 +283,14 @@ fn validation_refuses_by_name_and_range() {
         "custodian.workerCaps.perWorkerParent must be a whole number between 0 and 8."
     );
 
+    // The default workspace is gone: an old key still loads, and a value that
+    // would have been rejected is simply not read.
     put(
         &root,
         "settings.yaml",
         "defaultWorkspaceRoot: relative/path\n",
     );
-    assert_eq!(
-        load_err(&root),
-        "defaultWorkspaceRoot must be an absolute path."
-    );
+    load_settings(&root).expect("a removed key is accepted and ignored");
 
     put(
         &root,

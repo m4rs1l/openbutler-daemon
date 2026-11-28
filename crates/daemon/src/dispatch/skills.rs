@@ -87,10 +87,8 @@ pub fn list(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Val
     }))
 }
 
-/// `loadSettings().defaultWorkspaceRoot ?? getDataPath('custodian')`.
-fn default_workspace(host: &Host, data_dir: &Path) -> String {
-    host.settings()
-        .as_ref()
-        .and_then(|loaded| loaded.store.default_workspace_root.clone())
-        .unwrap_or_else(|| data_dir.join("custodian").display().to_string())
+/// `getDataPath('custodian')`: the custodian's own scope is the default a
+/// scan of "this machine's skills" looks at.
+fn default_workspace(_host: &Host, data_dir: &Path) -> String {
+    data_dir.join("custodian").display().to_string()
 }

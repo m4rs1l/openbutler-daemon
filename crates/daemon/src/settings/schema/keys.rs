@@ -16,6 +16,9 @@ pub const KNOWN_KEYS: [&str; 20] = [
     "roles",
     "approvalTimeoutSeconds",
     "commandShell",
+    // Removed from the product: the default workspace is gone. The key stays
+    // known so a file written by an older build still loads, and the next save
+    // drops it (the parser no longer reads it).
     "defaultWorkspaceRoot",
     "daemon",
     "telegram",

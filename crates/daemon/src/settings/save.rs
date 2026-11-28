@@ -187,11 +187,7 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
     {
         document.insert("commandShell".to_owned(), json!(shell));
     }
-    if let Some(root) = &store.default_workspace_root
-        && !root.is_empty()
-    {
-        document.insert("defaultWorkspaceRoot".to_owned(), json!(root));
-    }
+
     if let Some(daemon) = &store.daemon {
         document.insert(
             "daemon".to_owned(),

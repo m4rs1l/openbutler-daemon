@@ -138,7 +138,7 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
 
     let mut report = json!({
         "mcpServers": mcp_servers,
-        "defaultWorkspace": store.default_workspace_root,
+
         "toolAccess": format_approval_mode(store.approval_mode),
         "hasProviders": !store.providers.is_empty(),
         "catalogLoaded": catalog_loaded,

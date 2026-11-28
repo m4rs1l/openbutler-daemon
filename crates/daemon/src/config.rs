@@ -30,6 +30,17 @@ pub fn scratch_root() -> PathBuf {
         .join(chrono::Local::now().format("%Y-%m-%d").to_string())
 }
 
+/// A session's own scratch directory: `<dated root>/<session-id>`. A session
+/// that names no directory works here, so two sessions never share a file and
+/// the whole day's scratch can be discarded without touching anything worth
+/// keeping. Created on demand; a failure surfaces at the tool call that needs
+/// the directory, with the filesystem's own error.
+pub fn session_scratch_root(session_id: &str) -> PathBuf {
+    let dir = scratch_root().join(session_id);
+    let _ = std::fs::create_dir_all(&dir);
+    dir
+}
+
 fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
