@@ -45,7 +45,7 @@ machine; building from source is the only path that wants one.
 
 | Part | Responsibility |
 |---|---|
-| `crates/daemon` | The binary and its library: IPC server and dispatch, the turn loop, the tool pipeline, settings and their transaction, the session store, the ledger, scheduling, teams, and the browser surface. |
+| `crates/daemon` | The binary and its library: the local IPC door, the remote listener (WebSocket and HTTP), dispatch, the turn loop, the tool pipeline, settings and their transaction, the session store, the ledger, scheduling, and teams. |
 | `sidecar/` | A Node process that performs model calls with the AI SDK (`ai@7.0.173` plus twelve `@ai-sdk/*` provider packages, all pinned). Stateless: it translates between the door protocol and one provider call. |
 | `openbutler-protocol` | Wire types, frame codec and conformance vectors — a separate repository, consumed here as a git dependency pinned by revision. |
 
@@ -69,17 +69,15 @@ exactly one request per call.
 
 ```sh
 cargo build --release
-./target/release/openbutlerd run          # local IPC only
-./target/release/openbutlerd run --web    # with the browser surface
+./target/release/openbutlerd run                            # local IPC only
+./target/release/openbutlerd run --listen 100.64.0.1:45280  # remote clients: /ws and /api
 ```
 
 `run` accepts:
 
 | Flag | Effect |
 |---|---|
-| `--listen <addr:port>` | Also serve remote clients on that address. Only loopback and the tailnet range (`100.64.0.0/10`) are accepted. |
-| `--web` | Serve the browser surface. |
-| `--web-bind <addr:port>` | Bind the browser surface explicitly (default `127.0.0.1:45278`). |
+| `--listen <addr:port>` | Serve remote clients on that address: the WebSocket door at `/ws` and the HTTP API under `/api`. Only loopback and the tailnet range (`100.64.0.0/10`) are accepted. |
 
 The data directory holds settings, secrets, sessions and `state.db`; it is
 created on first start.
@@ -90,6 +88,50 @@ created on first start.
 | `OPENBUTLER_NODE` | Node binary for the sidecar (default `node`). |
 | `OPENBUTLER_SIDECAR` | Sidecar script (default: `sidecar/dist/entry.js` beside the binary, falling back to `sidecar/src/entry.mjs` in a checkout). |
 | `OPENBUTLER_LOG_LEVEL` | `error`, `warn`, `info` (default) or `debug`. |
+
+## Remote clients
+
+One contract, three transports. Every transport carries the same request and
+response envelopes (`DaemonRequest` and `DaemonResponse` from
+`openbutler-protocol`), and one dispatcher answers all of them, so the action
+catalog decides what a caller may run - never the transport. One JSON object
+is one frame; the socket door delimits frames with a newline.
+
+| Transport | Identity | For |
+|---|---|---|
+| Named pipe (Windows) or Unix socket | The operating system | The official CLI on the same machine |
+| `GET /ws` upgrade on the listen address | First frame `login`, then `auth` with the session token | Clients that need live frames (`attach`), including the CLI over the network |
+| `POST /api/{action}` on the listen address | `Authorization: Bearer <token>` | Anything that speaks HTTP: `curl`, a script, an Electron or TV client |
+
+The listen address also answers:
+
+| Route | Answer |
+|---|---|
+| `POST /api/login` | `{deviceId, token, expiresAt}` for the admin account, through the same session store, attempt lock and device limit the framed door uses |
+| `POST /api/{action}` | The action's envelope; `404` for a name the catalog does not declare; `409` for a streaming action, which belongs on `/ws` |
+| `GET /api/actions` | The catalog: name, exposure, whether it mutates, whether it is view-only, whether it streams |
+| `GET /api/health` | `{"ok":true}` |
+
+Five actions are local only because they touch the host machine itself:
+`admin.create`, `logs.tail`, `settings.set-listen`, `sessions.prune` and
+`stop`. A remote caller gets the same sentence the socket door gives.
+
+```sh
+# A session token.
+token=$(curl -s -X POST http://100.64.0.1:45280/api/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"owner","password":"..."}' | jq -r .token)
+
+# Any catalogued action, with the envelope the framed door carries.
+curl -s -X POST http://100.64.0.1:45280/api/status \
+  -H "Authorization: Bearer $token"
+
+# The surface itself.
+curl -s http://100.64.0.1:45280/api/actions | jq '.[].name'
+```
+
+The daemon does not terminate TLS. Exposing it beyond loopback and the
+tailnet needs a TLS proxy in front of it.
 
 ## Tests and gates
 
