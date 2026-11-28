@@ -31,17 +31,40 @@ pub fn is_session_id(value: &str) -> bool {
     crate::id::SESSION.matches(value)
 }
 
-/// Path equality: lexical resolution of
-/// `.`/`..`, then a case-insensitive compare on Windows.
+/// Path equality: two spellings of one directory are equal even when they
+/// differ in case, in `.`/`..` legs, in an 8.3 short name, or in the `\\?\`
+/// extended prefix. The lexical fold runs first because it is free; only a
+/// spelling that disagrees is resolved on the filesystem, which is what tells
+/// `RUNNER~1` and `runneradmin` apart from two different directories. A path
+/// that does not exist keeps its lexical meaning (Node `path.resolve`
+/// semantics), so two different roots are still different.
 pub fn same_path(left: &str, right: &str) -> bool {
-    let left = normalize_lexical(Path::new(left));
-    let right = normalize_lexical(Path::new(right));
-    let left = left.to_string_lossy();
-    let right = right.to_string_lossy();
+    if lexical_form(left) == lexical_form(right) {
+        return true;
+    }
+    match (resolved_form(left), resolved_form(right)) {
+        (Some(left), Some(right)) => left == right,
+        _ => false,
+    }
+}
+
+/// The filesystem's own answer: canonicalise, drop the Windows extended prefix
+/// (the source's `realpathSync` never produces it), fold case on Windows.
+fn resolved_form(value: &str) -> Option<String> {
+    let resolved = std::fs::canonicalize(Path::new(value)).ok()?;
+    let stripped = strip_windows_prefix(&resolved);
+    Some(lexical_form(&stripped.to_string_lossy()))
+}
+
+/// The lexical answer: absolute against the process directory, `.`/`..`
+/// folded, case folded on Windows.
+fn lexical_form(value: &str) -> String {
+    let normalized = normalize_lexical(Path::new(value));
+    let text = normalized.to_string_lossy().into_owned();
     if cfg!(windows) {
-        left.to_lowercase() == right.to_lowercase()
+        text.to_lowercase()
     } else {
-        left == right
+        text
     }
 }
 
@@ -145,4 +168,44 @@ pub(crate) fn home_dir() -> PathBuf {
         .or_else(|| std::env::var_os(second))
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("."))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_path;
+
+    #[test]
+    fn one_directory_spelled_two_ways_is_the_same_path() {
+        let dir = std::env::temp_dir();
+        let joined_dot = dir.join(".").to_string_lossy().into_owned();
+        assert!(same_path(&dir.to_string_lossy(), &joined_dot));
+        let trailing_separator = format!("{}{}", dir.to_string_lossy(), std::path::MAIN_SEPARATOR);
+        assert!(same_path(&dir.to_string_lossy(), &trailing_separator));
+        let parent_leg = dir.join("ob-missing").join("..").join("ob-missing");
+        assert!(same_path(
+            &dir.join("ob-missing").to_string_lossy(),
+            &parent_leg.to_string_lossy()
+        ));
+    }
+
+    #[test]
+    fn two_directories_are_never_the_same_path() {
+        let left = std::env::temp_dir().join("ob-path-left");
+        let right = std::env::temp_dir().join("ob-path-right");
+        assert!(!same_path(
+            &left.to_string_lossy(),
+            &right.to_string_lossy()
+        ));
+    }
+
+    /// The extended-length prefix is one spelling of a directory, not another
+    /// directory: only the filesystem resolves it, so the lexical fold alone
+    /// answered "different" before.
+    #[cfg(windows)]
+    #[test]
+    fn the_extended_prefix_names_the_same_directory() {
+        let windir = std::env::var("SystemRoot").unwrap_or_else(|_| r"C:\Windows".to_owned());
+        let extended = format!(r"\\?\{windir}");
+        assert!(same_path(&extended, &windir), "{extended} vs {windir}");
+    }
 }
