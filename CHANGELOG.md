@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The HTTP action bridge. `POST /api/{action}` carries the same request and
+  response envelopes the IPC door carries, behind the existing cookie and
+  origin gate, and dispatches into the same host — so a browser, curl or any
+  other client reaches every action the contract declares instead of only
+  the pairing link and a health probe. A local action is refused with the
+  same sentence the socket door uses (the exposure gate runs once, in the
+  dispatcher), and `attach` is refused with its reason: live sessions stream
+  over the IPC connection, which the bridge does not have.
 - The `session.search` action, the wire form of the derived index: a client
   sends keywords with paging, the host answers with the matching rows, the
   keywords it actually searched and dropped, and the screen it composed - so

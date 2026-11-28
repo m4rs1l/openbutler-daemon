@@ -256,6 +256,7 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                     bind,
                     data_dir: config::data_dir(),
                     assets: openbutler_daemon::server::http::AssetsSource::Default { start_from },
+                    host: host.clone(),
                 },
             ) {
                 Ok(server) => {

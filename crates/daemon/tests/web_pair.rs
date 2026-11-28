@@ -10,6 +10,7 @@
 
 use std::path::{Path, PathBuf};
 
+use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server::http::{
     AssetsSource, WebOptions, read_build_id, require_default_assets_dir, start_web_server,
 };
@@ -45,6 +46,7 @@ async fn start(tag: &str) -> openbutler_daemon::server::http::WebServer {
         bind: "127.0.0.1:0".to_owned(),
         data_dir: root.join("data"),
         assets: AssetsSource::Explicit(assets),
+        host: std::sync::Arc::new(Host::new()),
     })
     .expect("server must start on loopback")
 }
@@ -122,6 +124,7 @@ fn a_missing_bundle_refuses_to_start_with_the_actionable_message() {
         assets: AssetsSource::Default {
             start_from: empty.clone(),
         },
+        host: std::sync::Arc::new(Host::new()),
     })
     .expect_err("no bundle anywhere in the walk must refuse to start");
     assert_eq!(
@@ -313,6 +316,7 @@ async fn an_absolute_looking_path_never_reads_outside_the_bundle() {
         bind: "127.0.0.1:0".to_owned(),
         data_dir: root.join("data"),
         assets: AssetsSource::Explicit(assets),
+        host: std::sync::Arc::new(Host::new()),
     })
     .expect("server must start on loopback");
 
@@ -342,6 +346,7 @@ async fn the_session_token_survives_a_restart() {
         bind: "127.0.0.1:0".to_owned(),
         data_dir,
         assets: AssetsSource::Explicit(assets.clone()),
+        host: std::sync::Arc::new(Host::new()),
     };
 
     let first = start_web_server(options(root.join("data"))).expect("first start");

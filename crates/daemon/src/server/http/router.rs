@@ -10,12 +10,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Instant;
 
-use axum::extract::{Request, State};
+use crate::dispatch::{self, DispatchState, Host};
+use axum::body::Bytes;
+use axum::extract::{Path, Request, State};
 use axum::http::{StatusCode, Uri, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
-use axum::routing::get;
+use axum::routing::{get, post};
 use axum::{Json, Router};
+use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::json;
 
 use super::assets::{AssetsSource, resolve_static};
@@ -38,6 +41,8 @@ pub struct WebOptions {
     pub data_dir: PathBuf,
     /// Where the bundle comes from.
     pub assets: AssetsSource,
+    /// The host every bridged action runs against.
+    pub host: Arc<Host>,
 }
 
 #[derive(Clone)]
@@ -45,6 +50,8 @@ struct AppState {
     pair: Arc<PairToken>,
     session_token: Arc<str>,
     assets_dir: Arc<PathBuf>,
+    data_dir: Arc<PathBuf>,
+    host: Arc<Host>,
     started: Instant,
 }
 
@@ -124,6 +131,8 @@ pub fn start_web_server(options: WebOptions) -> std::io::Result<WebServer> {
         pair: pair.clone(),
         session_token: session_token.clone(),
         assets_dir: Arc::new(assets_dir),
+        data_dir: Arc::new(options.data_dir),
+        host: options.host,
         started: Instant::now(),
     };
     let app = Router::new()
@@ -132,6 +141,10 @@ pub fn start_web_server(options: WebOptions) -> std::io::Result<WebServer> {
             "/api",
             Router::new()
                 .route("/health", get(health))
+                .route("/{action}", post(bridge))
+                .layer(axum::extract::DefaultBodyLimit::max(
+                    openbutler_protocol::MAX_DAEMON_FRAME_BYTES,
+                ))
                 .layer(middleware::from_fn_with_state(state.clone(), api_gate)),
         )
         .fallback(static_file)
@@ -219,6 +232,91 @@ async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
         "clients": 0,
         "uptimeMs": state.started.elapsed().as_millis() as u64,
     }))
+}
+
+/// `POST /api/{action}`: the same envelope the IPC door carries, so a browser,
+/// curl or any other client reaches the actions the contract declares. The
+/// path names the action, the body is the request envelope (an empty body is a
+/// request with no payload), and the answer is the response envelope — the
+/// bridge adds no shape of its own.
+async fn bridge(
+    State(state): State<AppState>,
+    Path(action): Path<String>,
+    body: Bytes,
+) -> Response {
+    // Live streaming belongs to the IPC door: one request, one connection,
+    // many frames. The bridge answers one envelope and has no channel to push
+    // patches down, so it says so instead of answering a half-attach.
+    if action == "attach" {
+        return envelope_response(crate::dispatch::envelope_failure(
+            "http",
+            "Live sessions stream over the IPC connection; the browser bridge answers one request at a time.",
+        ));
+    }
+    let request = match bridge_request(&action, &body) {
+        Ok(request) => request,
+        Err(message) => return bad_request(&message),
+    };
+    let host = state.host.clone();
+    let data_dir = state.data_dir.clone();
+    let answered = tokio::task::spawn_blocking(move || {
+        let mut dispatch_state = DispatchState::new();
+        // A browser is a remote client: the same exposure gate the TCP door
+        // applies decides what it may call.
+        dispatch_state.set_remote(true);
+        dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
+    })
+    .await;
+    match answered {
+        Ok(answer) => envelope_response(answer),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The host could not answer that request.",
+        ),
+    }
+}
+
+/// The request a bridge call carries: the body is a full envelope and its
+/// action must match the path; no body means a request with an empty payload.
+fn bridge_request(action: &str, body: &[u8]) -> Result<DaemonRequest, String> {
+    if body.is_empty() {
+        let id = format!(
+            "http-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|elapsed| elapsed.as_nanos())
+                .unwrap_or_default()
+        );
+        return Ok(DaemonRequest::new(id, action));
+    }
+    let request: DaemonRequest = serde_json::from_slice(body)
+        .map_err(|error| format!("The body must be a request envelope: {error}"))?;
+    if request.action != action {
+        return Err(format!(
+            "The path names {action} but the envelope carries {}.",
+            request.action
+        ));
+    }
+    Ok(request)
+}
+
+fn envelope_response(answer: DaemonResponse) -> Response {
+    match serde_json::to_value(&answer) {
+        Ok(value) => (
+            StatusCode::OK,
+            [(header::CACHE_CONTROL, "no-store")],
+            Json(value),
+        )
+            .into_response(),
+        Err(_) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "The host could not render its answer.",
+        ),
+    }
+}
+
+fn bad_request(message: &str) -> Response {
+    json_error(StatusCode::BAD_REQUEST, message)
 }
 
 /// Static serving with the caching headers; anything else is a plain 404 —
