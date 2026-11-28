@@ -43,6 +43,9 @@ pub enum LedgerError {
 pub(super) fn db_path(data_dir: &std::path::Path) -> std::path::PathBuf {
     data_dir.join("state.db")
 }
+/// The one schema authority: version, DDL and the only writable open.
+mod schema;
+pub use schema::{SCHEMA_VERSION, open_writable};
 
 /// The retry marker's timestamp, shaped like JS `toISOString()`.
 pub(crate) fn now_iso() -> String {

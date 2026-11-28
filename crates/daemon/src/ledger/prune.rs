@@ -14,7 +14,6 @@
 use std::path::Path;
 
 use openbutler_protocol::DaemonRequest;
-use rusqlite::Connection;
 use serde_json::{Value, json};
 
 use super::db_path;
@@ -73,10 +72,8 @@ pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
         // Nothing recorded: an empty selection, and no file is created.
         (0, 0, 0)
     } else {
-        let connection = Connection::open(&path).map_err(|error| error.to_string())?;
-        connection
-            .busy_timeout(std::time::Duration::from_secs(5))
-            .map_err(|error| error.to_string())?;
+        let connection =
+            super::schema::open_writable(data_dir).map_err(|error| error.to_string())?;
         if kind == "events" {
             let sql = format!("SELECT COUNT(*) FROM ({PRUNABLE_EVENTS_SQL})");
             let selected: i64 = connection

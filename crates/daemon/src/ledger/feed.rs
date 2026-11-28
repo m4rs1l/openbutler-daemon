@@ -65,10 +65,7 @@ pub fn retry_event(data_dir: &Path, event_id: &str) -> Result<bool, LedgerError>
     if !path.exists() {
         return Ok(false);
     }
-    let connection = Connection::open(path)?;
-    if !table_exists(&connection, "openbutler_events")? {
-        return Ok(false);
-    }
+    let connection = super::schema::open_writable(data_dir)?;
     retry_event_on(&connection, event_id)
 }
 

@@ -10,6 +10,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 
+- One schema authority for `state.db`: every table and index now lives in
+  `ledger/schema.rs` with a `PRAGMA user_version` stamp and an ordered
+  migration list, and `open_writable` is the only writable open — it sets the
+  durable pragmas and completes an older file. The prune path and the event
+  retry no longer open the database themselves (the retry was the one writer
+  without a busy timeout, so it could fail with `SQLITE_BUSY` while the host
+  was writing), and the usage DDL moved out of `usage.rs` into the same list.
+  The twelve table and index names are identical to the previous build,
+  verified against the old sources.
 - The session tools `session_list` and `session_read`: the picker query
   (newest first, `all` or the calling workspace, capped at 50) and a bounded
   transcript window (full id or unique prefix, `offset`/`around`, reasoning

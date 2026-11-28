@@ -94,72 +94,6 @@ pub struct ToolActionUpdate {
 /// source's truncation envelope instead of the payload.
 const MAX_STORED_JSON_CHARS: usize = 32_000;
 
-/// The two tool-action tables and their indexes: `LEDGER_SCHEMA`'s slice
-/// for this writer. The CHECK list is generated from
-/// `TOOL_ACTION_STATES`, so a state added to the array cannot drift out of
-/// the schema (the source's `stateCheck` trick).
-fn tool_action_schema() -> String {
-    let states = TOOL_ACTION_STATES
-        .iter()
-        .map(|state| format!("'{state}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    let event_states = super::OBSERVED_EVENT_STATES
-        .iter()
-        .map(|state| format!("'{state}'"))
-        .collect::<Vec<_>>()
-        .join(", ");
-    format!(
-        "CREATE TABLE IF NOT EXISTS openbutler_events (
-            event_id TEXT PRIMARY KEY,
-            source TEXT NOT NULL,
-            kind TEXT NOT NULL,
-            dedupe_key TEXT NOT NULL UNIQUE,
-            workspace_root TEXT,
-            occurred_at TEXT NOT NULL,
-            received_at TEXT NOT NULL,
-            status TEXT NOT NULL CHECK (status IN ({event_states})),
-            attempts INTEGER NOT NULL DEFAULT 0,
-            payload_json TEXT NOT NULL,
-            error TEXT,
-            updated_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS openbutler_events_status_received_idx ON openbutler_events(status, received_at);
-        CREATE TABLE IF NOT EXISTS openbutler_actions (
-            request_id TEXT PRIMARY KEY,
-            workspace_root TEXT NOT NULL,
-            session_id TEXT NOT NULL,
-            event_id TEXT,
-            provider_id TEXT NOT NULL,
-            tool_name TEXT NOT NULL,
-            skill TEXT,
-            state TEXT NOT NULL CHECK (state IN ({states})),
-            effect_json TEXT NOT NULL,
-            input_json TEXT NOT NULL,
-            input_sha256 TEXT NOT NULL,
-            result_json TEXT,
-            error TEXT,
-            created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL,
-            completed_at TEXT
-        );
-        CREATE INDEX IF NOT EXISTS openbutler_actions_session_created_idx
-            ON openbutler_actions(session_id, created_at);
-        CREATE INDEX IF NOT EXISTS openbutler_actions_state_updated_idx
-            ON openbutler_actions(state, updated_at);
-        CREATE TABLE IF NOT EXISTS openbutler_action_transitions (
-            id INTEGER PRIMARY KEY,
-            request_id TEXT NOT NULL,
-            state TEXT NOT NULL,
-            detail_json TEXT,
-            created_at TEXT NOT NULL
-        );
-        CREATE INDEX IF NOT EXISTS openbutler_action_transitions_request_idx
-            ON openbutler_action_transitions(request_id, id);
-        CREATE TABLE IF NOT EXISTS openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
-    )
-}
-
 /// The one writable ledger open: creates the database when absent, sets
 /// the source's durable pragmas (WAL + synchronous FULL), and owns the
 /// tool-action schema. One host, one writer — the start lock elsewhere in
@@ -174,15 +108,7 @@ impl LedgerWriter {
     /// Opens (creating the database and its schema when absent) the one
     /// writer the host shares.
     pub fn open(data_dir: &Path) -> Result<LedgerWriter, LedgerError> {
-        let connection = Connection::open(super::db_path(data_dir))?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
-        connection.pragma_update(None, "synchronous", "FULL")?;
-        // better-sqlite3's default `timeout: 5000` — the host writer and
-        // a short-lived writer (usage, events) may overlap; wait instead
-        // of failing with SQLITE_BUSY.
-        connection.busy_timeout(std::time::Duration::from_millis(5_000))?;
-        connection.execute_batch(&tool_action_schema())?;
-        connection.execute_batch(&super::usage::usage_schema())?;
+        let connection = super::schema::open_writable(data_dir)?;
         Ok(LedgerWriter { connection })
     }
 

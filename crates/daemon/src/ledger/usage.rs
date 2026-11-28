@@ -293,51 +293,6 @@ pub fn estimate_cost(tokens: &UsageTokens, prices: Option<&TokenPrices>) -> Opti
     (total > 0.0).then_some(total)
 }
 
-/// The `openbutler_usage` table and its three indexes — the source's DDL
-/// (activity-ledger.ts L218-257) verbatim.
-pub(crate) fn usage_schema() -> String {
-    "CREATE TABLE IF NOT EXISTS openbutler_usage (
-        id TEXT PRIMARY KEY,
-        at_ms INTEGER NOT NULL,
-        ended_ms INTEGER,
-        duration_ms INTEGER,
-        tz_offset_min INTEGER NOT NULL,
-        session_id TEXT NOT NULL,
-        turn_id TEXT,
-        event_id TEXT,
-        run_kind TEXT NOT NULL,
-        workspace_root TEXT,
-        provider_id TEXT NOT NULL,
-        model_id TEXT NOT NULL,
-        attempt INTEGER NOT NULL DEFAULT 1,
-        status TEXT NOT NULL,
-        input_tokens INTEGER,
-        no_cache_tokens INTEGER,
-        cache_read_tokens INTEGER,
-        cache_write_tokens INTEGER,
-        output_tokens INTEGER,
-        text_tokens INTEGER,
-        reasoning_tokens INTEGER,
-        total_tokens INTEGER,
-        usage_source TEXT NOT NULL,
-        context_tokens INTEGER,
-        price_input REAL,
-        price_output REAL,
-        price_reasoning REAL,
-        price_cache_read REAL,
-        price_cache_write REAL,
-        price_version TEXT,
-        cost_usd REAL,
-        cost_source TEXT,
-        upstream_provider TEXT,
-        generation_id TEXT
-    );
-    CREATE INDEX IF NOT EXISTS openbutler_usage_at_idx ON openbutler_usage(at_ms);
-    CREATE INDEX IF NOT EXISTS openbutler_usage_session_at_idx ON openbutler_usage(session_id, at_ms);
-    CREATE INDEX IF NOT EXISTS openbutler_usage_model_at_idx ON openbutler_usage(provider_id, model_id, at_ms);"
-        .to_owned()
-}
-
 /// The last usage window's identities, oldest first — everything the
 /// default-model picker needs and nothing else (`pickMostUsedModel`,
 /// default-model.ts L27-41). Read-only: a missing database is an empty
