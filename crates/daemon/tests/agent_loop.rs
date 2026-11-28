@@ -133,6 +133,9 @@ async fn spawn_door() -> SidecarDoor {
 #[derive(Clone, Default)]
 struct Mock {
     bodies: Arc<Mutex<Vec<String>>>,
+    /// Holds a scenario answer until the test says go: the stop test needs the
+    /// abort to land while the step is still waiting for the model.
+    gate: Arc<tokio::sync::Notify>,
 }
 
 fn sse(body: &str) -> Response<Body> {
@@ -199,6 +202,10 @@ async fn chat(
     // A structured request (the reviewer call) asks for a JSON schema answer
     // instead of a stream: answer it in one piece.
     if body.contains("\"response_format\"") {
+        if scenario.as_str() == "auto_review_hold" {
+            // Hold the review until the test lets go: the stop must drop it.
+            mock.gate.notified().await;
+        }
         // A step review asks for one decision per call; a single-call review
         // asks for one decision. Both answer a body the schema allows.
         let allow = |index: usize| {
@@ -295,6 +302,22 @@ async fn chat(
                     finish_chunk("stop"),
                 ))
             }
+        }
+        // The chat answers at once; the review that follows hangs on the gate.
+        "auto_review_hold" => sse(&format!(
+            "{}{}data: [DONE]\n\n",
+            tool_calls_chunk(&[("execute_command", "{\"command\":\"echo held\"}")]),
+            finish_chunk("tool_calls"),
+        )),
+        // The answer waits for the test, so the stop lands before the step is
+        // dispatched: an aborted turn must not spend a review.
+        "auto_review_stopped" => {
+            mock.gate.notified().await;
+            sse(&format!(
+                "{}{}data: [DONE]\n\n",
+                tool_calls_chunk(&[("execute_command", "{\"command\":\"echo stopped\"}")]),
+                finish_chunk("tool_calls"),
+            ))
         }
         // Three different calls in one step: the reviewer must be asked once
         // for the whole step, not once per call.
@@ -2957,4 +2980,122 @@ async fn a_step_with_three_calls_spends_one_review() {
         !conversation.contains("\"status\":\"denied\""),
         "the reviewer allowed the step: {conversation}"
     );
+}
+
+#[tokio::test]
+async fn a_stop_before_the_step_runs_spends_no_review() {
+    let root = temp_root("auto-review-stopped");
+    seed_session(&root);
+    let (addr, mock) = mock_server().await;
+    std::fs::write(
+        root.join("settings.yaml"),
+        format!(
+            "approvalMode: auto-review\nproviders:\n  openai-compatible:\n    enabled: true\n    url: http://{addr}/auto_review_stopped\n"
+        ),
+    )
+    .expect("settings");
+    std::fs::write(
+        root.join("config.yaml"),
+        "providers:\n  openai-compatible:\n    keys:\n      - sk-test-not-a-real-key\n",
+    )
+    .expect("config");
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    host.reload_settings(&root).expect("settings load");
+    let door = spawn_door().await;
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+            .await
+            .expect("open"),
+    );
+
+    let mut req = request("auto_review_stopped", addr, UserEntrySource::Terminal);
+    req.approval_mode = ApprovalMode::AutoReview;
+    req.workspace_root = Some(root.display().to_string());
+    req.approval_timeout_seconds = Some(1);
+    let worker = {
+        let runner = Arc::clone(&runner);
+        tokio::spawn(async move { runner.send(req).await })
+    };
+    // Wait until the model request is in, stop the turn, then let the mock
+    // answer: the step must not spend a review after an abort.
+    for _ in 0..400 {
+        if !mock.bodies.lock().unwrap().is_empty() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    runner.stop(false);
+    mock.gate.notify_one();
+    let turn = worker.await.expect("join").expect("turn settles");
+
+    assert_eq!(turn.outcome, TurnOutcome::Cancelled);
+    let reviews = mock
+        .bodies
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|body| body.contains("response_format"))
+        .count();
+    assert_eq!(reviews, 0, "an aborted turn must not spend a review");
+}
+
+#[tokio::test]
+async fn a_stop_during_the_review_drops_it_at_once() {
+    let root = temp_root("auto-review-hold");
+    seed_session(&root);
+    let (addr, mock) = mock_server().await;
+    std::fs::write(
+        root.join("settings.yaml"),
+        format!(
+            "approvalMode: auto-review\nproviders:\n  openai-compatible:\n    enabled: true\n    url: http://{addr}/auto_review_hold\n"
+        ),
+    )
+    .expect("settings");
+    std::fs::write(
+        root.join("config.yaml"),
+        "providers:\n  openai-compatible:\n    keys:\n      - sk-test-not-a-real-key\n",
+    )
+    .expect("config");
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    host.reload_settings(&root).expect("settings load");
+    let door = spawn_door().await;
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+            .await
+            .expect("open"),
+    );
+
+    let mut req = request("auto_review_hold", addr, UserEntrySource::Terminal);
+    req.approval_mode = ApprovalMode::AutoReview;
+    req.workspace_root = Some(root.display().to_string());
+    req.approval_timeout_seconds = Some(1);
+    let worker = {
+        let runner = Arc::clone(&runner);
+        tokio::spawn(async move { runner.send(req).await })
+    };
+    // Wait until the review request is out, then abort: the answer never comes,
+    // so without the cancel signal the turn would sit here for its full budget.
+    for _ in 0..400 {
+        let seen = mock
+            .bodies
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|body| body.contains("response_format"));
+        if seen {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let started = std::time::Instant::now();
+    runner.stop(false);
+    let turn = worker.await.expect("join").expect("turn settles");
+
+    assert_eq!(turn.outcome, TurnOutcome::Cancelled);
+    assert!(
+        started.elapsed() < Duration::from_secs(5),
+        "the review must not be waited out: {:?}",
+        started.elapsed()
+    );
+    mock.gate.notify_one();
 }

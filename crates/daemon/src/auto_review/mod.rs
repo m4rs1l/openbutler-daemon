@@ -26,7 +26,7 @@ pub mod prompt;
 pub mod request;
 pub mod reviewer;
 
-use crate::tool_runtime::pipeline::{GateDecision, ToolCallContext, ToolDefinition};
+use crate::tool_runtime::pipeline::{GateDecision, GateReason, ToolCallContext, ToolDefinition};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 /// The gate's answer for `auto-review` mode.
@@ -34,10 +34,10 @@ pub fn gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecis
     match (definition.scope)(context) {
         // Outside the workspace the answer does not depend on the mode.
         WorkspaceScope::Outside => GateDecision::NeedsApproval {
-            gate_reason: "outside-workspace",
+            gate_reason: GateReason::OutsideWorkspace,
         },
         WorkspaceScope::Unknown => GateDecision::NeedsApproval {
-            gate_reason: "unknown-scope",
+            gate_reason: GateReason::UnknownScope,
         },
         WorkspaceScope::Workspace => match policy::judge(definition.name, &context.input) {
             policy::Judgement::Proven => GateDecision::AutoApproved,
@@ -45,7 +45,7 @@ pub fn gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecis
             // neither auto-approves nor classifies" (registry L349); it fits
             // exactly here, so the reason vocabulary stays closed.
             policy::Judgement::Escalate => GateDecision::NeedsApproval {
-                gate_reason: "manual-review",
+                gate_reason: GateReason::ManualReview,
             },
         },
     }
@@ -56,6 +56,8 @@ mod tests {
     use std::path::PathBuf;
 
     use serde_json::json;
+
+    use crate::tool_runtime::pipeline::GateReason;
 
     use super::gate;
     use crate::settings::ApprovalMode;
@@ -127,7 +129,7 @@ mod tests {
                 &context("rm -rf build")
             ),
             GateDecision::NeedsApproval {
-                gate_reason: "manual-review"
+                gate_reason: GateReason::ManualReview
             }
         );
         // Outside and unknown scopes keep the workspace mode's reasons: the
@@ -135,13 +137,13 @@ mod tests {
         assert_eq!(
             gate(&definition(WorkspaceScope::Outside), &context("ls")),
             GateDecision::NeedsApproval {
-                gate_reason: "outside-workspace"
+                gate_reason: GateReason::OutsideWorkspace
             }
         );
         assert_eq!(
             gate(&definition(WorkspaceScope::Unknown), &context("ls")),
             GateDecision::NeedsApproval {
-                gate_reason: "unknown-scope"
+                gate_reason: GateReason::UnknownScope
             }
         );
     }

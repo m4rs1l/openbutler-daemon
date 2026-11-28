@@ -203,14 +203,33 @@ impl ToolDefinition {
     }
 }
 
-/// The gate's answer. `gate_reason` values are the source's strings
-/// (registry L349): `outside-workspace`, `unknown-scope`, `manual-review`.
+/// Why the gate is asking the owner. A typed value, not a string: the review
+/// path keys off `ManualReview`, and a typo in a literal would silently skip
+/// the reviewer instead of failing to compile. The spelling is the source's
+/// (registry L349).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GateReason {
+    OutsideWorkspace,
+    UnknownScope,
+    ManualReview,
+}
+
+impl GateReason {
+    /// The source's spelling, for the approval request the owner reads.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::OutsideWorkspace => "outside-workspace",
+            Self::UnknownScope => "unknown-scope",
+            Self::ManualReview => "manual-review",
+        }
+    }
+}
+
+/// The gate's verdict before anything runs: allow, or the reason it asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
-/// The gate's verdict before anything runs: allow, deny, or the
-/// manual-review reason.
 pub enum GateDecision {
     AutoApproved,
-    NeedsApproval { gate_reason: &'static str },
+    NeedsApproval { gate_reason: GateReason },
 }
 
 /// What the approval channel answered. Auto-approval passes `Approved`
@@ -242,10 +261,10 @@ fn scope_gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDec
     match (definition.scope)(context) {
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
         WorkspaceScope::Outside => GateDecision::NeedsApproval {
-            gate_reason: "outside-workspace",
+            gate_reason: GateReason::OutsideWorkspace,
         },
         WorkspaceScope::Unknown => GateDecision::NeedsApproval {
-            gate_reason: "unknown-scope",
+            gate_reason: GateReason::UnknownScope,
         },
     }
 }

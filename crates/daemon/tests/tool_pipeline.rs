@@ -17,7 +17,7 @@ use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::settings::ApprovalMode;
 use openbutler_daemon::tool_runtime::catalog::{create_execute_command_tool, sidecar_tool};
 use openbutler_daemon::tool_runtime::pipeline::{
-    ApprovalOutcome, DEFAULT_TOOL_TIMEOUT_SECONDS, GateDecision, TOOL_TIMEOUT_FIELD,
+    ApprovalOutcome, DEFAULT_TOOL_TIMEOUT_SECONDS, GateDecision, GateReason, TOOL_TIMEOUT_FIELD,
     ToolCallContext, ToolDefinition, ToolFuture, approval_failure, assess, denial_message,
     denial_result, policy_failure, proposal_failure, run_tool_call, stop_result,
     tool_timeout_seconds,
@@ -145,7 +145,7 @@ fn gate_decisions_follow_the_source_rules() {
     assert!(matches!(
         assess(&echo_tool(), &ctx),
         GateDecision::NeedsApproval {
-            gate_reason: "manual-review"
+            gate_reason: GateReason::ManualReview
         }
     ));
     // ...while a bare reader inside the workspace does not.
@@ -167,7 +167,7 @@ fn gate_decisions_follow_the_source_rules() {
             matches!(
                 assess(&tool, &ctx),
                 GateDecision::NeedsApproval {
-                    gate_reason: "outside-workspace"
+                    gate_reason: GateReason::OutsideWorkspace
                 }
             ),
             "{mode:?}"
@@ -180,7 +180,7 @@ fn gate_decisions_follow_the_source_rules() {
             matches!(
                 assess(&tool, &ctx),
                 GateDecision::NeedsApproval {
-                    gate_reason: "unknown-scope"
+                    gate_reason: GateReason::UnknownScope
                 }
             ),
             "{mode:?}"

@@ -121,3 +121,22 @@ fn a_non_string_path_is_refused_with_the_envelope_wording() {
     let error = error_of(call(&host, &dir, json!({ "path": 7 })));
     assert_eq!(error, "path must be a non-empty string under 32768 bytes.");
 }
+
+#[test]
+fn a_root_that_covers_everything_is_saved_with_a_warning() {
+    let dir = temp_data_dir("ws-default-wide");
+    let host = host_over(&dir);
+    let Some(home) = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(std::path::PathBuf::from)
+    else {
+        return;
+    };
+    let result = result_of(call(&host, &dir, json!({ "path": home })));
+    let lines = result["lines"].as_array().expect("lines");
+    assert_eq!(lines.len(), 2, "a success line and a warning: {lines:?}");
+    assert_eq!(lines[0]["tone"], "success");
+    assert_eq!(lines[1]["tone"], "warn");
+    let text = lines[1]["text"].as_str().unwrap_or_default();
+    assert!(text.contains("every path is inside it"), "{text}");
+}

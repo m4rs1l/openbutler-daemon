@@ -31,6 +31,19 @@ mod retry;
 pub use executor::TurnExecutor;
 pub use queue::QueueAction;
 
+/// Every review call gets its own id: two reviews in one turn - a step and a
+/// single call - would otherwise share one route, and an answer could land on
+/// the wrong request.
+static REVIEW_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+/// The id of one review call.
+fn review_id(session: &str) -> String {
+    format!(
+        "{session}-rv{}",
+        REVIEW_SEQUENCE.fetch_add(1, Ordering::SeqCst)
+    )
+}
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -54,8 +67,8 @@ use crate::state::{self, SaveOutcome, SessionRecord, StateError, save_session};
 use crate::tool_runtime::catalog::native_definition;
 use crate::tool_runtime::format::format_tool_result;
 use crate::tool_runtime::pipeline::{
-    ApprovalOutcome, AskFuture, AskPort, GateDecision, ToolCallContext, assess, proposal_failure,
-    run_tool_call, stop_result, stopped_result,
+    ApprovalOutcome, AskFuture, AskPort, GateDecision, GateReason, ToolCallContext, assess,
+    proposal_failure, run_tool_call, stop_result, stopped_result,
 };
 use entry::{
     finish_reasoning_block, finish_user_entry, grow_assistant, grow_reasoning, push_notice,
@@ -156,6 +169,9 @@ pub struct TurnRunner {
     session_id: String,
     state: Mutex<SessionState>,
     stop: Arc<AtomicBool>,
+    /// Wakes whoever is waiting on the run - a review in flight - when the
+    /// owner stops the turn.
+    stop_watch: tokio::sync::watch::Sender<bool>,
     /// The backoff before each further attempt while nothing has reached
     /// the transcript (the source's `RETRY_DELAYS_MS`).
     retry_delays: Vec<u64>,
@@ -267,6 +283,7 @@ impl TurnRunner {
             approval: std::sync::Mutex::new(None),
             question: Arc::new(std::sync::Mutex::new(None)),
             publish_notify: Arc::new(tokio::sync::Notify::new()),
+            stop_watch: tokio::sync::watch::channel(false).0,
             host,
             last_published: std::sync::Mutex::new(None),
             scheduler: std::sync::Mutex::new(Scheduler {
@@ -297,6 +314,9 @@ impl TurnRunner {
 
     pub fn stop(&self, keep_queue: bool) {
         self.stop.store(true, Ordering::SeqCst);
+        // An abort means an abort: a review waiting on the model is dropped,
+        // not waited out.
+        let _ = self.stop_watch.send(true);
         let pending = self
             .question
             .lock()
@@ -578,7 +598,7 @@ impl TurnRunner {
                                     );
                                     // `approve` is a retry, not a standing yes: the
                                     // marker is taken here and gone next time.
-                                    let reviewed = if gate_reason == "manual-review" {
+                                    let reviewed = if gate_reason == GateReason::ManualReview {
                                         if crate::auto_review::approvals::consume_approval(
                                             &self.data_root,
                                             &fingerprint,
@@ -661,14 +681,14 @@ impl TurnRunner {
                                                     outbound: ToolOutbound::Unknown,
                                                 }),
                                                 timeout_seconds: Some(context.timeout_seconds),
-                                                gate_reason: Some(gate_reason.to_owned()),
+                                                gate_reason: Some(gate_reason.as_str().to_owned()),
                                             };
                                             let outcome = self
                                                 .request_manual_approval(
                                                     &mut state,
                                                     &turn_id,
                                                     queue_request,
-                                                    gate_reason,
+                                                    gate_reason.as_str(),
                                                     request.approval_timeout_seconds.unwrap_or(
                                                         DEFAULT_APPROVAL_TIMEOUT_SECONDS,
                                                     ),
@@ -822,6 +842,10 @@ impl TurnRunner {
         let Some(host) = self.host.upgrade() else {
             return answers;
         };
+        // Abort means abort: a stopped run asks nobody, so no review is spent.
+        if self.stop.load(Ordering::SeqCst) {
+            return answers;
+        }
         let mut pending: Vec<(
             usize,
             crate::tool_runtime::pipeline::ToolDefinition,
@@ -850,7 +874,7 @@ impl TurnRunner {
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
                 continue;
             };
-            if gate_reason != "manual-review" {
+            if gate_reason != GateReason::ManualReview {
                 continue;
             }
             let fingerprint = crate::auto_review::approvals::fingerprint(
@@ -883,6 +907,10 @@ impl TurnRunner {
             answers[index] = self
                 .review_action(request, state, &definition, &context, &fingerprint)
                 .await;
+            return answers;
+        }
+        // The stop may have landed while the contexts were built.
+        if self.stop.load(Ordering::SeqCst) {
             return answers;
         }
         let step = self
@@ -953,7 +981,7 @@ impl TurnRunner {
         let count = pending.len();
         let call = crate::auto_review::request::step_call(
             crate::auto_review::request::ReviewCall {
-                id: format!("{}-rv", self.session_id),
+                id: review_id(&self.session_id),
                 provider: openbutler_protocol::sidecar::SidecarProvider {
                     key: request.provider_key.clone(),
                     url: request.provider_url.clone(),
@@ -965,7 +993,17 @@ impl TurnRunner {
             },
             count,
         );
-        Some(crate::auto_review::reviewer::ask_step(&self.door, call, timeout, count, gap).await)
+        Some(
+            crate::auto_review::reviewer::ask_step(
+                &self.door,
+                call,
+                timeout,
+                count,
+                Some(self.stop_watch.subscribe()),
+                gap,
+            )
+            .await,
+        )
     }
 
     /// auto-review's judge: one structured decision before the owner is asked.
@@ -1021,7 +1059,7 @@ impl TurnRunner {
             transcript,
         );
         let call = crate::auto_review::request::call(crate::auto_review::request::ReviewCall {
-            id: format!("{}-rv", context.session_id),
+            id: review_id(&context.session_id),
             provider: openbutler_protocol::sidecar::SidecarProvider {
                 key: request.provider_key.clone(),
                 url: request.provider_url.clone(),
@@ -1031,7 +1069,14 @@ impl TurnRunner {
             messages: serde_json::json!([{ "role": "user", "content": document.to_string() }]),
             max_output_tokens: Some(256),
         });
-        let answer = crate::auto_review::reviewer::ask(&self.door, call, timeout, gap).await;
+        let answer = crate::auto_review::reviewer::ask(
+            &self.door,
+            call,
+            timeout,
+            Some(self.stop_watch.subscribe()),
+            gap,
+        )
+        .await;
         host.review_cache().put(fingerprint, answer.clone());
         Some(answer)
     }
@@ -1471,5 +1516,18 @@ impl Drop for BusyGuard<'_> {
             .active_turn_id
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+}
+
+#[cfg(test)]
+mod review_id_tests {
+    use super::review_id;
+
+    #[test]
+    fn every_review_call_gets_its_own_id() {
+        let first = review_id("ses-CSTDN0000");
+        let second = review_id("ses-CSTDN0000");
+        assert_ne!(first, second, "two reviews must not share one route");
+        assert!(first.starts_with("ses-CSTDN0000-rv"), "{first}");
     }
 }

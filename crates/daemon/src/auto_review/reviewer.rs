@@ -106,9 +106,10 @@ pub async fn ask(
     door: &SidecarDoor,
     call: SidecarCall,
     timeout: Duration,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
     user_context_gap: bool,
 ) -> Answer {
-    ask_with(door, call, timeout, Answer::Escalate, |object| {
+    ask_with(door, call, timeout, cancel, Answer::Escalate, |object| {
         interpret_with_gap(object, user_context_gap)
     })
     .await
@@ -122,10 +123,11 @@ pub async fn ask_step(
     call: SidecarCall,
     timeout: Duration,
     count: usize,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
     user_context_gap: bool,
 ) -> Vec<Answer> {
     let fallback = vec![Answer::Escalate; count];
-    ask_with(door, call, timeout, fallback, |object| {
+    ask_with(door, call, timeout, cancel, fallback, |object| {
         interpret_step(object, count, user_context_gap)
     })
     .await
@@ -135,6 +137,7 @@ async fn ask_with<T: Clone>(
     door: &SidecarDoor,
     call: SidecarCall,
     timeout: Duration,
+    cancel: Option<tokio::sync::watch::Receiver<bool>>,
     fallback: T,
     interpret: impl Fn(&Value) -> T,
 ) -> T {
@@ -143,18 +146,39 @@ async fn ask_with<T: Clone>(
         Ok(stream) => stream,
         Err(_) => return fallback,
     };
-    match tokio::time::timeout(
-        timeout,
-        read_object(&mut stream, &id, &fallback, &interpret),
-    )
-    .await
-    {
-        Ok(answer) => answer,
-        Err(_) => {
-            // The call outlived its budget: cancel it so the door does not keep
-            // a route open for an answer nobody reads.
+    let outcome = tokio::select! {
+        biased;
+        // The owner stopped the run: the answer is not worth waiting for.
+        _ = stopped(cancel) => None,
+        answer = tokio::time::timeout(
+            timeout,
+            read_object(&mut stream, &id, &fallback, &interpret),
+        ) => Some(answer),
+    };
+    match outcome {
+        Some(Ok(answer)) => answer,
+        Some(Err(_)) | None => {
+            // Either the budget ran out or the run was stopped: the route must
+            // not stay open for an answer nobody reads.
             stream.cancel().await;
             fallback
+        }
+    }
+}
+
+/// Resolves when the run is stopped, now or later. No signal means never.
+async fn stopped(cancel: Option<tokio::sync::watch::Receiver<bool>>) {
+    let Some(mut receiver) = cancel else {
+        std::future::pending::<()>().await;
+        return;
+    };
+    loop {
+        if *receiver.borrow_and_update() {
+            return;
+        }
+        if receiver.changed().await.is_err() {
+            std::future::pending::<()>().await;
+            return;
         }
     }
 }

@@ -35,13 +35,33 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
     crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())?;
-    Ok(json!({
-        "workspace": root,
-        "lines": [crate::shape::screen_line(
-            "success",
-            format!("Bare OpenButler launches will use {root}."),
-        )]
-    }))
+    let mut lines = vec![crate::shape::screen_line(
+        "success",
+        format!("Bare OpenButler launches will use {root}."),
+    )];
+    if lifts_approvals(Path::new(&root)) {
+        lines.push(crate::shape::screen_line(
+            "warn",
+            "This path is a filesystem root or the home directory: with the workspace approval mode every path is inside it, so nothing is asked.",
+        ));
+    }
+    Ok(json!({ "workspace": root, "lines": lines }))
+}
+
+/// Whether this root is so wide that the workspace approval mode stops asking:
+/// a filesystem root, or the home directory itself. Saving one is allowed - the
+/// owner may mean it - but the answer has to say so out loud.
+pub fn lifts_approvals(root: &Path) -> bool {
+    if root.parent().is_none() {
+        return true;
+    }
+    match (
+        std::fs::canonicalize(crate::state::home_dir()),
+        std::fs::canonicalize(root),
+    ) {
+        (Ok(home), Ok(root)) => home == root,
+        _ => false,
+    }
 }
 
 /// The stored value, or `null` when nobody chose one (the source's
@@ -59,4 +79,30 @@ fn current(host: &Host) -> Value {
         ),
     };
     json!({ "workspace": workspace, "lines": [line] })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::lifts_approvals;
+    use std::path::Path;
+
+    #[test]
+    fn a_filesystem_root_lifts_the_gate() {
+        let root = std::env::current_dir()
+            .ok()
+            .and_then(|dir| dir.ancestors().last().map(Path::to_path_buf));
+        if let Some(root) = root {
+            assert!(lifts_approvals(&root), "{}", root.display());
+        }
+    }
+
+    #[test]
+    fn the_home_directory_lifts_the_gate() {
+        assert!(lifts_approvals(&crate::state::home_dir()));
+    }
+
+    #[test]
+    fn a_project_directory_does_not() {
+        assert!(!lifts_approvals(Path::new("project/src")));
+    }
 }

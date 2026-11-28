@@ -9,6 +9,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- `settings.set-default-workspace` says so when the saved root is a filesystem
+  root or the home directory: the workspace approval mode then treats every
+  path as inside, so the answer carries a warning beside the success line.
+
+- A review in flight dies with the abort: stopping a turn drops the pending
+  reviewer call and cancels its route instead of waiting out the budget.
+
+- Every review call gets its own id, so a step review and a single-call review
+  in one turn can no longer share a route.
+
 - One review per step: the calls a step carries are judged in a single
   request, so the reviewer reads the step as one intent and the host pays for
   one decision instead of one per call; a step with a single reviewable call
@@ -846,6 +856,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `unsafe_code = "forbid"` lint, CI gates, MIT license.
 
 ### Changed
+
+- The gate reason is a typed value (`GateReason`) instead of a `&str` literal:
+  the review path matches on it, so a typo can no longer disable the reviewer
+  silently. The wire spelling is unchanged.
 
 - `auto-review` now actually reviews. The mode used to share one arm with
   `workspace`; it now proves what it can, asks the reviewer for the rest, and
