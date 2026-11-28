@@ -154,6 +154,9 @@ pub(crate) fn derive_meta(meta: SessionMeta, entries: &[SessionEntry]) -> Sessio
     }
 }
 
+/// How much the streaming read takes from disk at a time.
+const STREAM_BUFFER_BYTES: usize = 256 * 1024;
+
 /// A reader that drops NUL bytes, the padding a write that stopped
 /// mid-buffer leaves behind. It is the one repair the streaming path can do
 /// without buffering the file, because it needs no lookahead.
@@ -210,7 +213,9 @@ where
     G: FnMut(&SessionEntry),
 {
     let file = fs::File::open(path).ok()?;
-    let reader = NulStripReader::new(BufReader::new(file));
+    // A record can be hundreds of megabytes; the default 8 KiB buffer turns
+    // the stream into tens of thousands of small reads.
+    let reader = NulStripReader::new(BufReader::with_capacity(STREAM_BUFFER_BYTES, file));
     let mut deserializer = serde_json::Deserializer::from_reader(reader);
     RecordSeed {
         id,
