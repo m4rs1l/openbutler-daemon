@@ -462,7 +462,9 @@ pub(super) fn chat_snapshot(
         .map(|loaded| loaded.store.approval_mode)
         .unwrap_or(ApprovalMode::Workspace);
     let workspace_root = chat_workspace_root(host, &view);
-    let runtime = host.runtime_view().unwrap_or_else(|| {
+    // The view belongs to this chat: another chat's model must never colour
+    // this snapshot.
+    let runtime = host.runtime_view(&view.meta.id).unwrap_or_else(|| {
         super::bootstrap_runtime_view(&view.meta, workspace_root.as_deref(), approval_mode)
     });
 

@@ -256,7 +256,7 @@ impl TurnRunner {
                 let runtime_workspace = self
                     .host
                     .upgrade()
-                    .and_then(|host| host.runtime_view())
+                    .and_then(|host| host.runtime_view(&self.session_id))
                     .map(|view| view.workspace_root)
                     .unwrap_or_default();
                 let refusal = queue::steering_refusal(
@@ -309,7 +309,7 @@ impl TurnRunner {
         let runtime_workspace = self
             .host
             .upgrade()
-            .and_then(|host| host.runtime_view())
+            .and_then(|host| host.runtime_view(&self.session_id))
             .map(|view| view.workspace_root)
             .unwrap_or_default();
         let mut admitted = 0;
@@ -350,7 +350,7 @@ impl TurnRunner {
         let Some(host) = self.host.upgrade() else {
             return;
         };
-        let Some(runtime) = host.runtime_view() else {
+        let Some(runtime) = host.runtime_view(&self.session_id) else {
             return;
         };
         let previous = self

@@ -1664,7 +1664,7 @@ async fn a_running_turn_publishes_live_state_to_the_fanout() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -1730,7 +1730,7 @@ async fn a_client_applying_every_frame_rebuilds_the_whole_answer() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -1816,7 +1816,7 @@ async fn a_question_queues_and_resolves_through_the_answer_seam() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -1860,7 +1860,7 @@ async fn the_question_tool_queues_publishes_and_resolves_during_a_turn() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -1979,7 +1979,7 @@ async fn a_queued_pick_lands_on_the_record_at_the_turn_boundary() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     host.queue_model_pick(SESSION_ID, "mock".to_owned(), "picked-model".to_owned());
 
     let runner = TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
@@ -2036,7 +2036,7 @@ async fn messages_queue_during_a_run_and_drain_after() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -2107,7 +2107,7 @@ async fn a_steered_message_admits_into_the_running_turn() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -2199,7 +2199,7 @@ async fn a_queued_approval_reaches_the_roster_before_the_decision() {
     let door = spawn_door().await;
 
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     let sink = Arc::new(RecordingSink::default());
     host.fanout().subscribe(SESSION_ID, sink.clone());
 
@@ -2279,7 +2279,7 @@ async fn a_compaction_requested_while_busy_queues_and_runs_at_the_turn_end() {
     .expect("config");
     let door = spawn_door().await;
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     host.reload_settings(&root).expect("settings load");
     let runner = Arc::new(
         TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
@@ -2427,7 +2427,7 @@ async fn a_queued_compaction_serves_at_the_step_boundary_before_the_next_request
     .expect("config");
     let door = spawn_door().await;
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     host.reload_settings(&root).expect("settings load");
     let runner = Arc::new(
         TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
@@ -2564,7 +2564,7 @@ async fn the_boundary_compacts_automatically_above_the_trigger() {
     .expect("config");
     let door = spawn_door().await;
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
-    host.set_runtime_view(runtime_view());
+    host.set_runtime_view(SESSION_ID, runtime_view());
     host.reload_settings(&root).expect("settings load");
     let runner = Arc::new(
         TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))

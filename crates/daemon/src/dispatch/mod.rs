@@ -820,11 +820,14 @@ pub(crate) fn prepare_send(
     // `toRuntimeView` port lands with `session.attach`. Model facts come
     // from this turn's own choice; catalog-backed fields stay empty
     // rather than guessed (documented bootstrap in agent-loop.md).
-    host.set_runtime_view(bootstrap_runtime_view(
-        &meta,
-        context.workspace_root.as_deref(),
-        context.approval_mode,
-    ));
+    host.set_runtime_view(
+        session_id,
+        bootstrap_runtime_view(
+            &meta,
+            context.workspace_root.as_deref(),
+            context.approval_mode,
+        ),
+    );
     crate::agent::context::prepare_turn(
         data_dir,
         crate::agent::context::TurnInputs {

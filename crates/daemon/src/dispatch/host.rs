@@ -127,10 +127,10 @@ pub struct Host {
     /// Who receives a session's published events (c3): the roster lives
     /// with the host because a runner publishes across connections.
     fanout: Fanout,
-    /// The runtime view every published frame carries. Built when a turn
-    /// is prepared (`session.send`) until the full `toRuntimeView` port
-    /// lands with `session.attach`.
-    runtime_view: RwLock<Option<RuntimeViewData>>,
+    /// The runtime view every published frame carries, per session: a turn in
+    /// one chat must never repaint another chat's model, reasoning preference
+    /// or workspace. Built when a turn is prepared (`session.send`).
+    runtime_views: RwLock<std::collections::HashMap<String, RuntimeViewData>>,
     /// Model picks waiting for their turn boundary
     /// (`session.select-model`): the arm records here, `prepare_send`
     /// reads it for the request, and the runner takes it into the
@@ -183,7 +183,7 @@ impl Host {
             settings: RwLock::new(None),
             executor: RwLock::new(None),
             fanout: Fanout::new(),
-            runtime_view: RwLock::new(None),
+            runtime_views: RwLock::new(std::collections::HashMap::new()),
             model_picks: std::sync::Mutex::new(std::collections::HashMap::new()),
             scheduler: RwLock::new(None),
             web_status: std::sync::Mutex::new(None),
@@ -323,22 +323,23 @@ impl Host {
         &self.fanout
     }
 
-    /// The runtime view published frames carry, until the full
-    /// `toRuntimeView` port lives with `session.attach`.
-    pub fn runtime_view(&self) -> Option<RuntimeViewData> {
-        self.runtime_view
+    /// This session's runtime view, if a turn was prepared for it already.
+    pub fn runtime_view(&self, session_id: &str) -> Option<RuntimeViewData> {
+        self.runtime_views
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
+            .get(session_id)
+            .cloned()
     }
 
     /// Sets the runtime view a prepared turn publishes with (built from
-    /// the settings `session.send` resolved).
-    pub fn set_runtime_view(&self, view: RuntimeViewData) {
-        *self
-            .runtime_view
+    /// the settings `session.send` resolved). Keyed by session: two chats open
+    /// at once each carry their own model and reasoning preference.
+    pub fn set_runtime_view(&self, session_id: &str, view: RuntimeViewData) {
+        self.runtime_views
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(view);
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .insert(session_id.to_owned(), view);
     }
 
     /// Install the turn executor (boot wiring or a test double).

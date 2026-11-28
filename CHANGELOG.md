@@ -1027,6 +1027,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Two chats open at once shared one runtime view: the model, workspace and
+  reasoning a prepared turn resolved were stored in a single host-wide slot, so
+  a snapshot or patch frame for one chat could carry the view of whichever chat
+  sent last. The views are keyed by session now, and a chat that never prepared
+  a turn reads its own record. Pinned by tests/multi_session.rs, which reports
+  the first chat's model where the second chat's belongs once they are collapsed
+  back into one slot.
+
 - The review call sent its document as a JSON object inside `content`, which
   the SDK reads as text or as parts: every review died with
   `message.content.map is not a function` and no provider request was ever

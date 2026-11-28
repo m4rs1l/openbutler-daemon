@@ -1424,7 +1424,7 @@ impl TurnRunner {
         let Some(host) = self.host.upgrade() else {
             return;
         };
-        let Some(runtime) = host.runtime_view() else {
+        let Some(runtime) = host.runtime_view(&self.session_id) else {
             return;
         };
         // What the roster shows about the queue: the live request, if
