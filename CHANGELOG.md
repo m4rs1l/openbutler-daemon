@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The `session.search` action, the wire form of the derived index: a client
+  sends keywords with paging, the host answers with the matching rows, the
+  keywords it actually searched and dropped, and the screen it composed - so
+  a client prints `lines` instead of rebuilding the table. No binding is
+  required (the question covers every saved session) and the action sits on
+  the view-only allow-list because it only reads.
+
 
 - One schema authority for `state.db`: every table and index now lives in
   `ledger/schema.rs` with a `PRAGMA user_version` stamp and an ordered

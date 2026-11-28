@@ -78,6 +78,7 @@ const PRE_ATTACH: &[&str] = &[
     "ledger.actions",
     "ledger.prune",
     "events.retry",
+    "session.search",
 ];
 
 /// The view-only allow-list (daemon-host.ts L139-149): everything else
@@ -88,6 +89,7 @@ const VIEW_ONLY_ACTIONS: &[&str] = &[
     "catalog.listModels",
     "catalog.listToolModels",
     "session.list",
+    "session.search",
     "session.entries-range",
     "session.find-attachment",
     "session.flush",
@@ -117,10 +119,12 @@ use std::path::Path;
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
 use openbutler_protocol::runtime::view::{ApprovalMode, ReasoningSupport};
+use openbutler_protocol::screen::Tone;
 use openbutler_protocol::session::{SessionSummary, SessionView, read};
 use openbutler_protocol::{
     DAEMON_PROTOCOL_VERSION, DaemonRequest, DaemonResponse, InlineAttachment, ScreenLine,
-    SessionEntriesRange, SessionListAnswer, SessionRecordWindow, validate_request,
+    SessionEntriesRange, SessionListAnswer, SessionRecordWindow, SessionSearchAnswer,
+    SessionSearchMatch, validate_request,
 };
 use serde_json::{Value, json};
 
@@ -189,6 +193,97 @@ pub fn handle(
                         request,
                         serde_json::to_value(SessionListAnswer { sessions, lines })
                             .unwrap_or_else(|_| json!({ "sessions": [], "lines": [] })),
+                    )
+                }
+                Err(error) => failure(request, error.to_string()),
+            }
+        }
+        // Search over the derived index. No binding: the question is about
+        // every saved session on this machine, not only the one this
+        // connection happens to have open.
+        "session.search" => {
+            let query = match request.payload.get("query").and_then(Value::as_str) {
+                Some(value) if !value.trim().is_empty() && value.len() <= 500 => {
+                    value.trim().to_owned()
+                }
+                _ => {
+                    return failure(
+                        request,
+                        "query must be a non-empty string of at most 500 characters.".to_owned(),
+                    );
+                }
+            };
+            let limit = match request.payload.get("limit") {
+                None | Some(Value::Null) => crate::indexing::DEFAULT_LIMIT,
+                Some(value) => match value.as_i64() {
+                    Some(number) if (1..=crate::indexing::MAX_LIMIT).contains(&number) => number,
+                    _ => {
+                        return failure(
+                            request,
+                            format!(
+                                "limit must be an integer between 1 and {}.",
+                                crate::indexing::MAX_LIMIT
+                            ),
+                        );
+                    }
+                },
+            };
+            let offset = match request.payload.get("offset") {
+                None | Some(Value::Null) => 0,
+                Some(value) => match value.as_i64() {
+                    Some(number) if number >= 0 => number,
+                    _ => {
+                        return failure(
+                            request,
+                            "offset must be a non-negative integer.".to_owned(),
+                        );
+                    }
+                },
+            };
+            let include_outputs = match request.payload.get("includeOutputs") {
+                None | Some(Value::Null) => false,
+                Some(value) => match value.as_bool() {
+                    Some(flag) => flag,
+                    None => {
+                        return failure(request, "includeOutputs must be a boolean.".to_owned());
+                    }
+                },
+            };
+            let search = crate::indexing::SearchRequest {
+                query: query.clone(),
+                limit,
+                offset,
+                include_outputs,
+            };
+            let started = std::time::Instant::now();
+            match crate::indexing::search(data_dir, &search) {
+                Ok(result) => {
+                    let elapsed_ms = started.elapsed().as_millis();
+                    let matches: Vec<SessionSearchMatch> = result
+                        .matches
+                        .iter()
+                        .filter_map(|row| serde_json::from_value(row.clone()).ok())
+                        .collect();
+                    let lines = session_search_lines(
+                        &query,
+                        &matches,
+                        result.total,
+                        &result.terms,
+                        &result.dropped,
+                        result.truncated,
+                        elapsed_ms,
+                    );
+                    let answer = SessionSearchAnswer {
+                        matches,
+                        total: result.total,
+                        terms: result.terms,
+                        dropped: result.dropped,
+                        truncated: result.truncated,
+                        lines,
+                    };
+                    success(
+                        request,
+                        serde_json::to_value(answer).unwrap_or_else(|_| json!({})),
                     )
                 }
                 Err(error) => failure(request, error.to_string()),
@@ -701,6 +796,49 @@ fn bootstrap_runtime_view(
 fn load_view(data_dir: &Path, session_id: &str) -> Option<SessionView> {
     let path = state::record_path(data_dir, session_id)?;
     state::read_session_view(&path, session_id)
+}
+
+/// The search screen: a header, one line per hit, and a footer naming the
+/// keywords actually used. Composed here so no client decides what a row
+/// says — the same rule the picker follows.
+fn session_search_lines(
+    query: &str,
+    matches: &[SessionSearchMatch],
+    total: i64,
+    terms: &[String],
+    dropped: &[String],
+    truncated: bool,
+    elapsed_ms: u128,
+) -> Vec<ScreenLine> {
+    if matches.is_empty() {
+        return vec![ScreenLine::plain(format!("No matches for \"{query}\"."))];
+    }
+    let mut tiers: Vec<&str> = Vec::new();
+    for row in matches {
+        if !tiers.contains(&row.tier.as_str()) {
+            tiers.push(row.tier.as_str());
+        }
+    }
+    let noun = if total == 1 { "match" } else { "matches" };
+    let mut lines = vec![ScreenLine::plain(format!(
+        "Search \"{query}\" · {total} {noun} · {} · {elapsed_ms} ms",
+        tiers.join(", ")
+    ))];
+    for row in matches {
+        lines.push(ScreenLine::plain(format!(
+            "{}  {}  {:<9}  {}",
+            row.session_id, row.entry, row.kind, row.snippet
+        )));
+    }
+    let mut footer = format!("searched {}", terms.join(", "));
+    if !dropped.is_empty() {
+        footer.push_str(&format!("; dropped {}", dropped.join(", ")));
+    }
+    if truncated {
+        footer.push_str("; more matches exist than shown");
+    }
+    lines.push(ScreenLine::with(Tone::Info, footer));
+    lines
 }
 
 /// The picker screen: one line per row — full id first (scripts select by
