@@ -239,10 +239,7 @@ fn add_or_update(
     let mut raw = schedule_input.clone();
     if raw.get("workspaceRoot").is_none() {
         let Some(root) = workspace_root else {
-            return Err(
-                "Choose a workspace with --workspace or set workspaceRoot in the schedule."
-                    .to_owned(),
-            );
+            return Err("A schedule needs a directory: set workspaceRoot.".to_owned());
         };
         raw.insert("workspaceRoot".to_owned(), Value::String(root.to_owned()));
     }

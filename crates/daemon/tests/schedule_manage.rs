@@ -135,10 +135,7 @@ fn add_without_a_workspace_root_is_refused() {
         }
     });
     let error = failure_text(apply(&host, &dir, input));
-    assert_eq!(
-        error,
-        "Choose a workspace with --workspace or set workspaceRoot in the schedule."
-    );
+    assert_eq!(error, "A schedule needs a directory: set workspaceRoot.");
 }
 
 #[test]
