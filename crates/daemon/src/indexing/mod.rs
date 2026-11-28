@@ -1,0 +1,516 @@
+//! The derived search index: one engine, a spec per source kind.
+//!
+//! A source is a file whose contents can be rebuilt from disk, so the index
+//! never owns truth: `index_sources` records the file's modification time
+//! and size, `index_chunks` holds the searchable pieces, and the FTS5 table
+//! is the inverted index over their text. A source that has not changed is
+//! never re-read; a changed source replaces its rows; a vanished source
+//! loses them.
+//!
+//! The first spec is `sessions` (transcript entries). `memory` will reuse
+//! the same tables, the same sync and the same query path with a different
+//! source; nothing in this module is session-specific except the chunker.
+//!
+//! Sources: legacy `src/session-index.ts` (read 2026-11-28) for the
+//! `(mtime, size)` incrementality, the `"term"*` OR query, bm25 ordering and
+//! the snippet; `src/relevance-gate.ts` for `tokenizeTerms`.
+
+use std::collections::HashSet;
+use std::fs;
+use std::path::Path;
+use std::sync::OnceLock;
+use std::time::UNIX_EPOCH;
+
+use openbutler_protocol::entry::SessionEntry;
+use regex::Regex;
+use rusqlite::{OptionalExtension, params};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::ledger;
+use crate::state;
+
+/// The spec name of the session transcript index.
+pub const SESSIONS_SPEC: &str = "sessions";
+/// One indexed piece never exceeds this many characters; a long entry is
+/// split so ranking and snippets stay local to the matching paragraph.
+const CHUNK_CHARS: usize = 1_500;
+/// Tool output is capped before chunking: a single 100 MB command dump must
+/// not dominate the index.
+const MAX_OUTPUT_CHARS: usize = 4_000;
+/// The tool's own bounds.
+pub const MAX_LIMIT: i64 = 50;
+pub const DEFAULT_LIMIT: i64 = 8;
+
+/// Why the index could not be read or written.
+#[derive(Debug, thiserror::Error)]
+pub enum IndexError {
+    #[error("{0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("{0}")]
+    Io(#[from] std::io::Error),
+    #[error("{0}")]
+    Ledger(#[from] crate::ledger::LedgerError),
+    #[error("{0}")]
+    Refusal(String),
+}
+
+/// How much the index covers.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Counts {
+    pub sessions: i64,
+    pub entries: i64,
+}
+
+/// Which sessions a search covers.
+#[derive(Debug, Clone)]
+pub enum Scope {
+    All,
+    Workspace(String),
+}
+
+/// One search request, already validated by the tool.
+#[derive(Debug, Clone)]
+pub struct SearchRequest {
+    pub query: String,
+    pub scope: Scope,
+    pub limit: i64,
+    pub offset: i64,
+    pub include_outputs: bool,
+}
+
+/// What a search found.
+#[derive(Debug)]
+pub struct SearchResult {
+    pub total: i64,
+    pub matches: Vec<Value>,
+    pub counts: Counts,
+}
+
+/// Brings the session index in line with the files on disk and returns the
+/// counts. Cheap when nothing changed: only a `stat` per session.
+pub fn ensure_indexed(data_dir: &Path) -> Result<Counts, IndexError> {
+    // The hot path is read-only: one `stat` per session and one row lookup.
+    // A writable open is taken only when something actually changed - a
+    // writable connection on a hundred-thousand-row database costs about two
+    // hundred milliseconds, while the read-only check costs a few.
+    if let Some(reader) = ledger::open_readonly(data_dir)?
+        && let Some(plan) = plan_changes(data_dir, &reader)?
+        && plan.changed.is_empty()
+        && plan.stale.is_empty()
+    {
+        return counts(&reader);
+    }
+    sync_writable(data_dir)
+}
+
+/// What a sync would have to do.
+struct Plan {
+    changed: Vec<(String, std::path::PathBuf, i64, i64)>,
+    stale: Vec<String>,
+}
+
+/// Compares the session files with the recorded `(mtime, size)`; `None` when
+/// the database has no index tables yet, which sends the caller to the
+/// writable path that creates them.
+fn plan_changes(
+    data_dir: &Path,
+    connection: &rusqlite::Connection,
+) -> Result<Option<Plan>, IndexError> {
+    let table: Option<i64> = connection
+        .query_row(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_sources'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if table.is_none() {
+        return Ok(None);
+    }
+    let directory = state::sessions_directory(data_dir);
+    let mut present: HashSet<String> = HashSet::new();
+    let mut changed = Vec::new();
+    let Ok(entries) = fs::read_dir(&directory) else {
+        return Ok(Some(Plan {
+            changed,
+            stale: Vec::new(),
+        }));
+    };
+    for entry in entries.filter_map(Result::ok) {
+        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
+            continue;
+        }
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !state::is_session_id(&id) {
+            continue;
+        }
+        let path = entry.path().join(format!("{id}.json"));
+        let Ok(metadata) = fs::metadata(&path) else {
+            continue;
+        };
+        let mtime_ms = metadata
+            .modified()
+            .ok()
+            .and_then(|stamp| stamp.duration_since(UNIX_EPOCH).ok())
+            .map(|duration| duration.as_millis() as i64)
+            .unwrap_or(0);
+        let size_bytes = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
+        present.insert(id.clone());
+        let known: Option<(i64, i64)> = connection
+            .query_row(
+                "SELECT mtime_ms, size_bytes FROM index_sources WHERE spec = ?1 AND source_id = ?2",
+                params![SESSIONS_SPEC, id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?;
+        if known != Some((mtime_ms, size_bytes)) {
+            changed.push((id, path, mtime_ms, size_bytes));
+        }
+    }
+    let stale: Vec<String> = {
+        let mut statement =
+            connection.prepare("SELECT source_id FROM index_sources WHERE spec = ?1")?;
+        let rows = statement.query_map(params![SESSIONS_SPEC], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok)
+            .filter(|id| !present.contains(id))
+            .collect()
+    };
+    Ok(Some(Plan { changed, stale }))
+}
+
+/// The slow path: open for writing (creating and migrating when needed),
+/// re-plan against the fresh connection, and apply. Re-planning keeps the
+/// decision in one place even if a file changed between the two opens.
+fn sync_writable(data_dir: &Path) -> Result<Counts, IndexError> {
+    let mut connection = ledger::open_writable(data_dir)?;
+    let Some(plan) = plan_changes(data_dir, &connection)? else {
+        return counts(&connection);
+    };
+    for (id, path, mtime_ms, size_bytes) in &plan.changed {
+        index_session(&mut connection, path, id, *mtime_ms, *size_bytes)?;
+    }
+    for id in &plan.stale {
+        delete_source(&mut connection, id)?;
+    }
+    counts(&connection)
+}
+fn counts(connection: &rusqlite::Connection) -> Result<Counts, IndexError> {
+    let sessions: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM index_sources WHERE spec = ?1",
+        params![SESSIONS_SPEC],
+        |row| row.get(0),
+    )?;
+    let entries: i64 = connection.query_row(
+        "SELECT COUNT(*) FROM index_chunks WHERE spec = ?1",
+        params![SESSIONS_SPEC],
+        |row| row.get(0),
+    )?;
+    Ok(Counts { sessions, entries })
+}
+
+fn delete_source(connection: &mut rusqlite::Connection, id: &str) -> Result<(), IndexError> {
+    let transaction = connection.transaction()?;
+    transaction.execute(
+        "DELETE FROM index_chunks_fts WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "DELETE FROM index_chunks WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "DELETE FROM index_sources WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Records a source whose record could not be read, so the next sync skips
+/// it instead of paying the parse again.
+fn record_unreadable(
+    connection: &mut rusqlite::Connection,
+    id: &str,
+    mtime_ms: i64,
+    size_bytes: i64,
+) -> Result<(), IndexError> {
+    let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+    let transaction = connection.transaction()?;
+    transaction.execute(
+        "DELETE FROM index_chunks_fts WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "DELETE FROM index_chunks WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "INSERT INTO index_sources
+            (spec, source_id, title, workspace_root, updated_at, mtime_ms, size_bytes, indexed_at)
+         VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?6, ?4)
+         ON CONFLICT(spec, source_id) DO UPDATE SET
+            title = excluded.title,
+            workspace_root = NULL,
+            updated_at = excluded.updated_at,
+            mtime_ms = excluded.mtime_ms,
+            size_bytes = excluded.size_bytes,
+            indexed_at = excluded.indexed_at",
+        params![SESSIONS_SPEC, id, "(unreadable)", now, mtime_ms, size_bytes],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+fn index_session(
+    connection: &mut rusqlite::Connection,
+    path: &Path,
+    id: &str,
+    mtime_ms: i64,
+    size_bytes: i64,
+) -> Result<(), IndexError> {
+    let Some(record) = state::read_session_record(path, id) else {
+        // A damaged or oversized file must not leave stale rows behind, and
+        // it must not be re-parsed on every search either: its `(mtime, size)`
+        // is recorded with no chunks, so the next sync skips it until the file
+        // changes.
+        return record_unreadable(connection, id, mtime_ms, size_bytes);
+    };
+    let transaction = connection.transaction()?;
+    transaction.execute(
+        "DELETE FROM index_chunks_fts WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "DELETE FROM index_chunks WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    // Display numbering: reasoning entries are not displayed, so they are
+    // not numbered either - a hit's `entry` must open in session_read.
+    let mut display = 0i64;
+    for entry in &record.entries {
+        if matches!(entry, SessionEntry::Reasoning { .. }) {
+            continue;
+        }
+        display += 1;
+        let mut ordinal = 0i64;
+        for (kind, text) in entry_chunks(entry) {
+            for piece in split_chunks(&text) {
+                let mut hasher = Sha256::new();
+                hasher.update(piece.as_bytes());
+                let text_sha = hasher
+                    .finalize()
+                    .iter()
+                    .map(|byte| format!("{byte:02x}"))
+                    .collect::<String>();
+                transaction.execute(
+                    "INSERT INTO index_chunks (spec, source_id, entry, chunk, kind, text, text_sha)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![SESSIONS_SPEC, id, display, ordinal, kind, piece, text_sha],
+                )?;
+                let rowid = transaction.last_insert_rowid();
+                transaction.execute(
+                    "INSERT INTO index_chunks_fts (rowid, text, spec, source_id, entry, chunk)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![rowid, piece, SESSIONS_SPEC, id, display, ordinal],
+                )?;
+                ordinal += 1;
+            }
+        }
+    }
+    transaction.execute(
+        "INSERT INTO index_sources
+            (spec, source_id, title, workspace_root, updated_at, mtime_ms, size_bytes, indexed_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+         ON CONFLICT(spec, source_id) DO UPDATE SET
+            title = excluded.title,
+            workspace_root = excluded.workspace_root,
+            updated_at = excluded.updated_at,
+            mtime_ms = excluded.mtime_ms,
+            size_bytes = excluded.size_bytes,
+            indexed_at = excluded.indexed_at",
+        params![
+            SESSIONS_SPEC,
+            id,
+            record.meta.title,
+            record.meta.workspace_root,
+            record.meta.updated_at,
+            mtime_ms,
+            size_bytes,
+            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+        ],
+    )?;
+    transaction.commit()?;
+    Ok(())
+}
+
+/// The searchable pieces of one display entry: a command and its output are
+/// separate pieces, so a hit names the one that matched.
+fn entry_chunks(entry: &SessionEntry) -> Vec<(&'static str, String)> {
+    match entry {
+        SessionEntry::User { text, .. } => vec![("user", text.clone())],
+        SessionEntry::Assistant { text, .. } => vec![("assistant", text.clone())],
+        SessionEntry::Notice { text, .. } => vec![("notice", text.clone())],
+        SessionEntry::Divider { text, .. } => {
+            vec![("divider", text.clone().unwrap_or_else(|| "Turn".to_owned()))]
+        }
+        SessionEntry::Compaction { .. } => Vec::new(),
+        SessionEntry::Tool {
+            command,
+            input,
+            result,
+            tool,
+            ..
+        } => {
+            let command_text = command.clone().unwrap_or_else(|| {
+                let name = tool.clone().unwrap_or_else(|| "tool".to_owned());
+                match input {
+                    Some(input) => format!("{name} {}", Value::Object(input.clone())),
+                    None => name,
+                }
+            });
+            let output: String = result.chars().take(MAX_OUTPUT_CHARS).collect();
+            vec![("command", command_text), ("output", output)]
+        }
+        // Reasoning is filtered before this point; the arm keeps the match
+        // total.
+        SessionEntry::Reasoning { text, .. } => vec![("reasoning", text.clone())],
+    }
+}
+
+/// Splits a long text into pieces no longer than `CHUNK_CHARS`, preferring a
+/// line break near the limit so a snippet rarely starts mid-line.
+fn split_chunks(text: &str) -> Vec<String> {
+    let mut pieces = Vec::new();
+    let mut rest = text.trim();
+    while !rest.is_empty() {
+        if rest.chars().count() <= CHUNK_CHARS {
+            pieces.push(rest.to_owned());
+            break;
+        }
+        let cut_char = rest
+            .char_indices()
+            .nth(CHUNK_CHARS)
+            .map(|(byte, _)| byte)
+            .unwrap_or(rest.len());
+        let window = &rest[..cut_char];
+        let cut = window
+            .rfind('\n')
+            .filter(|index| *index > 0)
+            .unwrap_or(cut_char);
+        let piece = rest[..cut].trim_end();
+        if !piece.is_empty() {
+            pieces.push(piece.to_owned());
+        }
+        rest = rest[cut..].trim_start();
+    }
+    pieces
+}
+
+/// `tokenizeTerms`: lowercase, runs of two or more letters/digits, deduped.
+/// No stopword list - the source had none, and bm25 already discounts the
+/// words that appear everywhere.
+fn tokenize(query: &str) -> Vec<String> {
+    static TOKEN: OnceLock<Option<Regex>> = OnceLock::new();
+    let Some(regex) = TOKEN
+        .get_or_init(|| Regex::new(r"[\p{L}\p{N}_-]{2,}").ok())
+        .as_ref()
+    else {
+        return Vec::new();
+    };
+    let mut seen = HashSet::new();
+    regex
+        .find_iter(&query.to_lowercase())
+        .map(|hit| hit.as_str().to_owned())
+        .filter(|token| seen.insert(token.clone()))
+        .collect()
+}
+
+/// The FTS5 query: every token as a prefix phrase, joined with OR so a
+/// synonym that is absent cannot empty the result set (bm25 still ranks a
+/// row that matched more terms higher).
+pub fn fts_query(tokens: &[String]) -> String {
+    tokens
+        .iter()
+        .map(|token| format!("\"{}\"*", token.replace('"', "\"\"")))
+        .collect::<Vec<_>>()
+        .join(" OR ")
+}
+
+/// Runs one search. The index is brought up to date first, so a caller never
+/// has to remember to sync.
+pub fn search(data_dir: &Path, request: &SearchRequest) -> Result<SearchResult, IndexError> {
+    let counts = ensure_indexed(data_dir)?;
+    let tokens = tokenize(&request.query);
+    if tokens.is_empty() {
+        return Ok(SearchResult {
+            total: 0,
+            matches: Vec::new(),
+            counts,
+        });
+    }
+    let query = fts_query(&tokens);
+    let workspace = match &request.scope {
+        Scope::All => None,
+        Scope::Workspace(root) => Some(root.clone()),
+    };
+    let include_outputs = if request.include_outputs { 1i64 } else { 0i64 };
+    let Some(connection) = ledger::open_readonly(data_dir)? else {
+        return Err(IndexError::Refusal(
+            "The index is not available yet.".to_owned(),
+        ));
+    };
+    let total: i64 = connection.query_row(
+        "SELECT COUNT(*)
+         FROM index_chunks_fts
+         JOIN index_chunks c ON c.rowid = index_chunks_fts.rowid
+         JOIN index_sources s ON s.spec = c.spec AND s.source_id = c.source_id
+         WHERE index_chunks_fts MATCH ?1
+           AND c.spec = ?2
+           AND (?3 = 1 OR c.kind <> 'output')
+           AND (?4 IS NULL OR lower(s.workspace_root) = lower(?4))",
+        params![query, SESSIONS_SPEC, include_outputs, workspace],
+        |row| row.get(0),
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT c.source_id, c.entry, c.kind,
+                snippet(index_chunks_fts, 0, '[', ']', '…', 12) AS snippet,
+                bm25(index_chunks_fts) AS rank,
+                s.title, s.workspace_root, s.updated_at
+         FROM index_chunks_fts
+         JOIN index_chunks c ON c.rowid = index_chunks_fts.rowid
+         JOIN index_sources s ON s.spec = c.spec AND s.source_id = c.source_id
+         WHERE index_chunks_fts MATCH ?1
+           AND c.spec = ?2
+           AND (?3 = 1 OR c.kind <> 'output')
+           AND (?4 IS NULL OR lower(s.workspace_root) = lower(?4))
+         ORDER BY bm25(index_chunks_fts)
+         LIMIT ?5 OFFSET ?6",
+    )?;
+    let rows = statement.query_map(
+        params![
+            query,
+            SESSIONS_SPEC,
+            include_outputs,
+            workspace,
+            request.limit,
+            request.offset
+        ],
+        |row| {
+            Ok(json!({
+                "sessionId": row.get::<_, String>(0)?,
+                "entry": row.get::<_, i64>(1)?,
+                "kind": row.get::<_, String>(2)?,
+                "snippet": row.get::<_, String>(3)?,
+                "score": -row.get::<_, f64>(4)?,
+                "title": row.get::<_, String>(5)?,
+                "workspaceRoot": row.get::<_, Option<String>>(6)?,
+                "updatedAt": row.get::<_, String>(7)?,
+            }))
+        },
+    )?;
+    let matches: Vec<Value> = rows.filter_map(Result::ok).collect();
+    Ok(SearchResult {
+        total,
+        matches,
+        counts,
+    })
+}

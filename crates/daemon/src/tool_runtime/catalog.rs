@@ -241,6 +241,7 @@ pub fn native_definition(
         "grep" => Some(crate::tools::file_search::create_grep_tool(workspace_root)),
         "session_list" => Some(crate::tools::sessions::create_session_list_tool()),
         "session_read" => Some(crate::tools::sessions::create_session_read_tool()),
+        "session_search" => Some(crate::tools::sessions::create_session_search_tool()),
         _ => None,
     }
 }

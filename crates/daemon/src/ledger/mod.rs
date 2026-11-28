@@ -46,6 +46,13 @@ pub(super) fn db_path(data_dir: &std::path::Path) -> std::path::PathBuf {
 /// The one schema authority: version, DDL and the only writable open.
 mod schema;
 pub use schema::{SCHEMA_VERSION, open_writable};
+/// A read-only open for the query paths: never writes, never creates, and
+/// `None` when there is no database yet.
+pub fn open_readonly(
+    data_dir: &std::path::Path,
+) -> Result<Option<rusqlite::Connection>, LedgerError> {
+    feed::open_readonly(data_dir)
+}
 
 /// The retry marker's timestamp, shaped like JS `toISOString()`.
 pub(crate) fn now_iso() -> String {

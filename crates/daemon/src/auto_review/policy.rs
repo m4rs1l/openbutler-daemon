@@ -40,7 +40,9 @@ pub fn judge(tool: &str, input: &Value) -> Judgement {
         "execute_command" => judge_command(input),
         // Read-only file tools cannot change state, and the gate has
         // already proven the path inside the workspace.
-        "file_read" | "glob" | "grep" | "session_list" | "session_read" => Judgement::Proven,
+        "file_read" | "glob" | "grep" | "session_list" | "session_read" | "session_search" => {
+            Judgement::Proven
+        }
         // A writer always goes to the reviewer, then the owner.
         "file_write" | "file_edit" => Judgement::Escalate,
         _ => Judgement::Escalate,

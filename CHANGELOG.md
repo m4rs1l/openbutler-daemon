@@ -19,6 +19,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   was writing), and the usage DDL moved out of `usage.rs` into the same list.
   The twelve table and index names are identical to the previous build,
   verified against the old sources.
+- The derived session search index and `session_search`: every transcript
+  entry is chunked (1500-character pieces, a tool command and its output kept
+  apart), stored in the same `state.db` as `index_sources` (a file's
+  modification time and size), `index_chunks` and an FTS5 table. A sync reads
+  only files whose `(mtime, size)` changed, a vanished file loses its rows,
+  and an unreadable or oversized record is recorded once with no chunks so it
+  is not re-parsed on every search. The query lowercases the input, keeps
+  words of two or more letters, turns each into a prefix phrase and joins them
+  with OR (bm25 ranks rows that matched more or rarer words higher), and the
+  hit carries the `session_read` display entry number and a `snippet()` window
+  around the match. The hot path is read-only: a writable open is taken only
+  when something changed. Measured on a 651 MB corpus (197 sessions, 100 201
+  chunks): first sync 17.2 s, warm sync 17 ms, queries 22-34 ms.
 - The session tools `session_list` and `session_read`: the picker query
   (newest first, `all` or the calling workspace, capped at 50) and a bounded
   transcript window (full id or unique prefix, `offset`/`around`, reasoning

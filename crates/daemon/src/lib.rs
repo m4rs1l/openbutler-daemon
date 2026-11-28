@@ -12,6 +12,7 @@ pub mod config;
 pub mod default_model;
 pub mod dispatch;
 pub mod id;
+pub mod indexing;
 pub mod ledger;
 pub mod listen_target;
 pub mod logging;

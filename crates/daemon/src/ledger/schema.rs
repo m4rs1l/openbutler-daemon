@@ -16,7 +16,7 @@ use super::{LedgerError, OBSERVED_EVENT_STATES, TOOL_ACTION_STATES, db_path};
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 /// Opens the database for writing: creates it when absent, sets the durable
 /// pragmas, and applies the migrations. This is the only writable open in
@@ -145,6 +145,36 @@ pub fn schema_sql() -> String {
         );
         CREATE INDEX IF NOT EXISTS openbutler_usage_at_idx ON openbutler_usage(at_ms);
         CREATE INDEX IF NOT EXISTS openbutler_usage_session_at_idx ON openbutler_usage(session_id, at_ms);
-        CREATE INDEX IF NOT EXISTS openbutler_usage_model_at_idx ON openbutler_usage(provider_id, model_id, at_ms);"
+        CREATE INDEX IF NOT EXISTS openbutler_usage_model_at_idx ON openbutler_usage(provider_id, model_id, at_ms);
+        CREATE TABLE IF NOT EXISTS index_sources (
+            spec TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            workspace_root TEXT,
+            updated_at TEXT NOT NULL,
+            mtime_ms INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL,
+            PRIMARY KEY (spec, source_id)
+        );
+        CREATE TABLE IF NOT EXISTS index_chunks (
+            spec TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            entry INTEGER NOT NULL,
+            chunk INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            text TEXT NOT NULL,
+            text_sha TEXT NOT NULL,
+            PRIMARY KEY (spec, source_id, entry, chunk)
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS index_chunks_fts USING fts5(
+            text,
+            spec UNINDEXED,
+            source_id UNINDEXED,
+            entry UNINDEXED,
+            chunk UNINDEXED,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
     )
 }

@@ -445,6 +445,7 @@ fn the_model_facing_catalog_carries_every_tool() {
         "grep",
         "session_list",
         "session_read",
+        "session_search",
     ] {
         let definition = native_definition(name, &root, None)
             .unwrap_or_else(|| panic!("{name} is not in the catalog"));
