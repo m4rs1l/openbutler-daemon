@@ -63,10 +63,6 @@ const PRE_ATTACH: &[&str] = &[
     "keys.remove",
     "permissions.set-mode",
     "permissions.manage",
-    "team.delivery",
-    "team.send",
-    "team.send-file",
-    "team.manage",
     "schedule.manage",
     "skills.list",
     "sessions.prune",
@@ -79,26 +75,6 @@ const PRE_ATTACH: &[&str] = &[
     "ledger.prune",
     "events.retry",
     "session.search",
-];
-
-/// The view-only allow-list (daemon-host.ts L139-149): everything else
-/// is refused on a read-only attachment before its handler runs.
-const VIEW_ONLY_ACTIONS: &[&str] = &[
-    "config.report",
-    "catalog.listProviders",
-    "catalog.listModels",
-    "catalog.listToolModels",
-    "session.list",
-    "session.search",
-    "session.entries-range",
-    "session.find-attachment",
-    "session.flush",
-    "session.stop",
-    "session.approve",
-    "session.answer",
-    "session.queue",
-    "session.select-model",
-    "session.add-entry",
 ];
 
 /// The workspaceKey size gate (daemon-host.ts L151).
@@ -116,6 +92,7 @@ const MAX_LOAD_WINDOW: i64 = 2000;
 
 use std::path::Path;
 
+use openbutler_protocol::action::{Exposure, find as find_action, is_known};
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
 use openbutler_protocol::runtime::view::{ApprovalMode, ReasoningSupport};
@@ -142,6 +119,11 @@ pub fn handle(
     if let Err(error) = validate_request(request) {
         return failure(request, error.to_string());
     }
+    // The catalog is the surface (protocol `action`): a name it does not
+    // declare is not an action, whatever this router happens to implement.
+    if !is_known(&request.action) {
+        return failure(request, format!("Unknown IPC action: {}", request.action));
+    }
     // The partition (L3179-3311 vs L3478): everything outside the
     // pre-attach set proves this connection is bound to the workspace
     // it names — session.list included, host-wide only while
@@ -167,8 +149,16 @@ pub fn handle(
     } else {
         request.action.as_str()
     };
+    // Resolving a name never leaves the catalog: the target must be a
+    // declared action too, and its exposure decides who may call it.
+    let Some(entry) = find_action(action) else {
+        return failure(request, format!("Unknown IPC action: {}", request.action));
+    };
+    if state.remote && entry.exposure == Exposure::Local {
+        return failure(request, local_refusal(entry.name));
+    }
     // The view-only gate on the resolved action (L3497-3499).
-    if needs_binding && state.read_only && !VIEW_ONLY_ACTIONS.contains(&action) {
+    if needs_binding && state.read_only && !entry.view_only {
         return failure(request, "This subagent session is view-only.".to_owned());
     }
     match action {
@@ -627,15 +617,10 @@ pub fn handle(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "admin.create" => {
-            if state.remote {
-                return failure(request, admin::REMOTE_REFUSAL.to_owned());
-            }
-            match admin::create(host, data_dir, request) {
-                Ok(payload) => success(request, payload),
-                Err(error) => failure(request, error),
-            }
-        }
+        "admin.create" => match admin::create(host, data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "keys.add" => match keys::add(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -653,33 +638,17 @@ pub fn handle(
         // Session retention: the host owns the files, so the host prunes
         // them. Local-only — the source ran this in the CLI process on the
         // host, and this port keeps that authority envelope.
-        "sessions.prune" => {
-            if state.remote {
-                return failure(
-                    request,
-                    "Session files are pruned on the host machine only.".to_owned(),
-                );
-            }
-            match sessions_prune::prune(data_dir, request) {
-                Ok(payload) => success(request, payload),
-                Err(error) => failure(request, error),
-            }
-        }
+        "sessions.prune" => match sessions_prune::prune(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         // The machine log's tail: the host owns the file, so the host reads
         // it. Local-only — reading host files over a remote token is new
         // authority the source never granted.
-        "logs.tail" => {
-            if state.remote {
-                return failure(
-                    request,
-                    "Log files are read on the host machine only.".to_owned(),
-                );
-            }
-            match logs_tail::tail(data_dir, request) {
-                Ok(payload) => success(request, payload),
-                Err(error) => failure(request, error),
-            }
-        }
+        "logs.tail" => match logs_tail::tail(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -893,6 +862,22 @@ fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), St
     match state.binding_key.as_deref() {
         Some(binding) if workspace_key_eq(binding, &key) => Ok(()),
         _ => Err("This IPC client is not attached to that workspace.".to_owned()),
+    }
+}
+
+/// The sentence a remote connection hears when it asks for a local action.
+/// The copy lives here, not in the protocol: the host owns its answers.
+fn local_refusal(name: &str) -> String {
+    match name {
+        "admin.create" => admin::REMOTE_REFUSAL.to_owned(),
+        "logs.tail" => "Log files are read on the host machine only.".to_owned(),
+        "sessions.prune" => "Session files are pruned on the host machine only.".to_owned(),
+        "settings.set-listen" => {
+            "The listening address is set on the host machine only.".to_owned()
+        }
+        "stop" => "The background host is stopped on the host machine only.".to_owned(),
+        "web.report" => "The browser server is managed on the host machine only.".to_owned(),
+        other => format!("{other} runs on the host machine only."),
     }
 }
 

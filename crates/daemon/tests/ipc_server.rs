@@ -265,7 +265,9 @@ async fn unknown_action_is_a_failure_response() {
     let mut client = client::connect(&endpoint).await;
     let mut buffer: Vec<u8> = Vec::new();
 
-    // Unattached: the gate answers, the action name never reaches routing.
+    // Unattached: the catalog answers first. A name it does not declare is
+    // not an action, so the refusal is about the name and not about the
+    // missing binding the old order reported.
     let gate = send_frame(
         &mut client,
         &mut buffer,
@@ -277,10 +279,7 @@ async fn unknown_action_is_a_failure_response() {
         panic!("an unattached unknown action must fail");
     };
     assert!(!ok);
-    assert_eq!(
-        error,
-        "workspaceKey must be a non-empty string under 32768 bytes."
-    );
+    assert_eq!(error, "Unknown IPC action: does.not.exist");
 
     // Bind the connection the way any client does.
     let attach = send_frame(

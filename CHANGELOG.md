@@ -897,7 +897,18 @@ first.
 
 ### Changed
 
-### Changed
+- The dispatcher obeys the protocol's action catalog. A name the contract
+  does not declare is refused before the binding gate (so an unknown action
+  reports its own name instead of a missing `workspaceKey`); a local action
+  never answers a remote connection, which replaces the three inline
+  `state.remote` checks with one gate and one sentence table; and the
+  view-only allow-list now comes from `Action::view_only` instead of a second
+  list in this crate. Four `team.*` names that the pre-attach list advertised
+  but the router never implemented are gone — they fell to "unknown" anyway.
+- Two exposure decisions are stricter than the previous build: `stop` and
+  `settings.set-listen` now require the host machine's own identity. A
+  signed-in remote session can no longer stop the host or move the address it
+  listens on; the local client the owner runs is unaffected.
 
 - Every text cut now lands on a grapheme boundary. The preview budget, the
   spill-file byte budget and the indexed tool-output cap used to stop
