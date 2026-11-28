@@ -182,6 +182,9 @@ pub struct ToolDefinition {
     /// `JSON.stringify(effect)` is order-sensitive byte-for-byte), with
     /// `effect()` for the ledger's structured copy.
     pub effect_json: &'static str,
+    /// The inline result budget for this tool: the pipeline default, or a
+    /// larger one when the tool pages its own output (`file_read`).
+    pub max_result_chars: usize,
     pub scope: fn(&ToolCallContext) -> WorkspaceScope,
     /// Runs the tool: a future, because a tool may await (the `question`
     /// tool queues for the owner). The context is cloned into the box —
@@ -375,15 +378,15 @@ fn tool_outcome(result: &Value) -> ToolActionState {
 /// `truncatedResult` (L676-701): over the inline budget the model gets a
 /// preview cut at UTF-16 parity plus the spill path and notice; the rest
 /// lives on disk. An unwritable spill degrades to the source's note.
-fn bound_result(result: &Value, context: &ToolCallContext, tool: &str) -> Value {
+fn bound_result(result: &Value, context: &ToolCallContext, tool: &str, budget: usize) -> Value {
     let Ok(serialized) = serde_json::to_string(result) else {
         return Value::Null;
     };
     let total_units = serialized.encode_utf16().count();
-    if total_units <= MAX_TOOL_RESULT_CHARS {
+    if total_units <= budget {
         return result.clone();
     }
-    let preview = slice_utf16(&serialized, MAX_TOOL_RESULT_CHARS);
+    let preview = slice_utf16(&serialized, budget);
     let root = tool_output_root_in(&context.data_dir);
     let spilled = (|| -> std::io::Result<(PathBuf, usize)> {
         let mut writer = ToolOutputWriter::open_at(&root, Some(&context.session_id), tool)?;
@@ -507,6 +510,7 @@ pub async fn run_tool_call(
         &executed,
         context,
         &format!("{}:{}", definition.provider_id, definition.name),
+        definition.max_result_chars,
     );
     match write(state, Some(bounded.clone()), None) {
         Ok(()) => CallOutcome {

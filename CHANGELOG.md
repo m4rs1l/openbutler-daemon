@@ -10,6 +10,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 
+- The file tools the model can call: `file_read` (paged text, directory
+  listings, pattern mode), `file_write` (atomic replace with sha256 and diff
+  stats), `file_edit` (one replacement, a batch, or an anchored line range),
+  `glob` and `grep` (scans that skip `.git`, `node_modules` and symlinks).
+  Every one passes the shared gate; auto-review proves the read-only three and
+  escalates the writers, and `file_read` raises its inline budget because it
+  pages its own output.
 - A review in flight dies with the abort: stopping a turn drops the pending
   reviewer call and cancels its route instead of waiting out the budget.
 

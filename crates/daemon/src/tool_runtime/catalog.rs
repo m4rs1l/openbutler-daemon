@@ -11,7 +11,8 @@ use openbutler_protocol::sidecar::SidecarTool;
 use serde_json::{Value, json};
 
 use crate::tool_runtime::pipeline::{
-    MAX_TOOL_TIMEOUT_SECONDS, TOOL_TIMEOUT_FIELD, ToolCallContext, ToolDefinition,
+    MAX_TOOL_RESULT_CHARS, MAX_TOOL_TIMEOUT_SECONDS, TOOL_TIMEOUT_FIELD, ToolCallContext,
+    ToolDefinition,
 };
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 use crate::tools::execute_command::shell::resolve_shell;
@@ -61,6 +62,7 @@ pub fn create_execute_command_tool(
             "additionalProperties": false,
         }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
+        max_result_chars: MAX_TOOL_RESULT_CHARS,
         scope: |context| {
             let command = context.input["command"].as_str().unwrap_or_default();
             let environment = environment(context);
@@ -127,6 +129,7 @@ pub fn create_question_tool() -> ToolDefinition {
         }),
         effect_json:
             r#"{"change":"none","data":"local","network":"none","reversible":"full","outbound":"model"}"#,
+        max_result_chars: MAX_TOOL_RESULT_CHARS,
         scope: |_| WorkspaceScope::Workspace,
         execute: |context| match validate_question(context) {
             Err(result) => Box::pin(async move { result }),
@@ -225,6 +228,17 @@ pub fn native_definition(
     match name {
         "execute_command" => Some(create_execute_command_tool(workspace_root, command_shell)),
         "question" => Some(create_question_tool()),
+        "file_read" => Some(crate::tools::file_read::create_file_read_tool(
+            workspace_root,
+        )),
+        "file_write" => Some(crate::tools::file_write::create_file_write_tool(
+            workspace_root,
+        )),
+        "file_edit" => Some(crate::tools::file_edit::create_file_edit_tool(
+            workspace_root,
+        )),
+        "glob" => Some(crate::tools::file_search::create_glob_tool(workspace_root)),
+        "grep" => Some(crate::tools::file_search::create_grep_tool(workspace_root)),
         _ => None,
     }
 }

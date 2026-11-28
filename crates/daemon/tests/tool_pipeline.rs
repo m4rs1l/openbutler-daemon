@@ -53,6 +53,7 @@ fn echo_tool() -> ToolDefinition {
         description: "echo stand-in".to_owned(),
         parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
+        max_result_chars: 16_000,
         scope: workspace_scope,
         execute: |context| {
             let command = context.input["command"]

@@ -436,13 +436,21 @@ impl TurnRunner {
         // denotation suffix and the timeout field). Built once per turn
         // from the turn's workspace and shell — the batch loop resolves
         // names per call from the same catalog.
-        call.tools = ["execute_command", "question"]
-            .iter()
-            .filter_map(|name| {
-                native_definition(name, &tool_workspace, request.command_shell.as_deref())
-            })
-            .filter_map(|definition| crate::tool_runtime::catalog::sidecar_tool(&definition).ok())
-            .collect();
+        call.tools = [
+            "execute_command",
+            "question",
+            "file_read",
+            "file_write",
+            "file_edit",
+            "glob",
+            "grep",
+        ]
+        .iter()
+        .filter_map(|name| {
+            native_definition(name, &tool_workspace, request.command_shell.as_deref())
+        })
+        .filter_map(|definition| crate::tool_runtime::catalog::sidecar_tool(&definition).ok())
+        .collect();
         // One ledger row per model request (legacy `onStepUsage`): the
         // writer opens once per turn; a database that will not open means
         // no rows — the source's absent sink (`if (!sink) return`).

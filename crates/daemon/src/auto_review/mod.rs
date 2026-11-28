@@ -90,6 +90,7 @@ mod tests {
             description: String::new(),
             parameters: json!({}),
             effect_json: "{}",
+            max_result_chars: 16_000,
             scope: scope_fn,
             execute,
         }

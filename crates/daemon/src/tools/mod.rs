@@ -7,3 +7,8 @@
 //! in this module and one definition in the catalog.
 
 pub mod execute_command;
+pub mod file_edit;
+pub mod file_read;
+pub mod file_search;
+pub mod file_text;
+pub mod file_write;
