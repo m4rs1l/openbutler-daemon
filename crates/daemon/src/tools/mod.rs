@@ -12,3 +12,4 @@ pub mod file_read;
 pub mod file_search;
 pub mod file_text;
 pub mod file_write;
+pub mod sessions;

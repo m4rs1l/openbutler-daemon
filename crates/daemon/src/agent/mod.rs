@@ -444,6 +444,8 @@ impl TurnRunner {
             "file_edit",
             "glob",
             "grep",
+            "session_list",
+            "session_read",
         ]
         .iter()
         .filter_map(|name| {

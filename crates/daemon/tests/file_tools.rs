@@ -443,6 +443,8 @@ fn the_model_facing_catalog_carries_every_tool() {
         "file_edit",
         "glob",
         "grep",
+        "session_list",
+        "session_read",
     ] {
         let definition = native_definition(name, &root, None)
             .unwrap_or_else(|| panic!("{name} is not in the catalog"));

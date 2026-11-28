@@ -10,6 +10,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 
+- The session tools `session_list` and `session_read`: the picker query
+  (newest first, `all` or the calling workspace, capped at 50) and a bounded
+  transcript window (full id or unique prefix, `offset`/`around`, reasoning
+  omitted, tool command and result projected, head-and-tail truncation,
+  `nextOffset` to continue, and the sha256 of the whole record file).
 - The file tools the model can call: `file_read` (paged text, directory
   listings, pattern mode), `file_write` (atomic replace with sha256 and diff
   stats), `file_edit` (one replacement, a batch, or an anchored line range),
