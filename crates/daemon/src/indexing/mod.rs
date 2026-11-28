@@ -267,55 +267,114 @@ fn index_session(
     mtime_ms: i64,
     size_bytes: i64,
 ) -> Result<(), IndexError> {
+    // Streaming keeps memory flat whatever the size, so it is the default.
+    // A record it cannot parse - a legacy cut mid-character leaves a lone
+    // surrogate, which only the whole text can repair - falls back to the
+    // whole read, bounded by the read cap.
+    if index_streamed(connection, path, id, mtime_ms, size_bytes)? {
+        return Ok(());
+    }
+    if size_bytes <= crate::state::FULL_READ_LIMIT_BYTES as i64
+        && index_whole(connection, path, id, mtime_ms, size_bytes)?
+    {
+        return Ok(());
+    }
+    record_unreadable(connection, id, mtime_ms, size_bytes)
+}
+
+/// Streams one record into the index. `false` means it could not be read
+/// that way; the rows are rolled back, so the caller may try another path.
+fn index_streamed(
+    connection: &mut rusqlite::Connection,
+    path: &Path,
+    id: &str,
+    mtime_ms: i64,
+    size_bytes: i64,
+) -> Result<bool, IndexError> {
+    let transaction = connection.transaction()?;
+    clear_source(&transaction, id)?;
+    let mut display = 0i64;
+    let mut failure: Option<IndexError> = None;
+    let mut header: Option<(String, Option<String>, String)> = None;
+    let read = {
+        let mut on_meta = |meta: &openbutler_protocol::session::SessionMeta| {
+            header = Some((
+                meta.title.clone(),
+                meta.workspace_root.clone(),
+                meta.updated_at.clone(),
+            ));
+        };
+        let mut on_entry = |entry: &SessionEntry| {
+            if failure.is_some() {
+                return;
+            }
+            if let Err(error) = write_entry(&transaction, id, entry, &mut display) {
+                failure = Some(error);
+            }
+        };
+        state::stream_session_record(path, id, &mut on_meta, &mut on_entry)
+    };
+    let Some((title, workspace_root, updated_at)) = header.take() else {
+        return Ok(false);
+    };
+    if read.is_none() || failure.is_some() {
+        return Ok(false);
+    }
+    write_source(
+        &transaction,
+        id,
+        &title,
+        workspace_root.as_deref(),
+        &updated_at,
+        mtime_ms,
+        size_bytes,
+    )?;
+    transaction.commit()?;
+    Ok(true)
+}
+
+/// Reads one record whole and repairs what the stream cannot. `false` means
+/// it is unreadable by this path too.
+fn index_whole(
+    connection: &mut rusqlite::Connection,
+    path: &Path,
+    id: &str,
+    mtime_ms: i64,
+    size_bytes: i64,
+) -> Result<bool, IndexError> {
     let Some(record) = state::read_session_record(path, id) else {
-        // A damaged or oversized file must not leave stale rows behind, and
-        // it must not be re-parsed on every search either: its `(mtime, size)`
-        // is recorded with no chunks, so the next sync skips it until the file
-        // changes.
-        return record_unreadable(connection, id, mtime_ms, size_bytes);
+        return Ok(false);
     };
     let transaction = connection.transaction()?;
-    transaction.execute(
-        "DELETE FROM index_chunks_fts WHERE spec = ?1 AND source_id = ?2",
-        params![SESSIONS_SPEC, id],
-    )?;
-    transaction.execute(
-        "DELETE FROM index_chunks WHERE spec = ?1 AND source_id = ?2",
-        params![SESSIONS_SPEC, id],
-    )?;
-    // Display numbering: reasoning entries are not displayed, so they are
-    // not numbered either - a hit's `entry` must open in session_read.
+    clear_source(&transaction, id)?;
     let mut display = 0i64;
     for entry in &record.entries {
-        if matches!(entry, SessionEntry::Reasoning { .. }) {
-            continue;
-        }
-        display += 1;
-        let mut ordinal = 0i64;
-        for (kind, text) in entry_chunks(entry) {
-            for piece in split_chunks(&text) {
-                let mut hasher = Sha256::new();
-                hasher.update(piece.as_bytes());
-                let text_sha = hasher
-                    .finalize()
-                    .iter()
-                    .map(|byte| format!("{byte:02x}"))
-                    .collect::<String>();
-                transaction.execute(
-                    "INSERT INTO index_chunks (spec, source_id, entry, chunk, kind, text, text_sha)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![SESSIONS_SPEC, id, display, ordinal, kind, piece, text_sha],
-                )?;
-                let rowid = transaction.last_insert_rowid();
-                transaction.execute(
-                    "INSERT INTO index_chunks_fts (rowid, text, spec, source_id, entry, chunk)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![rowid, piece, SESSIONS_SPEC, id, display, ordinal],
-                )?;
-                ordinal += 1;
-            }
-        }
+        write_entry(&transaction, id, entry, &mut display)?;
     }
+    write_source(
+        &transaction,
+        id,
+        &record.meta.title,
+        record.meta.workspace_root.as_deref(),
+        &record.meta.updated_at,
+        mtime_ms,
+        size_bytes,
+    )?;
+    transaction.commit()?;
+    Ok(true)
+}
+
+/// Rewrites the source row: what the record says about itself plus the
+/// `(mtime, size)` the sync compares next time.
+fn write_source(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    title: &str,
+    workspace_root: Option<&str>,
+    updated_at: &str,
+    mtime_ms: i64,
+    size_bytes: i64,
+) -> Result<(), IndexError> {
     transaction.execute(
         "INSERT INTO index_sources
             (spec, source_id, title, workspace_root, updated_at, mtime_ms, size_bytes, indexed_at)
@@ -330,15 +389,67 @@ fn index_session(
         params![
             SESSIONS_SPEC,
             id,
-            record.meta.title,
-            record.meta.workspace_root,
-            record.meta.updated_at,
+            title,
+            workspace_root,
+            updated_at,
             mtime_ms,
             size_bytes,
             chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
         ],
     )?;
-    transaction.commit()?;
+    Ok(())
+}
+
+/// Removes every indexed chunk of one source, leaving its row for the
+/// caller to rewrite.
+fn clear_source(transaction: &rusqlite::Transaction<'_>, id: &str) -> Result<(), IndexError> {
+    transaction.execute(
+        "DELETE FROM index_chunks_fts WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    transaction.execute(
+        "DELETE FROM index_chunks WHERE spec = ?1 AND source_id = ?2",
+        params![SESSIONS_SPEC, id],
+    )?;
+    Ok(())
+}
+
+/// Chunks one display entry into the index. Reasoning is not displayed, so
+/// it is not numbered either: a hit's `entry` must open in session_read.
+fn write_entry(
+    transaction: &rusqlite::Transaction<'_>,
+    id: &str,
+    entry: &SessionEntry,
+    display: &mut i64,
+) -> Result<(), IndexError> {
+    if matches!(entry, SessionEntry::Reasoning { .. }) {
+        return Ok(());
+    }
+    *display += 1;
+    let mut ordinal = 0i64;
+    for (kind, text) in entry_chunks(entry) {
+        for piece in split_chunks(&text) {
+            let mut hasher = Sha256::new();
+            hasher.update(piece.as_bytes());
+            let text_sha = hasher
+                .finalize()
+                .iter()
+                .map(|byte| format!("{byte:02x}"))
+                .collect::<String>();
+            transaction.execute(
+                "INSERT INTO index_chunks (spec, source_id, entry, chunk, kind, text, text_sha)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![SESSIONS_SPEC, id, *display, ordinal, kind, piece, text_sha],
+            )?;
+            let rowid = transaction.last_insert_rowid();
+            transaction.execute(
+                "INSERT INTO index_chunks_fts (rowid, text, spec, source_id, entry, chunk)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                params![rowid, piece, SESSIONS_SPEC, id, *display, ordinal],
+            )?;
+            ordinal += 1;
+        }
+    }
     Ok(())
 }
 

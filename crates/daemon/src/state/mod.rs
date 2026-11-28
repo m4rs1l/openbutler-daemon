@@ -35,7 +35,8 @@ pub use paths::{
 };
 pub use projects::session_project;
 pub use record::{
-    SessionRecord, parse_record, read_session_record, read_session_view, record_path,
+    FULL_READ_LIMIT_BYTES, SessionRecord, parse_record, read_session_record, read_session_view,
+    record_path, stream_session_record,
 };
 /// The text cuts: a UTF-16 preview slice for the ledger envelope and a
 /// character cut for the index, both on a grapheme boundary.

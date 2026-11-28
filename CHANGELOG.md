@@ -1083,6 +1083,17 @@ first.
 
 ### Fixed
 
+- A record too large to hold is streamed instead of parsed whole: the index
+  reads the header and then one entry at a time, skipping the conversation
+  arrays without building them. A 130 MB transcript is indexed with a 4 MB
+  resident footprint instead of the 363 MB a full parse took, and the 38 MB
+  record that cost 85 MB now costs 2 MB (probe, 2026-11-28). Streaming is
+  the default for every record; one it cannot parse - a legacy cut
+  mid-character leaves an escape only the whole text can repair - falls
+  back to the whole read, bounded by the 64 MiB cap. The idle host measured
+  21.6 MB.
+### Fixed
+
 - A saved record that carries a lone surrogate escape or raw NUL bytes is
   repaired instead of being skipped. The legacy writer truncated a long tool
   output by UTF-16 index, so a cut could land between the two halves of an

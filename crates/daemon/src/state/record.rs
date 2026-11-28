@@ -8,11 +8,13 @@
 
 use std::borrow::Cow;
 use std::fs;
+use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
 use openbutler_protocol::SessionView;
 use openbutler_protocol::entry::SessionEntry;
 use openbutler_protocol::session::SessionMeta;
+use serde::de::{self, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::Value;
 use unicode_segmentation::UnicodeSegmentation;
 
@@ -35,7 +37,7 @@ pub struct SessionRecord {
 
 /// Bound on a full read; a larger record is treated as unreadable rather
 /// than allocated wholesale (the commit-pressure question stays open).
-const FULL_READ_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
+pub const FULL_READ_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Parses a record body — partial or whole. Callers verify the id.
 /// The two ways a legacy record carries text that is not valid JSON while
@@ -149,6 +151,177 @@ pub(crate) fn derive_meta(meta: SessionMeta, entries: &[SessionEntry]) -> Sessio
         first_user_message: Some(first_user_message),
         last_assistant_message: Some(last_assistant_message),
         ..meta
+    }
+}
+
+/// A reader that drops NUL bytes, the padding a write that stopped
+/// mid-buffer leaves behind. It is the one repair the streaming path can do
+/// without buffering the file, because it needs no lookahead.
+struct NulStripReader<R: Read> {
+    inner: R,
+}
+
+impl<R: Read> NulStripReader<R> {
+    fn new(inner: R) -> Self {
+        Self { inner }
+    }
+}
+
+impl<R: Read> Read for NulStripReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            let read = self.inner.read(buf)?;
+            if read == 0 {
+                return Ok(0);
+            }
+            let mut kept = 0usize;
+            for index in 0..read {
+                if buf[index] != 0 {
+                    buf[kept] = buf[index];
+                    kept += 1;
+                }
+            }
+            if kept > 0 {
+                return Ok(kept);
+            }
+        }
+    }
+}
+
+/// Streams one record instead of materialising it: the header arrives
+/// through `on_meta`, then every entry through `on_entry`, one at a time.
+/// The conversation arrays are skipped without allocating, so a 130 MB
+/// transcript is read with a flat footprint instead of 363 MB.
+///
+/// A record with a lone surrogate escape cannot be repaired here - the
+/// repair needs the whole text - so it fails this path; the whole-record
+/// read below, bounded by `FULL_READ_LIMIT_BYTES`, still handles those.
+pub fn stream_session_record<F, G>(
+    path: &Path,
+    id: &str,
+    on_meta: &mut F,
+    on_entry: &mut G,
+) -> Option<()>
+where
+    F: FnMut(&SessionMeta),
+    G: FnMut(&SessionEntry),
+{
+    let file = fs::File::open(path).ok()?;
+    let reader = NulStripReader::new(BufReader::new(file));
+    let mut deserializer = serde_json::Deserializer::from_reader(reader);
+    RecordSeed {
+        id,
+        on_meta,
+        on_entry,
+    }
+    .deserialize(&mut deserializer)
+    .ok()?;
+    deserializer.end().ok()?;
+    Some(())
+}
+
+struct RecordSeed<'a, F, G> {
+    id: &'a str,
+    on_meta: &'a mut F,
+    on_entry: &'a mut G,
+}
+
+impl<'de, F, G> DeserializeSeed<'de> for RecordSeed<'_, F, G>
+where
+    F: FnMut(&SessionMeta),
+    G: FnMut(&SessionEntry),
+{
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_map(self)
+    }
+}
+
+impl<'de, F, G> Visitor<'de> for RecordSeed<'_, F, G>
+where
+    F: FnMut(&SessionMeta),
+    G: FnMut(&SessionEntry),
+{
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a session record")
+    }
+
+    fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+    where
+        A: MapAccess<'de>,
+    {
+        let mut fields = serde_json::Map::new();
+        while let Some(key) = map.next_key::<String>()? {
+            match key.as_str() {
+                "entries" => map.next_value_seed(EntriesSeed {
+                    on_entry: self.on_entry,
+                })?,
+                // The conversation and its archive are the model-facing
+                // payload: the index never reads them, so they are skipped
+                // without building a value.
+                "conversation" | "conversationArchive" => {
+                    map.next_value::<IgnoredAny>()?;
+                }
+                _ => {
+                    fields.insert(key, map.next_value::<Value>()?);
+                }
+            }
+        }
+        let meta: SessionMeta =
+            serde_json::from_value(Value::Object(fields)).map_err(de::Error::custom)?;
+        if meta.id != self.id {
+            return Err(de::Error::custom("the record belongs to another id"));
+        }
+        (self.on_meta)(&meta);
+        Ok(())
+    }
+}
+
+struct EntriesSeed<'a, G> {
+    on_entry: &'a mut G,
+}
+
+impl<'de, G> DeserializeSeed<'de> for EntriesSeed<'_, G>
+where
+    G: FnMut(&SessionEntry),
+{
+    type Value = ();
+
+    fn deserialize<D>(self, deserializer: D) -> Result<Self::Value, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de, G> Visitor<'de> for EntriesSeed<'_, G>
+where
+    G: FnMut(&SessionEntry),
+{
+    type Value = ();
+
+    fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("a list of entries")
+    }
+
+    fn visit_seq<A>(self, mut seq: A) -> Result<Self::Value, A::Error>
+    where
+        A: SeqAccess<'de>,
+    {
+        while let Some(entry) = seq.next_element::<SessionEntry>()? {
+            (self.on_entry)(&entry);
+        }
+        Ok(())
     }
 }
 
@@ -401,5 +574,96 @@ mod tests {
         assert_eq!(slice_utf16("abcdef", 0), "");
         assert_eq!(slice_chars("abcdef", 4), "abcd");
         assert_eq!(slice_chars("abcdef", 6), "abcdef");
+    }
+    fn scratch(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ob-record-{name}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir.join("record.json")
+    }
+
+    /// The stream hands over the header once and then every entry, in file
+    /// order, without the caller ever holding the record.
+    #[test]
+    fn the_stream_yields_the_header_then_every_entry() {
+        let path = scratch("stream");
+        std::fs::write(
+            &path,
+            record(
+                r#"[{"kind":"assistant","text":"one"},{"kind":"reasoning","text":"hidden"},{"kind":"user","text":"two"}]"#,
+            ),
+        )
+        .unwrap();
+        let mut title = String::new();
+        let mut seen = Vec::new();
+        let ok = stream_session_record(
+            &path,
+            "ses-AAAAAAAAA",
+            &mut |meta| title = meta.title.clone(),
+            &mut |entry| match entry {
+                SessionEntry::Assistant { text, .. } | SessionEntry::User { text, .. } => {
+                    seen.push(text.clone());
+                }
+                _ => {}
+            },
+        );
+        assert!(ok.is_some(), "the record must stream");
+        assert_eq!(title, "t");
+        assert_eq!(seen, vec!["one".to_owned(), "two".to_owned()]);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The conversation is the model-facing payload; the stream must not
+    /// build it, and a record whose conversation is present still reads.
+    #[test]
+    fn the_stream_skips_the_conversation() {
+        let path = scratch("stream-conversation");
+        let big = "x".repeat(200_000);
+        let body = format!(
+            r#"{{"version":1,"id":"ses-AAAAAAAAA","title":"t","createdAt":"x","updatedAt":"x","providerId":"p","modelId":"m","entries":[{{"kind":"assistant","text":"hello"}}],"conversation":[{{"role":"user","content":"{big}"}}],"conversationArchive":[{{"role":"assistant","content":"{big}"}}]}}"#
+        );
+        std::fs::write(&path, body).unwrap();
+        let mut count = 0usize;
+        let ok = stream_session_record(&path, "ses-AAAAAAAAA", &mut |_| {}, &mut |_| count += 1);
+        assert!(ok.is_some());
+        assert_eq!(count, 1);
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// The stream verifies the id, exactly like the whole read does.
+    #[test]
+    fn the_stream_refuses_another_records_id() {
+        let path = scratch("stream-id");
+        std::fs::write(&path, record(r#"[{"kind":"assistant","text":"x"}]"#)).unwrap();
+        let ok = stream_session_record(&path, "ses-BBBBBBBBB", &mut |_| {}, &mut |_| {});
+        assert!(ok.is_none());
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    /// NUL padding is dropped before the parser sees it, so a record whose
+    /// write stopped mid-buffer streams too.
+    #[test]
+    fn the_stream_strips_nul_padding() {
+        let path = scratch("stream-nul");
+        let body = record(&format!(
+            "[{{\"kind\":\"assistant\",\"text\":\"a{}b\"}}]",
+            '\u{0}'
+        ));
+        std::fs::write(&path, body).unwrap();
+        let mut text = String::new();
+        let ok = stream_session_record(&path, "ses-AAAAAAAAA", &mut |_| {}, &mut |entry| {
+            if let SessionEntry::Assistant { text: value, .. } = entry {
+                text = value.clone();
+            }
+        });
+        assert!(ok.is_some());
+        assert_eq!(text, "ab");
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
 }
