@@ -7,9 +7,9 @@
 //! `ls; rm -rf /` is not `ls`.
 //!
 //! Sources (read 2026-11-27): the source had no policy engine — it sent every
-//! call to a model (`auto-review.ts`). This layer exists because the model
-//! reviewer is not ported yet and because "prove it or ask" is both cheaper and
-//! testable; the reviewer, when it lands, only ever judges the `Escalate` tail.
+//! call to a model (`auto-review.ts`). This layer sits in front of the ported
+//! reviewer: a call proven read-only never reaches the model, and everything
+//! else is the reviewer to judge, then the owner.
 
 use serde_json::Value;
 
