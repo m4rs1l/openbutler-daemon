@@ -25,13 +25,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   modification time and size), `index_chunks` and an FTS5 table. A sync reads
   only files whose `(mtime, size)` changed, a vanished file loses its rows,
   and an unreadable or oversized record is recorded once with no chunks so it
-  is not re-parsed on every search. The query lowercases the input, keeps
-  words of two or more letters, turns each into a prefix phrase and joins them
-  with OR (bm25 ranks rows that matched more or rarer words higher), and the
-  hit carries the `session_read` display entry number and a `snippet()` window
-  around the match. The hot path is read-only: a writable open is taken only
-  when something changed. Measured on a 651 MB corpus (197 sessions, 100 201
-  chunks): first sync 17.2 s, warm sync 17 ms, queries 22-34 ms.
+  is not re-parsed on every search. The query works in tiers and stops once a tier fills the page: the
+caller's words as an exact phrase, then every keyword as a prefix under
+AND, then any keyword as a prefix under OR. A keyword that appears in more
+than a twentieth of the chunks (and in more than fifty of them) is dropped
+before matching, because under OR it buries the rows that can tell anything
+apart; the result names the keywords it searched and the ones it dropped.
+Prefixes apply only to roots of four or more letters, at most two chunks of
+one session come back, and a row that matches in several tiers appears once,
+at its best tier. The hit carries the `session_read` display entry number,
+the tier that produced it, and a `snippet()` window around the match.
+Measured on a 651 MB corpus (197 sessions, 100 201 chunks): first sync
+17-19 s, warm sync 17 ms, and the three queries that returned 13 472, 8 878
+and 1 291 matches now return 34, 21 and 36 in 27-45 ms, with the right row
+first.
 - The session tools `session_list` and `session_read`: the picker query
   (newest first, `all` or the calling workspace, capped at 50) and a bounded
   transcript window (full id or unique prefix, `offset`/`around`, reasoning

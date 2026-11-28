@@ -4,14 +4,18 @@
 //!
 //! `cargo test --release --test index_bench -- --ignored --nocapture`
 //!
+//! `OPENBUTLER_INDEX_BENCH_QUERIES` replaces the default list with a
+//! comma-separated one, so a real query can be measured without editing this
+//! file.
+//!
 //! Measured on 2026-11-28 over a 651 MB legacy corpus (197 sessions, 100 201
-//! chunks): the first sync took 17.2 s, a warm sync 17 ms, and every query
-//! came back in 22-34 ms.
+//! chunks): the first sync took 17-19 s, a warm sync 17 ms, and the tiers
+//! answered in 27-45 ms with the right row first.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::time::Instant;
 
-use openbutler_daemon::indexing::{self, Scope, SearchRequest};
+use openbutler_daemon::indexing::{self, SearchRequest};
 
 #[test]
 #[ignore = "needs OPENBUTLER_INDEX_BENCH pointing at a real data directory"]
@@ -37,25 +41,47 @@ fn measure_a_real_corpus() {
         counts.sessions, counts.entries
     );
 
-    for query in ["docker", "install", "ssh", "postgres", "error", "deploy"] {
+    let queries: Vec<String> = std::env::var("OPENBUTLER_INDEX_BENCH_QUERIES")
+        .map(|raw| {
+            raw.split(',')
+                .map(|query| query.trim().to_owned())
+                .filter(|query| !query.is_empty())
+                .collect()
+        })
+        .unwrap_or_else(|_| {
+            ["docker", "install", "ssh", "postgres", "error", "deploy"]
+                .iter()
+                .map(|query| (*query).to_owned())
+                .collect()
+        });
+    for query in &queries {
         let request = SearchRequest {
-            query: query.to_owned(),
-            scope: Scope::All,
+            query: query.clone(),
             limit: 8,
             offset: 0,
             include_outputs: false,
         };
         let started = Instant::now();
         let result = indexing::search(&root, &request).unwrap();
+        let elapsed = started.elapsed().as_millis();
+        let first = result.matches.first();
         println!(
-            "query {query:?}: {} ms | total {} | first entry {}",
-            started.elapsed().as_millis(),
+            "query {query:?}: {elapsed} ms | total {} | terms {:?} | dropped {:?} | first {} ({}) {}",
             result.total,
-            result
-                .matches
-                .first()
+            result.terms,
+            result.dropped,
+            first
+                .map(|hit| hit["sessionId"].to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            first
+                .map(|hit| hit["tier"].to_string())
+                .unwrap_or_else(|| "-".to_owned()),
+            first
                 .map(|hit| hit["entry"].to_string())
                 .unwrap_or_else(|| "-".to_owned())
         );
+        if let Some(hit) = first {
+            println!("    snippet: {}", hit["snippet"]);
+        }
     }
 }
