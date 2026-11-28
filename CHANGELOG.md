@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-11-28
+
 ### Removed
 
 - The embedded web server. The daemon no longer serves a browser bundle,
