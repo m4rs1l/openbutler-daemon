@@ -890,6 +890,15 @@ first.
 
 ### Changed
 
+### Changed
+
+- Every text cut now lands on a grapheme boundary. The preview budget, the
+  spill-file byte budget and the indexed tool-output cap used to stop
+  between code points: a flag, a skin-tone modifier or a joined emoji could
+  be split into fragments that render as garbage, which is the same class of
+  damage the legacy writer produced. `slice_utf16` and the new
+  `slice_chars` walk grapheme clusters, and the spill writer declines a
+  cluster that does not fit whole rather than writing a fragment.
 - Skills are global: `skills.list` takes no workspace and discovery reads only
   the bundled, user-level and data roots. The workspace skill roots, the
   custodian fallback, the `workspace` field in the answer and the prompt's
@@ -1072,6 +1081,17 @@ first.
 
 ### Fixed
 
+### Fixed
+
+- A saved record that carries a lone surrogate escape or raw NUL bytes is
+  repaired instead of being skipped. The legacy writer truncated a long tool
+  output by UTF-16 index, so a cut could land between the two halves of an
+  emoji and leave `\ud83d` on its own; strict JSON parsing rejected the
+  whole file, which made a 24 MB, 2 706-entry session invisible to search
+  (measured on a fixture corpus, 2026-11-28). A write that stopped
+  mid-buffer leaves raw NUL bytes for the same reason. A lone surrogate now
+  becomes U+FFFD and NUL padding is deleted; a record broken any other way
+  still fails, so the repair cannot hide real damage.
 - Two chats open at once shared one runtime view: the model, workspace and
   reasoning a prepared turn resolved were stored in a single host-wide slot, so
   a snapshot or patch frame for one chat could carry the view of whichever chat

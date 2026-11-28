@@ -8,6 +8,8 @@ use std::fs::{File, OpenOptions};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 
+use unicode_segmentation::UnicodeSegmentation;
+
 /// Command output is the noisiest source, so it keeps less inline.
 pub const TOOL_OUTPUT_COMMAND_CHARS: usize = 8_000;
 /// Spill files older than this are pruned (3 days).
@@ -119,21 +121,24 @@ impl ToolOutputWriter {
             self.dropped_chars += text.chars().count();
             return;
         }
+        // Cut between user-perceived characters, not between code points: a
+        // byte budget that stops inside a flag or a joined emoji leaves a
+        // fragment that renders as garbage in the saved file.
         let mut used = 0usize;
         let mut taken = 0usize;
-        for ch in text.chars() {
-            let width = ch.len_utf8();
+        for grapheme in text.graphemes(true) {
+            let width = grapheme.len();
             if used + width > room {
                 break;
             }
             used += width;
-            taken += 1;
+            taken += grapheme.chars().count();
         }
         self.dropped_chars += text.chars().count() - taken;
         if taken == 0 {
             return;
         }
-        let chunk: String = text.chars().take(taken).collect();
+        let chunk = &text[..used];
         if let Some(file) = self.file.as_mut()
             && file.write_all(chunk.as_bytes()).is_err()
         {
@@ -238,6 +243,22 @@ mod tests {
         );
         assert_eq!(saved_chars, 2);
         assert_eq!(dropped_chars, 2);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The spill file is cut between user-perceived characters: a budget
+    /// that stops inside a joined emoji writes nothing rather than a fragment
+    /// that renders as garbage.
+    #[test]
+    fn a_spill_cut_never_splits_a_joined_emoji() {
+        let dir = scratch("cap-grapheme");
+        let family = "\u{1f468}\u{200d}\u{1f469}\u{200d}\u{1f467}\u{200d}\u{1f466}";
+        let mut writer = ToolOutputWriter::open_with_cap(&dir, None, "t", 20).unwrap();
+        writer.write(family);
+        let (path, saved_chars, dropped_chars) = writer.close();
+        assert_eq!(std::fs::metadata(&path).unwrap().len(), 0);
+        assert_eq!(saved_chars, 0);
+        assert_eq!(dropped_chars, 7);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -367,7 +367,7 @@ fn entry_chunks(entry: &SessionEntry) -> Vec<(&'static str, String)> {
                     None => name,
                 }
             });
-            let output: String = result.chars().take(MAX_OUTPUT_CHARS).collect();
+            let output = crate::state::slice_chars(result, MAX_OUTPUT_CHARS);
             vec![("command", command_text), ("output", output)]
         }
         // Reasoning is filtered before this point; the arm keeps the match

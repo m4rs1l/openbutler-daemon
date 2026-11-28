@@ -34,11 +34,12 @@ pub use paths::{
     CUSTODIAN_SESSION_ID, is_session_id, same_path, session_directory, sessions_directory,
 };
 pub use projects::session_project;
-/// The one UTF-16 preview slice — shared with the ledger's envelope.
-pub(crate) use record::slice_utf16;
 pub use record::{
     SessionRecord, parse_record, read_session_record, read_session_view, record_path,
 };
+/// The text cuts: a UTF-16 preview slice for the ledger envelope and a
+/// character cut for the index, both on a grapheme boundary.
+pub(crate) use record::{slice_chars, slice_utf16};
 pub use save::{SaveOutcome, save_session};
 
 /// Errors of the state layer. Per file, listing stays tolerant: one damaged
