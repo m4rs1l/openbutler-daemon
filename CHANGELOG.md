@@ -916,6 +916,16 @@ first.
 
 ### Changed
 
+- The remote door is a WebSocket. `GET /ws` upgrades and then speaks exactly
+  the frames the local pipe speaks, with the same admission gate in front:
+  the first message must be `login` or `auth`. The raw TCP listener is gone —
+  a browser, an Electron app or a TV client can now reach the same actions
+  without a second protocol, and the daemon still refuses to open the port
+  without an admin account.
+- The connection writer flushes after every frame. A socket write already
+  reached the wire; a buffered transport (the WebSocket) only sends on flush,
+  so the write path now says so once instead of each transport guessing.
+
 - The dispatcher obeys the protocol's action catalog. A name the contract
   does not declare is refused before the binding gate (so an unknown action
   reports its own name instead of a missing `workspaceKey`); a local action

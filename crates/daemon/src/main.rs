@@ -189,7 +189,7 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         let shutdown = host.subscribe_shutdown();
 
         if let Some(addr) = listen {
-            let bound = server::socket::serve_tcp(
+            let bound = server::http::serve_ws(
                 &addr,
                 host.clone(),
                 config::data_dir(),

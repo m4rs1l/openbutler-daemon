@@ -5,4 +5,5 @@
 //! the host. A client reaches the same API behind it, and no door owns
 //! behavior of its own.
 
+pub mod http;
 pub mod socket;

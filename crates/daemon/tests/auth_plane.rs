@@ -9,6 +9,7 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use openbutler_daemon::auth::AdminAccount;
 use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server;
@@ -16,8 +17,8 @@ use openbutler_protocol::{
     LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT, REMOTE_FIRST_FRAME_REFUSED, SESSION_REFUSED,
 };
 use serde_json::{Value, json};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
-use tokio::net::TcpStream;
+use tokio_tungstenite::tungstenite::Message;
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream, connect_async};
 
 fn scratch(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!("ob-auth-test-{tag}-{}", std::process::id()));
@@ -28,40 +29,48 @@ fn scratch(tag: &str) -> PathBuf {
 
 // --- Remote TCP admission gate -----------------------------------------------
 
-type Lines = tokio::io::Lines<BufReader<tokio::io::ReadHalf<TcpStream>>>;
-type Writer = tokio::io::WriteHalf<TcpStream>;
+type Writer = futures_util::stream::SplitSink<
+    WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>,
+    Message,
+>;
+type Lines =
+    futures_util::stream::SplitStream<WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>>;
 
 async fn connect(addr: std::net::SocketAddr) -> (Writer, Lines) {
-    let stream = TcpStream::connect(addr).await.expect("loopback connect");
-    let (read, write) = tokio::io::split(stream);
-    (write, BufReader::new(read).lines())
+    let (socket, _) = connect_async(format!("ws://{addr}/ws"))
+        .await
+        .expect("loopback upgrade");
+    socket.split()
 }
 
 async fn send(writer: &mut Writer, value: &Value) {
-    let mut frame = value.to_string();
-    frame.push('\n');
     writer
-        .write_all(frame.as_bytes())
+        .send(Message::Text(format!("{value}\n").into()))
         .await
         .expect("frame write");
 }
 
 async fn recv(lines: &mut Lines) -> Value {
-    let line = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+    let message = tokio::time::timeout(Duration::from_secs(3), lines.next())
         .await
         .expect("response must arrive")
         .expect("connection must not close before a response")
-        .expect("a complete line");
-    serde_json::from_str(&line).expect("response is one JSON frame")
+        .expect("a websocket message");
+    let text = match message {
+        Message::Text(text) => text.as_str().to_owned(),
+        Message::Binary(bytes) => String::from_utf8(bytes.to_vec()).expect("utf-8 frame"),
+        other => panic!("expected a data frame, got {other:?}"),
+    };
+    serde_json::from_str(&text).expect("response is one JSON frame")
 }
 
 async fn recv_eof(lines: &mut Lines) {
-    let outcome = tokio::time::timeout(Duration::from_secs(3), lines.next_line())
+    let outcome = tokio::time::timeout(Duration::from_secs(3), lines.next())
         .await
         .expect("the gate must close a refused connection promptly");
     assert!(
-        matches!(outcome, Ok(None)),
-        "expected EOF after the refusal"
+        matches!(outcome, None | Some(Ok(Message::Close(_)))),
+        "expected a close after the refusal"
     );
 }
 
@@ -72,7 +81,7 @@ async fn a_bad_token_gets_the_fixed_refusal_and_the_connection_closes() {
     AdminAccount::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
-    let addr = server::socket::serve_tcp(
+    let addr = server::http::serve_ws(
         "127.0.0.1:0",
         host.clone(),
         dir.clone(),
@@ -103,7 +112,7 @@ async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
     AdminAccount::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
-    let addr = server::socket::serve_tcp(
+    let addr = server::http::serve_ws(
         "127.0.0.1:0",
         host.clone(),
         dir.clone(),
@@ -135,7 +144,7 @@ async fn a_silent_remote_socket_is_closed_after_the_auth_deadline() {
     AdminAccount::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
-    let addr = server::socket::serve_tcp(
+    let addr = server::http::serve_ws(
         "127.0.0.1:0",
         host.clone(),
         dir.clone(),
@@ -159,10 +168,9 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr =
-        server::socket::serve_tcp("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
-            .await
-            .expect("bind");
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+        .await
+        .expect("bind");
 
     let (mut write, mut lines) = connect(addr).await;
     send(
@@ -231,8 +239,7 @@ async fn a_host_without_an_account_refuses_to_open_the_door() {
     let dir = scratch("login-no-account");
     let host = std::sync::Arc::new(Host::new());
     let outcome =
-        server::socket::serve_tcp("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
-            .await;
+        server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200)).await;
     match outcome {
         Err(server::socket::ListenError::NoAccount) => {}
         other => panic!("a host with no account must not bind, got {other:?}"),
@@ -247,10 +254,9 @@ async fn an_unknown_username_answers_like_a_wrong_password() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr =
-        server::socket::serve_tcp("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
-            .await
-            .expect("bind");
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+        .await
+        .expect("bind");
 
     let (mut write, mut lines) = connect(addr).await;
     send(
@@ -280,10 +286,9 @@ async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it()
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr =
-        server::socket::serve_tcp("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
-            .await
-            .expect("bind");
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+        .await
+        .expect("bind");
 
     for attempt in 1..=5 {
         let (mut write, mut lines) = connect(addr).await;
@@ -333,10 +338,9 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr =
-        server::socket::serve_tcp("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
-            .await
-            .expect("bind");
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+        .await
+        .expect("bind");
     std::fs::remove_file(dir.join("admin.json")).expect("remove the account");
 
     let (mut write, mut lines) = connect(addr).await;

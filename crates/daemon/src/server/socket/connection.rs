@@ -149,6 +149,11 @@ where
             if writer.write_all(&frame).await.is_err() {
                 break;
             }
+            // A buffered transport (the WebSocket) only puts bytes on the
+            // wire when flushed; a TCP write already did.
+            if writer.flush().await.is_err() {
+                break;
+            }
             write_budget.fetch_sub(frame.len(), Ordering::SeqCst);
             if let Some(ack) = ack {
                 let _ = ack.send(());

@@ -12,7 +12,7 @@ path = "src/main.rs"
 workspace = true
 
 [dependencies]
-axum = "0.8.9"
+axum = { version = "0.8.9", features = ["ws"] }
 base64 = "0.23.1"
 getrandom = "0.4.3"
 openbutler-protocol = { workspace = true }
@@ -32,8 +32,11 @@ notify = { workspace = true }
 sysinfo = { workspace = true }
 if-addrs = "0.15.0"
 reqwest = { workspace = true }
+futures-util = "0.3"
 argon2 = "0.6.0"
 unicode-segmentation = "1.13.3"
 
 [dev-dependencies]
+tokio-tungstenite = "0.29"
+
 rusqlite = { workspace = true }
