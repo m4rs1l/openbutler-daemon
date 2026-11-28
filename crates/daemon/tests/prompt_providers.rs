@@ -18,7 +18,7 @@ use openbutler_daemon::agent::providers::{
     AgentSkill, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, MemoryFileRead, SkillRoot,
     SkillScope, TeamInfo, discover_skills, format_skill_index, memory_paths, openbutler_skill_dir,
     profile_availability, read_memory_directory, read_memory_file, read_memory_index,
-    render_team_block, scratch_root, skill_roots, truncation_notice, workspace_skill_directory,
+    render_team_block, scratch_root, skill_roots, truncation_notice,
 };
 use openbutler_daemon::agent::providers::{MEMORY_USER_CONTEXT_MAX_BYTES, build_team_block};
 
@@ -343,7 +343,7 @@ fn discover_skills_overrides_caps_and_skips_broken_roots() {
         },
         SkillRoot {
             path: workspace.clone(),
-            scope: SkillScope::Workspace,
+            scope: SkillScope::Global,
         },
     ];
     let mut skills = discover_skills(&roots).unwrap();
@@ -356,7 +356,7 @@ fn discover_skills_overrides_caps_and_skips_broken_roots() {
     );
 
     let dup = skills.iter().find(|skill| skill.name == "dup").unwrap();
-    assert_eq!(dup.scope, SkillScope::Workspace, "later roots override");
+    assert_eq!(dup.scope, SkillScope::Global, "later roots override");
     assert_eq!(dup.description, "from the workspace root");
     assert_eq!(dup.file_path, workspace.join("dup").join("SKILL.md"));
 
@@ -374,7 +374,7 @@ fn discover_skills_overrides_caps_and_skips_broken_roots() {
         },
         SkillRoot {
             path: sort_workspace,
-            scope: SkillScope::Workspace,
+            scope: SkillScope::Global,
         },
         SkillRoot {
             path: builtin,
@@ -465,48 +465,22 @@ fn format_skill_index_pins_the_line_shape_the_utf16_budget_and_its_boundary() {
 }
 
 #[test]
-fn workspace_skill_directory_is_the_first_matching_workspace_root() {
-    let workspace = SkillRoot {
-        path: PathBuf::from("root").join(".agents").join("skills"),
-        scope: SkillScope::Workspace,
-    };
-    let other = SkillRoot {
-        path: PathBuf::from("root").join(".claude").join("skills"),
-        scope: SkillScope::Workspace,
-    };
-    let global = SkillRoot {
-        path: PathBuf::from("global").join(".agents").join("skills"),
-        scope: SkillScope::Global,
-    };
-    assert_eq!(
-        workspace_skill_directory(&[other.clone(), global.clone(), workspace.clone()]),
-        Some(workspace.path.clone()),
-        "scope decides first, then the suffix"
-    );
-    assert_eq!(workspace_skill_directory(&[other]), None);
-}
-
-#[test]
 fn skill_roots_order_and_simple_paths_follow_the_source() {
     let data = temp_dir("roots-data");
-    let workspace = temp_dir("roots-ws");
     let home = temp_dir("roots-home");
     let builtin = PathBuf::from("bundled").join("skills");
 
-    let roots = skill_roots(&data, &workspace, &home, None, Some(builtin.clone()));
-    assert_eq!(roots.len(), 7);
+    let roots = skill_roots(&data, &home, None, Some(builtin.clone()));
+    assert_eq!(roots.len(), 5);
     assert_eq!(roots[0].path, builtin);
     assert_eq!(roots[0].scope, SkillScope::Builtin);
     assert_eq!(roots[1].path, home.join(".claude").join("skills"));
+    assert_eq!(roots[2].path, home.join(".agents").join("skills"));
     assert_eq!(roots[3].path, home.join(".codex").join("skills"));
     assert_eq!(roots[4].path, data.join("skills"));
-    assert_eq!(roots[5].path, workspace.join(".claude").join("skills"));
-    assert_eq!(roots[6].path, workspace.join(".agents").join("skills"));
-    assert_eq!(roots[5].scope, SkillScope::Workspace);
-    assert_eq!(roots[6].scope, SkillScope::Workspace);
 
-    // Without a bundled root only the six user/workspace roots remain.
-    assert_eq!(skill_roots(&data, &workspace, &home, None, None).len(), 6);
+    // Without a bundled root only the four user roots remain.
+    assert_eq!(skill_roots(&data, &home, None, None).len(), 4);
 
     assert_eq!(openbutler_skill_dir(&data), data.join("skills"));
 }

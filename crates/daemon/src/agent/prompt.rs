@@ -78,9 +78,7 @@ const ASSEMBLY_WRAP: &str = include_str!("prompts/assembly-wrap.txt");
 
 /// Fallbacks the source applies with `||` at render time.
 const NO_MEMORY_INDEX: &str = "(No memory index entries are saved.)";
-const NO_SKILL_INDEX: &str =
-    "(No skills found in the global or active-workspace skill directories.)";
-const NO_SKILL_ROOT: &str = "(unavailable)";
+const NO_SKILL_INDEX: &str = "(No skills found in the global skill directories.)";
 
 /// Every live value the frozen assembly interpolates. The wrappers supply
 /// these from their own slice (memory paths, skill discovery, team block);
@@ -90,8 +88,6 @@ const NO_SKILL_ROOT: &str = "(unavailable)";
 /// context providers, never by the assembler itself.
 pub struct SystemPromptContext {
     pub openbutler_skill_dir: String,
-    /// `None` renders the source's `?? '(unavailable)'`.
-    pub workspace_skill_dir: Option<String>,
     pub memory_root: String,
     pub index_file: String,
     pub preferences_file: String,
@@ -140,16 +136,11 @@ fn fill(template: &str, values: &[&str]) -> Option<String> {
 /// context, byte-for-byte as `buildAgentSystem` renders it (the wrapper's
 /// join is `\n\n`, sections in the source's order).
 pub fn build_agent_system(base: AgentBase, context: &SystemPromptContext) -> Option<String> {
-    let workspace_skill_dir = context
-        .workspace_skill_dir
-        .clone()
-        .unwrap_or_else(|| NO_SKILL_ROOT.to_owned());
     let instructions = fill(
         ASSEMBLY_INSTRUCTIONS,
         &[
             base.instructions,
             &context.openbutler_skill_dir,
-            &workspace_skill_dir,
             &context.memory_root,
             &context.index_file,
             &context.preferences_file,

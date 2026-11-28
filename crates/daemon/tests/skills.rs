@@ -90,14 +90,15 @@ fn discovers_metadata_and_orders_by_scope_rank_then_name() {
 
     let found = discover_from_roots(&[
         root(&global, SkillScope::Global),
-        root(&workspace, SkillScope::Workspace),
+        root(&workspace, SkillScope::Global),
         root(&builtin, SkillScope::Builtin),
     ]);
     let names: Vec<&str> = found.iter().map(|skill| skill.name.as_str()).collect();
-    // Scope rank: builtin, workspace, global — never the root order.
+    // Scope rank first (builtin, then global), then the name — never the
+    // root order.
     assert_eq!(names, vec!["beta", "alpha", "zeta"]);
     assert_eq!(found[0].scope, SkillScope::Builtin);
-    assert_eq!(found[1].scope, SkillScope::Workspace);
+    assert_eq!(found[1].scope, SkillScope::Global);
     assert_eq!(found[2].scope, SkillScope::Global);
     assert_eq!(found[0].description, "A bundled skill.");
     assert!(
@@ -115,7 +116,7 @@ fn a_later_root_overrides_a_duplicate_name() {
     write_skill(&global, "shared", &skill_md("shared", "User copy."));
 
     let found = discover_from_roots(&[
-        root(&workspace, SkillScope::Workspace),
+        root(&workspace, SkillScope::Global),
         root(&global, SkillScope::Global),
     ]);
     assert_eq!(found.len(), 1);
@@ -177,7 +178,7 @@ fn invalid_directory_names_are_skipped() {
 }
 
 #[test]
-fn the_action_reports_the_roots_and_the_custodian_default() {
+fn the_action_reports_the_global_roots() {
     let dir = temp_data_dir("skills-action");
     let host = Host::new();
     host.reload_settings(&dir).expect("settings load");
@@ -187,23 +188,21 @@ fn the_action_reports_the_roots_and_the_custodian_default() {
     else {
         panic!("expected a success envelope");
     };
-    // No stored default: bare launches use the custodian directory.
-    let workspace = result["workspace"].as_str().unwrap();
-    assert!(workspace.ends_with("custodian"), "{workspace}");
-    // Seven roots, in the source's order.
+    // Skills are global: five roots, in the source's order, and no
+    // workspace in the answer.
+    assert!(result.get("workspace").is_none());
     let roots = result["roots"].as_array().unwrap();
-    assert_eq!(roots.len(), 7);
+    assert_eq!(roots.len(), 5);
     assert_eq!(roots[0]["scope"], "builtin");
     assert_eq!(roots[4]["scope"], "global");
     assert!(roots[4]["path"].as_str().unwrap().ends_with("skills"));
-    assert_eq!(roots[6]["scope"], "workspace");
     assert!(result["skills"].is_array());
 }
 
 #[test]
-fn an_explicit_workspace_is_canonicalized_and_scanned() {
-    let dir = temp_data_dir("skills-explicit");
-    let workspace = temp_data_dir("skills-explicit-ws");
+fn a_workspace_in_the_payload_is_ignored() {
+    let dir = temp_data_dir("skills-ignored");
+    let workspace = temp_data_dir("skills-ignored-ws");
     write_skill(
         &workspace.join(".agents").join("skills"),
         "demo",
@@ -220,31 +219,28 @@ fn an_explicit_workspace_is_canonicalized_and_scanned() {
     else {
         panic!("expected a success envelope");
     };
-    let skills = result["skills"].as_array().unwrap();
+    assert!(result.get("workspace").is_none());
     assert!(
-        skills
+        !result["skills"]
+            .as_array()
+            .unwrap()
             .iter()
-            .any(|skill| skill["name"] == "demo" && skill["scope"] == "workspace"),
-        "{skills:?}"
+            .any(|skill| skill["name"] == "demo"),
+        "skills are global; a workspace key changes nothing"
     );
-    // The answer names the canonical form, not the text it was given.
-    let answered = result["workspace"].as_str().unwrap();
-    assert!(Path::new(answered).is_absolute(), "{answered}");
 }
 
 #[test]
-fn discovery_reads_the_workspace_roots_it_composes() {
+fn discovery_reads_the_global_roots_it_composes() {
     let data_dir = temp_data_dir("skills-compose");
-    let workspace = temp_data_dir("skills-compose-ws");
     write_skill(
-        &workspace.join(".claude").join("skills"),
+        &data_dir.join("skills"),
         "picked",
         &skill_md("picked", "Composed root."),
     );
-    let found = discover_skills(&workspace.display().to_string(), &data_dir);
+    let found = discover_skills(&data_dir);
     assert!(found.iter().any(|skill| skill.name == "picked"));
-    // The roots themselves carry the data dir's skills folder.
-    let roots = skill_roots(&workspace.display().to_string(), &data_dir);
+    let roots = skill_roots(&data_dir);
     assert!(
         roots
             .iter()

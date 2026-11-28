@@ -25,7 +25,8 @@ fn temp_dir(tag: &str) -> PathBuf {
 }
 
 /// A populated tree: index, both user notes, the active workspace profile,
-/// skills in two scopes, and a peer note for the custodian.
+/// skills in the data root and the user root, and a peer note for the
+/// custodian.
 fn populated() -> (PathBuf, PathBuf, PathBuf) {
     let data = temp_dir("data");
     let workspace = temp_dir("workspace");
@@ -49,11 +50,7 @@ fn populated() -> (PathBuf, PathBuf, PathBuf) {
     )
     .unwrap();
 
-    let skill = workspace
-        .join(".agents")
-        .join("skills")
-        .join("demo-skill")
-        .join("SKILL.md");
+    let skill = data.join("skills").join("demo-skill").join("SKILL.md");
     fs::create_dir_all(skill.parent().unwrap()).unwrap();
     fs::write(
         &skill,
@@ -128,14 +125,13 @@ fn the_agent_system_carries_every_live_value() {
     assert!(system.contains("- solo developer"), "profile loads");
     assert!(system.contains("## Loaded user context"));
     assert!(
-        system.contains("- demo-skill [workspace]: Does demo things"),
-        "the workspace skill index line"
+        system.contains("- demo-skill [global]: Does demo things"),
+        "the data-root skill index line"
     );
     assert!(
         system.contains("- global-skill [global]: Global knowledge"),
         "the global skill index line"
     );
-    assert!(system.contains(&env_workspace_skill_dir(&env)));
 
     // The role's team block (agent wording) and the role's base text.
     assert!(
@@ -151,14 +147,6 @@ fn the_agent_system_carries_every_live_value() {
     );
 }
 
-fn env_workspace_skill_dir(env: &PromptEnvironment) -> String {
-    env.workspace_root
-        .join(".agents")
-        .join("skills")
-        .display()
-        .to_string()
-}
-
 #[test]
 fn an_empty_tree_falls_back_and_omits_the_user_context_section() {
     let data = temp_dir("bare-data");
@@ -170,26 +158,10 @@ fn an_empty_tree_falls_back_and_omits_the_user_context_section() {
         .expect("marker counts match");
 
     assert!(system.contains("(No memory index entries are saved.)"));
-    assert!(
-        system.contains("(No skills found in the global or active-workspace skill directories.)")
-    );
-    assert!(
-        system.contains(
-            &env.workspace_root
-                .join(".agents")
-                .join("skills")
-                .display()
-                .to_string()
-        ),
-        "the workspace skill dir slot still renders its path"
-    );
+    assert!(system.contains("(No skills found in the global skill directories.)"));
     assert!(
         !system.contains("## Loaded user context"),
         "both user notes empty means the section is omitted"
-    );
-    assert!(
-        !system.contains("(unavailable)"),
-        "the workspace skill directory exists, so no fallback"
     );
 }
 

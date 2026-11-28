@@ -849,6 +849,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Skills are global: `skills.list` takes no workspace and discovery reads only
+  the bundled, user-level and data roots. The workspace skill roots, the
+  custodian fallback, the `workspace` field in the answer and the prompt's
+  active-workspace skill line are gone.
 - The gate reason is a typed value (`GateReason`) instead of a `&str` literal:
   the review path matches on it, so a typo can no longer disable the reviewer
   silently. The wire spelling is unchanged.

@@ -17,7 +17,7 @@ use super::prompt::{
 use super::providers::{
     MEMORY_USER_CONTEXT_MAX_BYTES, TeamInfo, build_team_block, discover_skills, format_skill_index,
     memory_paths, openbutler_skill_dir, profile_availability, read_memory_file, read_memory_index,
-    scratch_root, skill_roots, truncation_notice, workspace_skill_directory,
+    scratch_root, skill_roots, truncation_notice,
 };
 
 /// Everything the prompt reads from outside its own text. The runtime
@@ -80,20 +80,18 @@ pub fn build_context(
 
     let roots = skill_roots(
         &env.data_root,
-        &env.workspace_root,
         &env.home,
         env.codex_home.as_deref(),
         env.builtin_skill_dir.clone(),
     );
     let skills = discover_skills(&roots)?;
     let skill_index = format_skill_index(&skills);
-    let workspace_skill_dir = workspace_skill_directory(&roots);
 
     let team_block = build_team_block(role, env.team.as_ref(), &paths.peers_directory);
 
     Ok(SystemPromptContext {
         openbutler_skill_dir: openbutler_skill_dir(&env.data_root).display().to_string(),
-        workspace_skill_dir: workspace_skill_dir.map(|path| path.display().to_string()),
+
         memory_root: paths.root.display().to_string(),
         index_file: paths.index_file.display().to_string(),
         preferences_file: paths.preferences_file.display().to_string(),

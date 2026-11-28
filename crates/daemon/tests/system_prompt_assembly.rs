@@ -11,7 +11,7 @@ use openbutler_daemon::agent::prompt::{
 fn context() -> SystemPromptContext {
     SystemPromptContext {
         openbutler_skill_dir: "/ob/skills".to_owned(),
-        workspace_skill_dir: Some("C:\\work\\proj\\.agents\\skills".to_owned()),
+
         memory_root: "/ob/MEMORY".to_owned(),
         index_file: "/ob/MEMORY/MEMORY.md".to_owned(),
         preferences_file: "/ob/MEMORY/user/preferences.md".to_owned(),
@@ -50,9 +50,8 @@ fn every_interpolated_value_lands_in_its_own_section() {
             .unwrap_or(prompt.len());
         prompt[start..end].to_owned()
     };
-    let skills = section("## Skill installation locations", "## Persistent memory");
+    let skills = section("## Skill installation location", "## Persistent memory");
     assert!(skills.contains("/ob/skills"));
-    assert!(skills.contains("C:\\work\\proj\\.agents\\skills"));
     let memory = section("## Persistent memory", "## Active");
     assert!(memory.contains("/ob/MEMORY/MEMORY.md"));
     assert!(memory.contains("/ob/MEMORY/user/preferences.md (available)"));
@@ -103,9 +102,7 @@ fn absent_optional_sections_render_the_source_fallbacks() {
     let prompt = build_agent_system(AGENT_BASE, &context).expect("assembly fills");
 
     assert!(prompt.contains("(No memory index entries are saved.)"));
-    assert!(
-        prompt.contains("(No skills found in the global or active-workspace skill directories.)")
-    );
+    assert!(prompt.contains("(No skills found in the global skill directories.)"));
     assert!(
         !prompt.contains("## Loaded user context"),
         "gated section stays out"
@@ -118,17 +115,6 @@ fn absent_optional_sections_render_the_source_fallbacks() {
 }
 
 #[test]
-fn a_missing_workspace_skill_root_renders_the_source_fallback() {
-    let mut context = context();
-    context.workspace_skill_dir = None;
-    let prompt = build_agent_system(AGENT_BASE, &context).expect("assembly fills");
-    assert!(
-        prompt.contains("(unavailable)"),
-        "the ?? fallback renders verbatim"
-    );
-}
-
-#[test]
 fn a_default_context_renders_every_section() {
     // The fill refuses a marker/value count mismatch internally, so even an
     // empty-but-complete context must render the full section skeleton —
@@ -137,7 +123,7 @@ fn a_default_context_renders_every_section() {
     let prompt = build_agent_system(AGENT_BASE, &context).expect("a default context renders");
     for heading in [
         "## Agent Skills",
-        "## Skill installation locations",
+        "## Skill installation location",
         "## Persistent memory",
         "## Active workspace",
         "## Time",

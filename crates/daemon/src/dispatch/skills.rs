@@ -1,38 +1,23 @@
-//! `skills.list`: the Agent Skills this machine can offer.
+//! `skills.list`: the Agent Skills this machine offers.
 //!
-//! The workspace resolves the way bare launches do — the stored default,
-//! else the custodian directory — and an explicit `workspace` (a path the
-//! caller names) canonicalizes through the single normalizer. The answer
-//! carries the discovered skills (metadata only) and the roots that were
-//! scanned, so the empty screen can name them.
+//! Skills are global: the same list serves every chat, discovered from the
+//! bundled directory, the user-level roots and the data directory. There is
+//! no per-workspace scope and no default directory to fall back to.
 //!
-//! Source: `cli-main.ts` `runSkills` (L580-597), `skills.ts`
-//! `discoverSkills`/`getSkillRoots`, read 2026-11-26.
+//! Source: `skills.ts` `discoverSkills`/`getSkillRoots`, read 2026-11-26.
 
 use std::path::Path;
 
 use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
 
-use super::Host;
 use crate::shape::{kv_line, screen_line, table_lines};
 use crate::skills::{discover_skills, skill_roots};
 
 /// Answers the skill table's rows and the scanned roots.
-pub fn list(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let workspace = match request.get("workspace") {
-        None | Some(Value::Null) => default_workspace(host, data_dir),
-        Some(_) => {
-            let path = super::require(
-                request.get("workspace"),
-                "workspace",
-                super::MAX_WORKSPACE_PATH_BYTES,
-            )?;
-            crate::state::canonical_scope_root(&path)?
-        }
-    };
-    let skills = discover_skills(&workspace, data_dir);
-    let roots = skill_roots(&workspace, data_dir);
+pub fn list(data_dir: &Path, _request: &DaemonRequest) -> Result<Value, String> {
+    let skills = discover_skills(data_dir);
+    let roots = skill_roots(data_dir);
     // The screen, composed here: the table when skills were found, otherwise
     // the empty note, every root, and the hint. A client prints it.
     let mut lines: Vec<Value> = if skills.is_empty() {
@@ -66,7 +51,6 @@ pub fn list(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Val
         lines.push(screen_line("info", "No Agent Skills found."));
     }
     Ok(json!({
-        "workspace": workspace,
         "lines": lines,
         "skills": skills
             .iter()
@@ -85,10 +69,4 @@ pub fn list(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Val
             }))
             .collect::<Vec<_>>(),
     }))
-}
-
-/// `getDataPath('custodian')`: the custodian's own scope is the default a
-/// scan of "this machine's skills" looks at.
-fn default_workspace(_host: &Host, data_dir: &Path) -> String {
-    data_dir.join("custodian").display().to_string()
 }

@@ -1,10 +1,12 @@
 //! Agent Skill discovery — the port of `skills.ts` (read 2026-11-26).
 //!
+//! Skills are global: the same list serves every chat. The roots are the
+//! bundled directory, the user-level roots under the home directory, and the
+//! data directory; later roots override duplicate names, and the result is
+//! ordered by scope rank — bundled, then global — and by name.
+//!
 //! Metadata only: the skill's instructions stay unloaded until a turn
-//! needs them. The roots are the source's seven, in its order (bundled,
-//! user-level, workspace), later roots overriding duplicate names, and
-//! the result is ordered by scope rank — bundled, workspace, global — then
-//! by name, exactly as `discoverSkills` sorts.
+//! needs them.
 //!
 //! Kept out of the action: the discovery cache. The source cached for 5 s
 //! to keep the agent loop from re-scanning on every call; this build
@@ -31,8 +33,6 @@ const MAX_NAME_CHARS: usize = 64;
 pub enum SkillScope {
     /// Shipped next to the program.
     Builtin,
-    /// `<workspace>/.claude/skills` and `<workspace>/.agents/skills`.
-    Workspace,
     /// User-level roots under the home directory and the data dir.
     Global,
 }
@@ -43,16 +43,14 @@ impl SkillScope {
         match self {
             Self::Builtin => "builtin",
             Self::Global => "global",
-            Self::Workspace => "workspace",
         }
     }
 
-    /// The source's `scopeRank`: bundled, then workspace, then global.
+    /// The source's `scopeRank`: bundled, then global.
     fn rank(self) -> u8 {
         match self {
             Self::Builtin => 0,
-            Self::Workspace => 1,
-            Self::Global => 2,
+            Self::Global => 1,
         }
     }
 }
@@ -73,11 +71,11 @@ pub struct AgentSkill {
     pub scope: SkillScope,
 }
 
-/// The source's seven roots, in its order (`getSkillRoots`).
-pub fn skill_roots(workspace_root: &str, data_dir: &Path) -> Vec<SkillRoot> {
+/// The global roots, in the source's order (`getSkillRoots`): bundled, then
+/// the user-level directories, then the data directory.
+pub fn skill_roots(data_dir: &Path) -> Vec<SkillRoot> {
     let home = crate::state::home_dir().to_string_lossy().into_owned();
     let codex_home = std::env::var("CODEX_HOME").unwrap_or_else(|_| format!("{home}/.codex"));
-    let workspace = Path::new(workspace_root);
     vec![
         SkillRoot {
             path: builtin_skill_directory(),
@@ -99,14 +97,6 @@ pub fn skill_roots(workspace_root: &str, data_dir: &Path) -> Vec<SkillRoot> {
             path: data_dir.join("skills"),
             scope: SkillScope::Global,
         },
-        SkillRoot {
-            path: workspace.join(".claude").join("skills"),
-            scope: SkillScope::Workspace,
-        },
-        SkillRoot {
-            path: workspace.join(".agents").join("skills"),
-            scope: SkillScope::Workspace,
-        },
     ]
 }
 
@@ -127,9 +117,9 @@ fn builtin_skill_directory() -> PathBuf {
     exe_dir.join("skills")
 }
 
-/// Discovers the skills under the source's roots for `workspace_root`.
-pub fn discover_skills(workspace_root: &str, data_dir: &Path) -> Vec<AgentSkill> {
-    discover_from_roots(&skill_roots(workspace_root, data_dir))
+/// Discovers the skills under the global roots.
+pub fn discover_skills(data_dir: &Path) -> Vec<AgentSkill> {
+    discover_from_roots(&skill_roots(data_dir))
 }
 
 /// Discovery over explicit roots — the testable half of `discoverSkills`:
@@ -139,7 +129,7 @@ pub fn discover_skills(workspace_root: &str, data_dir: &Path) -> Vec<AgentSkill>
 /// ordered by scope rank then name.
 pub fn discover_from_roots(roots: &[SkillRoot]) -> Vec<AgentSkill> {
     let mut skills: BTreeMap<String, AgentSkill> = BTreeMap::new();
-    let mut scope_counts = [0usize; 3];
+    let mut scope_counts = [0usize; 2];
     for root in roots {
         let Ok(entries) = std::fs::read_dir(&root.path) else {
             // A missing or unreadable optional root is simply no skills.

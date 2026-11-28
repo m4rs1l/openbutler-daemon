@@ -323,10 +323,9 @@ fn is_key_line(line: &str) -> bool {
 
 /// Where a skill index line's scope label comes from (legacy scope ranks).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-/// Which skill directory the discovery reads (builtin, workspace, user).
+/// Which skill directory the discovery reads (builtin, then user).
 pub enum SkillScope {
     Builtin,
-    Workspace,
     Global,
 }
 
@@ -335,7 +334,6 @@ impl SkillScope {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Builtin => "builtin",
-            Self::Workspace => "workspace",
             Self::Global => "global",
         }
     }
@@ -343,8 +341,7 @@ impl SkillScope {
     fn rank(self) -> u8 {
         match self {
             Self::Builtin => 0,
-            Self::Workspace => 1,
-            Self::Global => 2,
+            Self::Global => 1,
         }
     }
 }
@@ -370,12 +367,11 @@ const MAX_SKILLS_PER_SCOPE: usize = 128;
 const MAX_SKILL_FRONTMATTER_BYTES: usize = 8 * 1024;
 const MAX_SKILL_INDEX_CHARS: usize = 8 * 1024;
 
-/// `getSkillRoots`: bundled (when the runtime ships one), user-level, then
-/// workspace roots; later roots override duplicate names. `home` and
+/// `getSkillRoots`: bundled (when the runtime ships one), then the
+/// user-level roots; later roots override duplicate names. `home` and
 /// `codex_home` are parameters so tests inject the environment.
 pub fn skill_roots(
     data_root: &Path,
-    workspace_root: &Path,
     home: &Path,
     codex_home: Option<&Path>,
     builtin: Option<PathBuf>,
@@ -407,31 +403,8 @@ pub fn skill_roots(
             path: data_root.join("skills"),
             scope: SkillScope::Global,
         },
-        SkillRoot {
-            path: workspace_root.join(".claude").join("skills"),
-            scope: SkillScope::Workspace,
-        },
-        SkillRoot {
-            path: workspace_root.join(".agents").join("skills"),
-            scope: SkillScope::Workspace,
-        },
     ]);
     roots
-}
-
-/// The first workspace root whose path ends in `.agents/skills` — the
-/// assembly's workspace-skill-directory slot (`skillRoots.find(...)`).
-pub fn workspace_skill_directory(roots: &[SkillRoot]) -> Option<PathBuf> {
-    roots
-        .iter()
-        .find(|root| {
-            if root.scope != SkillScope::Workspace {
-                return false;
-            }
-            let path = root.path.to_string_lossy();
-            path.ends_with(".agents/skills") || path.ends_with(".agents\\skills")
-        })
-        .map(|root| root.path.clone())
 }
 
 /// `discoverSkills`: later roots override, scope caps apply to new names

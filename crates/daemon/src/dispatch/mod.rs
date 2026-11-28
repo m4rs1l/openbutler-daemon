@@ -516,7 +516,7 @@ pub fn handle(
         },
         // The Agent Skills the machine offers: a metadata scan of the
         // source's seven roots. Host-wide — no workspace binding needed.
-        "skills.list" => match skills::list(host, data_dir, request) {
+        "skills.list" => match skills::list(data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
