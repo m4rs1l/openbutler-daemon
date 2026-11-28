@@ -15,7 +15,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   other client reaches every action the contract declares instead of only
   the pairing link and a health probe. A local action is refused with the
   same sentence the socket door uses (the exposure gate runs once, in the
-  dispatcher), and `attach` is refused with its reason: live sessions stream
+  dispatcher), and a streaming action is refused by its catalog fact
+  (`attach`, today): live sessions stream
   over the IPC connection, which the bridge does not have.
 - The `session.search` action, the wire form of the derived index: a client
   sends keywords with paging, the host answers with the matching rows, the

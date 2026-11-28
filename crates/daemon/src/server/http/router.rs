@@ -246,8 +246,9 @@ async fn bridge(
 ) -> Response {
     // Live streaming belongs to the IPC door: one request, one connection,
     // many frames. The bridge answers one envelope and has no channel to push
-    // patches down, so it says so instead of answering a half-attach.
-    if action == "attach" {
+    // patches down, so a streaming action is refused by its catalog fact
+    // instead of answering half of it.
+    if openbutler_protocol::find(&action).is_some_and(|entry| entry.streams) {
         return envelope_response(crate::dispatch::envelope_failure(
             "http",
             "Live sessions stream over the IPC connection; the browser bridge answers one request at a time.",
