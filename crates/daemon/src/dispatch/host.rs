@@ -12,7 +12,6 @@ use std::sync::{Arc, RwLock};
 
 use openbutler_protocol::DaemonStatus;
 use openbutler_protocol::ScreenLine;
-use openbutler_protocol::WebStatus;
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
 use tokio::sync::watch;
@@ -142,7 +141,6 @@ pub struct Host {
     scheduler: RwLock<Option<crate::schedule::ScheduleRunner>>,
     /// The browser surface this process serves, published through
     /// `status` so no client guesses a URL.
-    web_status: std::sync::Mutex<Option<WebStatus>>,
     /// The host's own weak handle (set at boot): lets a `&self` method
     /// spawn the schedule pump with an owned `Arc<Host>` — spawned
     /// tasks need `'static`, and dispatch only ever holds `&Host`.
@@ -186,7 +184,6 @@ impl Host {
             runtime_views: RwLock::new(std::collections::HashMap::new()),
             model_picks: std::sync::Mutex::new(std::collections::HashMap::new()),
             scheduler: RwLock::new(None),
-            web_status: std::sync::Mutex::new(None),
             self_ref: std::sync::OnceLock::new(),
             stop_generations: std::sync::Mutex::new(std::collections::HashMap::new()),
             catalog: std::sync::OnceLock::new(),
@@ -425,22 +422,6 @@ impl Host {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// Records the web server's surface once it is serving (and only then).
-    pub fn publish_web(&self, status: WebStatus) {
-        *self
-            .web_status
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(status);
-    }
-
-    /// Publishes a serving web server: its bound address and one-time link.
-    pub fn publish_web_server(&self, server: &crate::server::http::WebServer) {
-        self.publish_web(WebStatus {
-            bind: server.addr().to_string(),
-            pair_url: server.pair_url(),
-        });
-    }
-
     /// The current status view (`status` action).
     pub fn status(&self) -> DaemonStatus {
         let connected_clients = self.connected_clients.load(Ordering::SeqCst);
@@ -464,11 +445,6 @@ impl Host {
             schedules: None,
             unresponsive: None,
             entry: None,
-            web: self
-                .web_status
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .clone(),
             // The build identity is informational: the client's own version is
             // its own, and compatibility is decided by the protocol version on
             // the wire, never by comparing these strings.

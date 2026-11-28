@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- The embedded web server. The daemon no longer serves a browser bundle,
+  static files, a pairing link or a cookie-gated API, and it no longer
+  refuses to start when `dist/client` is missing: it is a backend, so it
+  runs with no client at all. `--web` and `--web-bind` are gone, `status`
+  carries no web surface, and `web.report` left the contract. Remote clients
+  keep the framed TCP door behind the admission gate; the HTTP API returns
+  later with token auth and the same envelopes, on the single remote port.
+
 ### Added
 
 - The HTTP action bridge. `POST /api/{action}` carries the same request and

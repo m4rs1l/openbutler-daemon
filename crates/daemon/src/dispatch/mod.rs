@@ -55,7 +55,6 @@ const PRE_ATTACH: &[&str] = &[
     "settings.setup",
     "settings.setup.review",
     "admin.create",
-    "web.report",
     "mcp.manage",
     "settings.set-listen",
     "keys.list",
@@ -523,31 +522,6 @@ pub fn handle(
             ),
             Err(error) => failure(request, error.to_string()),
         },
-        // The wizard's atomic write: a new contract (the source wrote the
-        // files from the CLI), so the payload is validated here and the
-        // settings module owns the merge and the pair save.
-        "web.report" => {
-            let status = host.status();
-            let (body, lines) = match status.web {
-                Some(web) => (
-                    json!({ "running": true, "bind": web.bind, "pairUrl": web.pair_url }),
-                    vec![
-                        crate::shape::screen_line("success", format!("Web UI: {}", web.pair_url)),
-                        crate::shape::kv_line("Bind", &web.bind),
-                    ],
-                ),
-                None => (
-                    json!({ "running": false }),
-                    vec![crate::shape::screen_line(
-                        "info",
-                        "The web server is not running on this host.",
-                    )],
-                ),
-            };
-            let mut body = body;
-            body["lines"] = json!(lines);
-            success(request, body)
-        }
         "mcp.manage" => match crate::settings::mcp::manage(host, data_dir, request, state.remote) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -876,7 +850,6 @@ fn local_refusal(name: &str) -> String {
             "The listening address is set on the host machine only.".to_owned()
         }
         "stop" => "The background host is stopped on the host machine only.".to_owned(),
-        "web.report" => "The browser server is managed on the host machine only.".to_owned(),
         other => format!("{other} runs on the host machine only."),
     }
 }
