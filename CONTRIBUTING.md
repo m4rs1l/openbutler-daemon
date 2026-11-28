@@ -28,3 +28,8 @@ lane it touches. A change that has not been reviewed this way is not finished.
 Conventional Commits, one logical change per commit, written about the change
 itself rather than about the conversation that produced it. The tag carries the
 workspace version; the release refuses to publish when it does not.
+
+The release body is the `CHANGELOG.md` section for that version: run
+`scripts/changelog-release.sh <version>` before tagging so the Unreleased
+entries move under a version heading. A tag without that section fails the
+release instead of publishing an empty body.
