@@ -175,7 +175,7 @@ async fn run_action(
     let Some(entry) = openbutler_protocol::find(&action) else {
         return envelope_status(
             StatusCode::NOT_FOUND,
-            dispatch::envelope_failure("http", &format!("Unknown IPC action: {action}")),
+            dispatch::envelope_failure(&request_id(), &format!("Unknown IPC action: {action}")),
         );
     };
     // A streaming action's answer is followed by frames; this door carries one
@@ -184,7 +184,7 @@ async fn run_action(
         return envelope_status(
             StatusCode::CONFLICT,
             dispatch::envelope_failure(
-                "http",
+                &request_id(),
                 "This action streams; use the WebSocket door at /ws.",
             ),
         );
@@ -232,18 +232,23 @@ fn bearer(headers: &HeaderMap) -> Option<&str> {
         .filter(|token| !token.is_empty())
 }
 
+/// An id for a request the door had to build itself, so every answer - a
+/// success or a refusal - carries a distinct one.
+fn request_id() -> String {
+    format!(
+        "http-{}",
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|elapsed| elapsed.as_nanos())
+            .unwrap_or_default()
+    )
+}
+
 /// The request a bridge call carries: the body is a full envelope and its
 /// action must match the path; no body means a request with an empty payload.
 fn bridge_request(action: &str, body: &[u8]) -> Result<DaemonRequest, String> {
     if body.is_empty() {
-        let id = format!(
-            "http-{}",
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map(|elapsed| elapsed.as_nanos())
-                .unwrap_or_default()
-        );
-        return Ok(DaemonRequest::new(id, action));
+        return Ok(DaemonRequest::new(request_id(), action));
     }
     let request: DaemonRequest = serde_json::from_slice(body)
         .map_err(|error| format!("The body must be a request envelope: {error}"))?;

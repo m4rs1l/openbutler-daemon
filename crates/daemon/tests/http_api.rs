@@ -143,7 +143,12 @@ async fn an_unknown_action_is_not_found_with_the_catalog_sentence() {
     let token = json(&body)["token"].as_str().unwrap().to_owned();
     let (status, body) = call(addr, "POST", "/api/team.manage", Some(&token), None).await;
     assert_eq!(status, 404);
-    assert_eq!(json(&body)["error"], "Unknown IPC action: team.manage");
+    let answer = json(&body);
+    assert_eq!(answer["error"], "Unknown IPC action: team.manage");
+    assert!(
+        answer["id"].as_str().unwrap().starts_with("http-"),
+        "a refusal carries a distinct id, not the door's name"
+    );
 }
 
 #[tokio::test]
@@ -157,7 +162,12 @@ async fn a_streaming_action_points_at_the_websocket() {
     let token = json(&body)["token"].as_str().unwrap().to_owned();
     let (status, body) = call(addr, "POST", "/api/attach", Some(&token), None).await;
     assert_eq!(status, 409);
-    assert!(json(&body)["error"].as_str().unwrap().contains("/ws"));
+    let answer = json(&body);
+    assert!(answer["error"].as_str().unwrap().contains("/ws"));
+    assert!(
+        answer["id"].as_str().unwrap().starts_with("http-"),
+        "a refusal carries a distinct id, not the door's name"
+    );
 }
 
 #[tokio::test]
