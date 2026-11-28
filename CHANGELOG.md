@@ -13,21 +13,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   static files, a pairing link or a cookie-gated API, and it no longer
   refuses to start when `dist/client` is missing: it is a backend, so it
   runs with no client at all. `--web` and `--web-bind` are gone, `status`
-  carries no web surface, and `web.report` left the contract. Remote clients
-  keep the framed TCP door behind the admission gate; the HTTP API returns
-  later with token auth and the same envelopes, on the single remote port.
+  carries no web surface, and `web.report` left the contract. The remote
+  door is now a WebSocket upgrade (`GET /ws`) that speaks the same framed
+  protocol behind the admission gate, and the connection writer flushes
+  every frame, because a socket write reaches the wire while a buffered
+  transport does not.
 
 ### Added
 
-- The HTTP action bridge. `POST /api/{action}` carries the same request and
-  response envelopes the IPC door carries, behind the existing cookie and
-  origin gate, and dispatches into the same host — so a browser, curl or any
-  other client reaches every action the contract declares instead of only
-  the pairing link and a health probe. A local action is refused with the
-  same sentence the socket door uses (the exposure gate runs once, in the
-  dispatcher), and a streaming action is refused by its catalog fact
-  (`attach`, today): live sessions stream
-  over the IPC connection, which the bridge does not have.
+- The HTTP API on the listener that also serves the WebSocket door, so a
+  third-party client (Electron, a TV app, a script, curl) reaches the daemon
+  without reimplementing the frame grammar. `POST /api/login` verifies the
+  admin account and mints a session through the same store, lock and device
+  rules the framed door uses; `POST /api/{action}` requires
+  `Authorization: Bearer <token>` and carries the same request and response
+  envelopes into the same dispatcher; `GET /api/actions` publishes the
+  catalog. A request for an action the contract does not declare answers
+  `404` with the catalog sentence, a local action is refused with the same
+  sentence the socket door uses (the exposure gate runs once, in the
+  dispatcher), and a streaming action answers `409` pointing at `/ws`
+  instead of half an answer.
 - The `session.search` action, the wire form of the derived index: a client
   sends keywords with paging, the host answers with the matching rows, the
   keywords it actually searched and dropped, and the screen it composed - so

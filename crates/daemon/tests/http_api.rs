@@ -1,0 +1,220 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! The HTTP surface: login, the bearer gate, the catalog and the action call.
+//!
+//! Every test runs a real listener on loopback with a scratch data directory,
+//! so the sentences asserted here are the ones a third-party client will see.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use openbutler_daemon::auth::AdminAccount;
+use openbutler_daemon::dispatch::Host;
+use openbutler_daemon::server;
+use openbutler_protocol::auth::{LOGIN_FAILED, SESSION_REFUSED};
+use serde_json::Value;
+
+fn scratch(tag: &str) -> PathBuf {
+    let base = std::env::temp_dir().join(format!("ob-http-{tag}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&base);
+    std::fs::create_dir_all(&base).unwrap();
+    base
+}
+
+async fn serve(dir: &Path) -> std::net::SocketAddr {
+    let host = std::sync::Arc::new(Host::new());
+    server::http::serve_ws(
+        "127.0.0.1:0",
+        host,
+        dir.to_path_buf(),
+        Duration::from_millis(200),
+    )
+    .await
+    .expect("the listener must open with an account")
+}
+
+/// One request, `Connection: close`, so reading to EOF is the whole answer.
+async fn call(
+    addr: std::net::SocketAddr,
+    method: &str,
+    target: &str,
+    bearer: Option<&str>,
+    body: Option<&str>,
+) -> (u16, String) {
+    let mut stream = tokio::net::TcpStream::connect(addr).await.expect("connect");
+    let mut head =
+        format!("{method} {target} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n");
+    if let Some(token) = bearer {
+        head.push_str(&format!("Authorization: Bearer {token}\r\n"));
+    }
+    if let Some(body) = body {
+        head.push_str("Content-Type: application/json\r\n");
+        head.push_str(&format!("Content-Length: {}\r\n", body.len()));
+    }
+    head.push_str("\r\n");
+    head.push_str(body.unwrap_or(""));
+    tokio::io::AsyncWriteExt::write_all(&mut stream, head.as_bytes())
+        .await
+        .expect("write");
+    let mut raw = Vec::new();
+    tokio::io::AsyncReadExt::read_to_end(&mut stream, &mut raw)
+        .await
+        .expect("read");
+    let text = String::from_utf8_lossy(&raw).into_owned();
+    let (head, body) = text.split_once("\r\n\r\n").expect("head and body");
+    let status = head
+        .split_whitespace()
+        .nth(1)
+        .expect("status")
+        .parse::<u16>()
+        .expect("numeric status");
+    (status, body.to_owned())
+}
+
+fn json(body: &str) -> Value {
+    serde_json::from_str(body).expect("a JSON body")
+}
+
+async fn login(addr: std::net::SocketAddr, password: &str) -> (u16, String) {
+    call(
+        addr,
+        "POST",
+        "/api/login",
+        None,
+        Some(&format!(
+            r#"{{"username":"owner","password":"{password}","device":"test"}}"#
+        )),
+    )
+    .await
+}
+
+#[tokio::test]
+async fn a_login_token_reaches_an_action() {
+    let dir = scratch("login");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+
+    let (status, body) = login(addr, "correct horse battery").await;
+    assert_eq!(status, 200);
+    let answer = json(&body);
+    let token = answer["token"].as_str().expect("a session token");
+    assert!(answer["deviceId"].as_str().is_some());
+
+    let (status, body) = call(addr, "POST", "/api/status", Some(token), None).await;
+    assert_eq!(status, 200, "a bearer token reaches the dispatcher: {body}");
+    let answer = json(&body);
+    assert_eq!(answer["ok"], true);
+    assert!(answer["result"]["pid"].as_u64().is_some());
+}
+
+#[tokio::test]
+async fn a_wrong_password_answers_the_fixed_sentence() {
+    let dir = scratch("wrong");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (status, body) = login(addr, "wrong password").await;
+    assert_eq!(status, 401);
+    assert_eq!(json(&body)["error"], LOGIN_FAILED);
+}
+
+#[tokio::test]
+async fn an_action_without_a_token_is_refused() {
+    let dir = scratch("no-token");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (status, body) = call(addr, "POST", "/api/status", None, None).await;
+    assert_eq!(status, 401);
+    assert_eq!(json(&body)["error"], SESSION_REFUSED);
+}
+
+#[tokio::test]
+async fn an_unknown_action_is_not_found_with_the_catalog_sentence() {
+    let dir = scratch("unknown");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (_, body) = login(addr, "correct horse battery").await;
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+    let (status, body) = call(addr, "POST", "/api/team.manage", Some(&token), None).await;
+    assert_eq!(status, 404);
+    assert_eq!(json(&body)["error"], "Unknown IPC action: team.manage");
+}
+
+#[tokio::test]
+async fn a_streaming_action_points_at_the_websocket() {
+    let dir = scratch("stream");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (_, body) = login(addr, "correct horse battery").await;
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+    let (status, body) = call(addr, "POST", "/api/attach", Some(&token), None).await;
+    assert_eq!(status, 409);
+    assert!(json(&body)["error"].as_str().unwrap().contains("/ws"));
+}
+
+#[tokio::test]
+async fn a_local_action_is_refused_with_the_socket_sentence() {
+    let dir = scratch("local");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (_, body) = login(addr, "correct horse battery").await;
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+    let (status, body) = call(addr, "POST", "/api/admin.create", Some(&token), None).await;
+    assert_eq!(status, 200, "an action refusal is an envelope");
+    let answer = json(&body);
+    assert_eq!(answer["ok"], false);
+    assert_eq!(
+        answer["error"],
+        "The admin account is created on the host machine only."
+    );
+}
+
+#[tokio::test]
+async fn a_body_for_another_action_is_rejected() {
+    let dir = scratch("mismatch");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (_, body) = login(addr, "correct horse battery").await;
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/config.report",
+        Some(&token),
+        Some(r#"{"version":2,"id":"t","action":"status","payload":{}}"#),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert!(json(&body)["error"].as_str().unwrap().contains("status"));
+}
+
+#[tokio::test]
+async fn the_catalog_is_public_and_complete() {
+    let dir = scratch("catalog");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (status, body) = call(addr, "GET", "/api/actions", None, None).await;
+    assert_eq!(status, 200, "the surface is not a secret");
+    let listed = json(&body);
+    let entries = listed.as_array().expect("an array");
+    assert_eq!(entries.len(), openbutler_protocol::ACTIONS.len());
+    let search = entries
+        .iter()
+        .find(|entry| entry["name"] == "session.search")
+        .expect("session.search is listed");
+    assert_eq!(search["exposure"], "remote");
+}
