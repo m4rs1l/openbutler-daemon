@@ -54,6 +54,7 @@ fn a_missing_database_is_created_with_every_table() {
         "openbutler_actions",
         "openbutler_action_transitions",
         "openbutler_state",
+        "device_sessions",
         "openbutler_usage",
     ] {
         assert!(

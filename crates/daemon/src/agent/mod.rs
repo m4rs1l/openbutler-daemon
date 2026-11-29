@@ -198,6 +198,8 @@ pub struct TurnRunner {
     /// Std mutex (like `approval`): the sections are short and never
     /// span an await — `publish_now` is synchronous.
     last_published: std::sync::Mutex<Option<PublishSnapshot>>,
+    /// Serializes every publish path so queue and turn updates cannot reorder.
+    publish_lock: std::sync::Mutex<()>,
     /// The send queue — one lock owns the deque; the drain duty lives
     /// in `drain_active` (an enqueue can never race the idle check).
     scheduler: std::sync::Mutex<Scheduler>,
@@ -290,6 +292,7 @@ impl TurnRunner {
             stop_watch: tokio::sync::watch::channel(false).0,
             host,
             last_published: std::sync::Mutex::new(None),
+            publish_lock: std::sync::Mutex::new(()),
             scheduler: std::sync::Mutex::new(Scheduler {
                 turns: std::collections::VecDeque::new(),
             }),
@@ -1483,20 +1486,18 @@ impl TurnRunner {
         };
         fill_queue(&mut next.run, &self.scheduler);
         drop(queued);
+        let _publishing = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let mut last = self
             .last_published
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
-        match last.take() {
-            // The first state only seeds the baseline — an attaching
-            // client answers with a snapshot of its own.
-            None => *last = Some(next),
-            Some(previous) => {
-                host.fanout()
-                    .publish(&self.session_id, &previous, &next, &runtime);
-                *last = Some(next);
-            }
-        }
+        let previous = last.as_ref();
+        host.fanout()
+            .publish_next(&self.session_id, previous, &next, &runtime);
+        *last = Some(next);
     }
 }
 

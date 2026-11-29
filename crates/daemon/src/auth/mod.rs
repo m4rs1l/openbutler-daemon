@@ -73,6 +73,9 @@ pub enum AuthError {
     /// A session record is missing a field or cannot be decoded.
     #[error("The session store at {path} has a malformed session record.")]
     SessionStoreMalformed { path: String },
+    /// The transactional session store could not be opened or updated.
+    #[error("The session store at {path} could not be updated: {message}")]
+    SessionStoreDatabase { path: String, message: String },
     /// The OS would not provide entropy for a stored credential.
     #[error("Could not read system entropy for a credential: {0}")]
     Entropy(String),

@@ -138,14 +138,6 @@ pub fn attach_chat(
         return Err(CHAT_NOT_FOUND.to_owned());
     };
 
-    // Adopt the chat: subscribe this connection's sink to its
-    // fan-out, replacing any prior subscription (attachChat's
-    // detachClient). A connection without a sink (the sync test
-    // surface) answers but never receives events.
-    let _ = state.subscription.take();
-    if let Some(sink) = state.sink.clone() {
-        state.subscription = Some(host.fanout_handle().subscribe_owned(&chat_session_id, sink));
-    }
     state.current_session = Some(chat_session_id.clone());
     state.client_kind = Some(match client_kind {
         LocalClientKind::Web => UserEntrySource::Web,
@@ -169,17 +161,16 @@ pub fn attach_chat(
         runtime: runtime.clone(),
         saved_sessions: state::list_sessions(data_dir, &WorkspaceFilter::Any).unwrap_or_default(),
     };
-    // The snapshot is what this client now holds; the turn runner must
-    // diff from it, or the first chunk of the next answer is taken for
-    // "already sent" and never crosses the wire.
-    if let Some(executor) = host.executor() {
-        executor.seed_baseline(
+    if let Some(sink) = state.sink.clone() {
+        let baseline = crate::agent::events::PublishSnapshot {
+            session: snapshot.session.clone(),
+            run: snapshot.run.clone(),
+        };
+        state.subscription = Some(host.fanout_handle().subscribe_owned_with_baseline(
             &chat_session_id,
-            crate::agent::events::PublishSnapshot {
-                session: snapshot.session.clone(),
-                run: snapshot.run.clone(),
-            },
-        );
+            sink,
+            baseline,
+        ));
     }
     super::session_write::queue_attach_event(state, snapshot, runtime);
     serde_json::to_value(result).map_err(|_| "The attach response could not be serialized.".into())

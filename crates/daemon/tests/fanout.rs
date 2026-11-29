@@ -131,6 +131,52 @@ fn a_published_state_reaches_every_subscriber_of_that_session() {
     }
 }
 
+fn appended_text(sink: &RecordingSink) -> Vec<String> {
+    let frames = sink.frames.lock().unwrap();
+    let frame = frames.last().expect("one frame");
+    let event: DaemonEvent =
+        serde_json::from_slice(frame.strip_suffix(b"\n").unwrap_or(frame)).expect("event");
+    let DaemonEvent::Patch { patch, .. } = event else {
+        panic!("expected patch");
+    };
+    let openbutler_protocol::session::SessionEntriesPatch::Delta { append, .. } =
+        patch.entries_patch.expect("entry delta")
+    else {
+        panic!("expected delta");
+    };
+    append
+        .into_iter()
+        .map(|entry| match entry {
+            SessionEntry::User { text, .. }
+            | SessionEntry::Assistant { text, .. }
+            | SessionEntry::Reasoning { text, .. }
+            | SessionEntry::Notice { text, .. } => text,
+            other => panic!("unexpected appended entry: {other:?}"),
+        })
+        .collect()
+}
+
+#[test]
+fn each_subscriber_diffs_from_its_own_attach_baseline() {
+    let fanout = Arc::new(Fanout::new());
+    let first = sink();
+    let second = sink();
+    let first_baseline = snapshot("sess-1", vec![user("hi")]);
+    let second_baseline = snapshot("sess-1", vec![user("hi"), user("there")]);
+    let _first =
+        fanout.subscribe_owned_with_baseline("sess-1", first.clone(), first_baseline.clone());
+    let _second =
+        fanout.subscribe_owned_with_baseline("sess-1", second.clone(), second_baseline.clone());
+    let next = snapshot("sess-1", vec![user("hi"), user("there"), user("both")]);
+
+    assert_eq!(
+        fanout.publish_next("sess-1", Some(&first_baseline), &next, &runtime()),
+        2
+    );
+    assert_eq!(appended_text(&first), vec!["there", "both"]);
+    assert_eq!(appended_text(&second), vec!["both"]);
+}
+
 #[test]
 fn other_sessions_do_not_receive_the_frame() {
     let fanout = Fanout::new();

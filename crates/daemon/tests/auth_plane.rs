@@ -85,7 +85,7 @@ async fn a_bad_token_gets_the_fixed_refusal_and_the_connection_closes() {
         "127.0.0.1:0",
         host.clone(),
         dir.clone(),
-        Duration::from_millis(200),
+        Duration::from_secs(5),
     )
     .await
     .expect("bind");
@@ -116,7 +116,7 @@ async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
         "127.0.0.1:0",
         host.clone(),
         dir.clone(),
-        Duration::from_millis(200),
+        Duration::from_secs(5),
     )
     .await
     .expect("bind");
@@ -131,6 +131,82 @@ async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
     assert_eq!(refused["ok"], false);
     assert_eq!(refused["error"], REMOTE_FIRST_FRAME_REFUSED);
     assert_eq!(refused["id"], "s9", "the refusal echoes the frame id");
+    recv_eof(&mut lines).await;
+
+    host.request_shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn admission_resource_limits_fail_closed() {
+    let dir = scratch("gate-limits");
+    let host = std::sync::Arc::new(Host::new());
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = server::http::serve_ws(
+        "127.0.0.1:0",
+        host.clone(),
+        dir.clone(),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("bind");
+
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "x".repeat(65),
+            "action": "auth",
+            "token": "obt_nope"
+        }),
+    )
+    .await;
+    let refused = recv(&mut lines).await;
+    assert_eq!(refused["error"], REMOTE_FIRST_FRAME_REFUSED);
+    assert_eq!(refused["id"], "", "an invalid id must not be echoed");
+    recv_eof(&mut lines).await;
+
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "a1",
+            "action": "auth",
+            "token": "x".repeat(129)
+        }),
+    )
+    .await;
+    let refused = recv(&mut lines).await;
+    assert_eq!(refused["error"], REMOTE_FIRST_FRAME_REFUSED);
+    assert_eq!(refused["id"], "a1");
+    recv_eof(&mut lines).await;
+
+    let (mut write, mut lines) = connect(addr).await;
+    let deep = format!("{}0{}", "[".repeat(200), "]".repeat(200));
+    let frame =
+        format!(r#"{{"version":2,"id":"a2","action":"auth","token":"obt_nope","unknown":{deep}}}"#);
+    write
+        .send(Message::Text(format!("{frame}\n").into()))
+        .await
+        .expect("deep frame write");
+    recv_eof(&mut lines).await;
+
+    let (mut write, mut lines) = connect(addr).await;
+    let oversized = json!({
+        "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+        "id": "a3",
+        "action": "auth",
+        "token": "obt_nope",
+        "unknown": "x".repeat(openbutler_protocol::MAX_ADMISSION_FRAME_BYTES)
+    });
+    write
+        .send(Message::Text(format!("{oversized}\n").into()))
+        .await
+        .expect("oversized frame write");
     recv_eof(&mut lines).await;
 
     host.request_shutdown();
@@ -168,7 +244,7 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
         .await
         .expect("bind");
 
@@ -248,7 +324,7 @@ async fn a_host_without_an_account_refuses_to_open_the_door() {
     let dir = scratch("login-no-account");
     let host = std::sync::Arc::new(Host::new());
     let outcome =
-        server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200)).await;
+        server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5)).await;
     match outcome {
         Err(server::socket::ListenError::NoAccount) => {}
         other => panic!("a host with no account must not bind, got {other:?}"),
@@ -263,7 +339,7 @@ async fn an_unknown_username_answers_like_a_wrong_password() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
         .await
         .expect("bind");
 
@@ -295,7 +371,7 @@ async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it()
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
         .await
         .expect("bind");
 
@@ -347,7 +423,7 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
-    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_millis(200))
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
         .await
         .expect("bind");
     std::fs::remove_file(dir.join("admin.json")).expect("remove the account");

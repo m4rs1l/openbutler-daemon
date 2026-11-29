@@ -13,12 +13,15 @@
 
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
-use openbutler_protocol::{DaemonResponse, FrameDecoder, MAX_DAEMON_FRAME_BYTES};
+use openbutler_protocol::payload::check_json_budget;
+use openbutler_protocol::{
+    DaemonResponse, FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES,
+};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
@@ -29,6 +32,7 @@ use crate::dispatch::{self, Host};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
 const MAX_QUEUED_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const MAX_FRAMES_PER_READ: usize = 1024;
 const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How a connection earns the right to reach dispatch.
@@ -43,6 +47,13 @@ pub(crate) enum Admission {
 struct RemoteIdentity {
     token: String,
     session: ClientSession,
+}
+
+#[derive(Default)]
+struct EventBuffer {
+    active: bool,
+    frames: VecDeque<Vec<u8>>,
+    bytes: usize,
 }
 
 /// Tracks this connection's share of `connectedClients`.
@@ -80,6 +91,7 @@ struct Outbound {
     tx: mpsc::Sender<(Vec<u8>, Option<tokio::sync::oneshot::Sender<()>>)>,
     queued: Arc<AtomicUsize>,
     close: watch::Sender<bool>,
+    event_buffer: Arc<Mutex<EventBuffer>>,
 }
 
 impl Outbound {
@@ -122,6 +134,35 @@ impl Outbound {
         }
         Ok(())
     }
+
+    fn begin_event_buffer(&self) {
+        let mut buffer = self
+            .event_buffer
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        buffer.active = true;
+        buffer.frames.clear();
+        buffer.bytes = 0;
+    }
+
+    async fn flush_event_buffer(&self) -> Result<(), ()> {
+        loop {
+            let frame = {
+                let mut buffer = self
+                    .event_buffer
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                let Some(frame) = buffer.frames.pop_front() else {
+                    buffer.active = false;
+                    buffer.bytes = 0;
+                    return Ok(());
+                };
+                buffer.bytes = buffer.bytes.saturating_sub(frame.len());
+                frame
+            };
+            self.send(frame).await?;
+        }
+    }
 }
 
 /// The fan-out seam: the same bounded queue the response path uses,
@@ -129,6 +170,21 @@ impl Outbound {
 impl crate::dispatch::fanout::EventSink for Outbound {
     fn try_send(&self, frame: Vec<u8>) -> bool {
         let length = frame.len();
+        {
+            let mut buffer = self
+                .event_buffer
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            if buffer.active {
+                if buffer.bytes.saturating_add(length) > MAX_QUEUED_OUTPUT_BYTES {
+                    self.close.send_replace(true);
+                    return false;
+                }
+                buffer.bytes += length;
+                buffer.frames.push_back(frame);
+                return true;
+            }
+        }
         let previous = self.queued.fetch_add(length, Ordering::SeqCst);
         if previous + length > MAX_QUEUED_OUTPUT_BYTES {
             self.queued.fetch_sub(length, Ordering::SeqCst);
@@ -189,6 +245,7 @@ where
         tx,
         queued,
         close: close_tx,
+        event_buffer: Arc::new(Mutex::new(EventBuffer::default())),
     };
     // One sink shared by dispatch and the host roster: the stop broadcast
     // skips the requester by pointer identity, so both must be the same Arc.
@@ -200,6 +257,7 @@ where
     };
 
     let mut decoder = FrameDecoder::new(MAX_DAEMON_FRAME_BYTES);
+    let mut admission_decoder = FrameDecoder::new(MAX_ADMISSION_FRAME_BYTES);
     let mut buffer = vec![0u8; 16 * 1024];
     let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
     // The chat this connection carries between requests (`session.load`).
@@ -211,16 +269,19 @@ where
     let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
         dispatch_state.set_remote(true);
-        let first = tokio::time::timeout(
-            auth_timeout,
-            next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending),
-        )
-        .await;
-        remote_identity = match first {
-            Ok(Some(frame)) => admit(&auth, &frame, &outbound).await,
-            // EOF, a breached cap, or the deadline: close without a word.
-            Ok(None) | Err(_) => None,
+        let admission = async {
+            let frame = next_frame(
+                &mut reader,
+                &mut admission_decoder,
+                &mut buffer,
+                &mut pending,
+            )
+            .await?;
+            admit(&auth, &frame, &outbound).await
         };
+        remote_identity = tokio::time::timeout(auth_timeout, admission)
+            .await
+            .unwrap_or(None);
         if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
@@ -229,6 +290,13 @@ where
                 drop(roster);
                 drop_connection(outbound, writer_task).await
             };
+        }
+        let tail = admission_decoder.pending().to_vec();
+        if !tail.is_empty() && decoder.append(&tail).is_err() {
+            drop(dispatch_state);
+            drop(roster);
+            drop_connection(outbound, writer_task).await;
+            return;
         }
     }
 
@@ -243,6 +311,13 @@ where
             frame = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending) => frame,
         };
         let Some(frame) = frame else { break };
+        if check_json_budget(&frame).is_err() {
+            return {
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await
+            };
+        }
         let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
         else {
             return {
@@ -259,6 +334,10 @@ where
             if !valid {
                 break;
             }
+        }
+        let buffer_events = request.action == "attach";
+        if buffer_events {
+            outbound.begin_event_buffer();
         }
         let response = dispatch::handle(&host, &data_dir, &mut dispatch_state, &request);
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
@@ -289,6 +368,13 @@ where
                     drop_connection(outbound, writer_task).await
                 };
             }
+        }
+        if buffer_events && outbound.flush_event_buffer().await.is_err() {
+            return {
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await
+            };
         }
         if outbound.tx.is_closed() {
             break; // writer task ended: the peer is gone
@@ -324,6 +410,9 @@ where
             return None;
         }
         let frames = decoder.append(&buffer[..read]).ok()?;
+        if frames.len() > MAX_FRAMES_PER_READ {
+            return None;
+        }
         pending.extend(frames);
     }
 }
@@ -331,15 +420,24 @@ where
 /// The admission verdict for one remote opening frame: answer with the fixed
 /// wording and retain the verified identity for per-request revalidation.
 async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<RemoteIdentity> {
-    let value: Value = serde_json::from_slice(frame).unwrap_or(Value::Null);
-
-    match auth_plane::classify_first_frame(&value) {
+    if check_json_budget(frame).is_err() {
+        return None;
+    }
+    let Some(frame) = auth_plane::parse_admission_frame(frame) else {
+        let _ = reply(
+            outbound,
+            dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+        )
+        .await;
+        return None;
+    };
+    match frame.classify() {
         FirstFrame::Login {
             id,
             username,
             password,
         } => {
-            let device = auth_plane::device_label(&value);
+            let device = frame.device_label();
             match auth.login(username, password, &device).await {
                 Ok(issued) => {
                     let token = issued.token.clone();
@@ -435,6 +533,37 @@ mod tests {
     use crate::dispatch::fanout::EventSink;
 
     #[tokio::test]
+    async fn attach_events_are_buffered_until_the_response_and_snapshot_are_sent() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let (close, _closed) = watch::channel(false);
+        let outbound = Outbound {
+            tx,
+            queued: Arc::new(AtomicUsize::new(0)),
+            close,
+            event_buffer: Arc::new(Mutex::new(EventBuffer::default())),
+        };
+        outbound.begin_event_buffer();
+        assert!(outbound.try_send(b"patch-1".to_vec()));
+        assert!(outbound.try_send(b"patch-2".to_vec()));
+        assert!(
+            rx.try_recv().is_err(),
+            "events must not precede the response"
+        );
+
+        outbound.flush_event_buffer().await.unwrap();
+        assert_eq!(
+            rx.recv().await.map(|item| item.0),
+            Some(b"patch-1".to_vec())
+        );
+        assert_eq!(
+            rx.recv().await.map(|item| item.0),
+            Some(b"patch-2".to_vec())
+        );
+        assert!(outbound.try_send(b"live".to_vec()));
+        assert_eq!(rx.recv().await.map(|item| item.0), Some(b"live".to_vec()));
+    }
+
+    #[tokio::test]
     async fn output_overflow_marks_the_connection_for_close() {
         let (tx, _rx) = mpsc::channel(1);
         let (close, closed) = watch::channel(false);
@@ -442,6 +571,7 @@ mod tests {
             tx,
             queued: Arc::new(AtomicUsize::new(MAX_QUEUED_OUTPUT_BYTES - 1)),
             close,
+            event_buffer: Arc::new(Mutex::new(EventBuffer::default())),
         };
         assert!(!outbound.try_send(vec![0; 2]));
         assert!(*closed.borrow());

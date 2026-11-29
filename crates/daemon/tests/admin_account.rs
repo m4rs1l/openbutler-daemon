@@ -12,12 +12,18 @@ use std::sync::{Arc, Barrier};
 use openbutler_daemon::auth::sessions::SESSION_TTL_MS;
 use openbutler_daemon::auth::throttle::{MAX_SIGN_IN_FAILURES, SIGN_IN_LOCK_MS};
 use openbutler_daemon::auth::{AdminAccount, AuthError, SessionStore, SignInGate};
+use rusqlite::Connection;
+use sha2::{Digest, Sha256};
 
 fn scratch(tag: &str) -> PathBuf {
     let base = std::env::temp_dir().join(format!("ob-account-test-{tag}-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&base);
     std::fs::create_dir_all(&base).unwrap();
     base
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
 // --- Account -----------------------------------------------------------------
@@ -185,11 +191,13 @@ fn a_session_mints_verifies_and_revokes() {
         "a foreign token verifies as nothing"
     );
 
-    let raw = std::fs::read_to_string(dir.join("sessions.json")).expect("store");
+    let raw = std::fs::read(dir.join("state.db")).expect("store database");
     assert!(
-        !raw.contains(&issued.token),
+        !raw.windows(issued.token.len())
+            .any(|window| window == issued.token.as_bytes()),
         "the plaintext token must never be written to disk"
     );
+    assert!(!dir.join("sessions.json").exists());
 
     assert_eq!(store.list(now).unwrap().len(), 1);
     assert!(store.revoke(&issued.id, now).unwrap(), "revoke finds it");
@@ -203,6 +211,126 @@ fn a_session_mints_verifies_and_revokes() {
         "a second revoke finds nothing"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn legacy_json_sessions_are_imported_once() {
+    let dir = scratch("session-legacy");
+    let now = 1_700_000_000_000;
+    let token = "obt_legacy_token";
+    let salt = [7u8; 16];
+    let mut hasher = Sha256::new();
+    hasher.update(salt);
+    hasher.update(token.as_bytes());
+    let hash = hasher.finalize();
+    std::fs::write(
+        dir.join("sessions.json"),
+        serde_json::json!({
+            "version": 1,
+            "sessions": [{
+                "id": "legacy-device",
+                "device": "legacy",
+                "salt": hex(&salt),
+                "hash": hex(&hash),
+                "createdAtMs": now,
+                "expiresAtMs": now + SESSION_TTL_MS,
+                "lastSeenAtMs": now
+            }]
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    let store = SessionStore::new(&dir);
+    assert_eq!(
+        store.verify(token, now).unwrap().as_deref(),
+        Some("legacy-device")
+    );
+    assert!(store.revoke("legacy-device", now).unwrap());
+    assert_eq!(store.verify(token, now).unwrap(), None);
+
+    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let migrated: String = connection
+        .query_row(
+            "SELECT value FROM openbutler_state WHERE key = 'device_sessions_migrated'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(migrated, "1");
+    drop(connection);
+    assert_eq!(
+        SessionStore::new(&dir).verify(token, now).unwrap(),
+        None,
+        "a revoked legacy session must not be imported again"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn broken_legacy_json_fails_closed() {
+    let dir = scratch("session-legacy-broken");
+    std::fs::write(dir.join("sessions.json"), "{ not json").unwrap();
+    let error = SessionStore::new(&dir)
+        .verify("obt_any", 1_700_000_000_000)
+        .expect_err("a broken legacy store must not admit");
+    assert!(matches!(error, AuthError::SessionStoreNotJson { .. }));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn malformed_legacy_sessions_fail_closed() {
+    let cases = [
+        ("non-object", "[]"),
+        ("missing-version", r#"{"sessions":[]}"#),
+        ("unsupported-version", r#"{"version":2,"sessions":[]}"#),
+        ("missing-record-field", r#"{"version":1,"sessions":[{}]}"#),
+        (
+            "invalid-hex",
+            r#"{"version":1,"sessions":[{"id":"a","device":"d","salt":"zz","hash":"00","createdAtMs":1,"expiresAtMs":2,"lastSeenAtMs":1}]}"#,
+        ),
+    ];
+    for (name, body) in cases {
+        let dir = scratch(&format!("session-legacy-{name}"));
+        std::fs::write(dir.join("sessions.json"), body).unwrap();
+        assert!(
+            SessionStore::new(&dir)
+                .verify("obt_any", 1_700_000_000_000)
+                .is_err(),
+            "{name} must fail closed"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn duplicate_legacy_ids_roll_back_the_whole_import() {
+    let dir = scratch("session-legacy-duplicate");
+    let record = serde_json::json!({
+        "id": "duplicate",
+        "device": "legacy",
+        "salt": hex(&[1u8; 16]),
+        "hash": hex(&[2u8; 32]),
+        "createdAtMs": 1,
+        "expiresAtMs": 2,
+        "lastSeenAtMs": 1
+    });
+    std::fs::write(
+        dir.join("sessions.json"),
+        serde_json::json!({"version": 1, "sessions": [record.clone(), record]}).to_string(),
+    )
+    .unwrap();
+    assert!(matches!(
+        SessionStore::new(&dir).verify("obt_any", 1),
+        Err(AuthError::SessionStoreDatabase { .. })
+    ));
+    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM device_sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(count, 0, "a failed import must not leave a partial session");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -289,6 +417,57 @@ fn concurrent_store_instances_preserve_mints_verifies_and_revokes() {
     assert!(store.list(now).expect("list after revoke").is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_refresh_and_revoke_never_resurrects_a_session() {
+    let root = scratch("session-refresh-revoke");
+    let now = 1_700_000_000_000;
+    let refresh_at = now + 3_600_000;
+
+    for trial in 0..200 {
+        let dir = root.join(trial.to_string());
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = SessionStore::new(&dir);
+        let issued = store.mint("laptop", now).expect("mint");
+        let barrier = Arc::new(Barrier::new(2));
+
+        let verify_dir = dir.clone();
+        let verify_barrier = Arc::clone(&barrier);
+        let token = issued.token.clone();
+        let verify = std::thread::spawn(move || {
+            let store = SessionStore::new(&verify_dir);
+            verify_barrier.wait();
+            store.verify(&token, refresh_at)
+        });
+
+        let revoke_dir = dir.clone();
+        let revoke_barrier = Arc::clone(&barrier);
+        let id = issued.id.clone();
+        let revoke = std::thread::spawn(move || {
+            let store = SessionStore::new(&revoke_dir);
+            revoke_barrier.wait();
+            store.revoke(&id, now)
+        });
+
+        verify
+            .join()
+            .expect("refresh worker")
+            .expect("refresh operation");
+        revoke
+            .join()
+            .expect("revoke worker")
+            .expect("revoke operation");
+        assert_eq!(
+            store
+                .verify(&issued.token, refresh_at + 1)
+                .expect("final verify"),
+            None,
+            "trial {trial}: a stale refresh must not restore a revoked session"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

@@ -9,6 +9,7 @@
 //! every migration the file has not seen, and stamps the version.
 
 use std::path::Path;
+use std::sync::{Mutex, OnceLock};
 
 use rusqlite::Connection;
 
@@ -16,19 +17,27 @@ use super::{LedgerError, OBSERVED_EVENT_STATES, TOOL_ACTION_STATES, db_path};
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 2;
+pub const SCHEMA_VERSION: i64 = 3;
+
+static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 /// Opens the database for writing: creates it when absent, sets the durable
 /// pragmas, and applies the migrations. This is the only writable open in
 /// the daemon.
 pub fn open_writable(data_dir: &Path) -> Result<Connection, LedgerError> {
+    let _guard = OPEN_LOCK
+        .get_or_init(|| Mutex::new(()))
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     let connection = Connection::open(db_path(data_dir))?;
-    connection.pragma_update(None, "journal_mode", "WAL")?;
-    connection.pragma_update(None, "synchronous", "FULL")?;
-    // better-sqlite3's default `timeout: 5000`: a long-lived writer and a
-    // short-lived one (prune, event retry) may overlap; wait instead of
-    // failing with SQLITE_BUSY.
+    // Set the timeout before any pragma that can contend with another process.
     connection.busy_timeout(std::time::Duration::from_millis(5_000))?;
+    let journal_mode: String =
+        connection.pragma_query_value(None, "journal_mode", |row| row.get(0))?;
+    if !journal_mode.eq_ignore_ascii_case("wal") {
+        connection.pragma_update(None, "journal_mode", "WAL")?;
+    }
+    connection.pragma_update(None, "synchronous", "FULL")?;
     migrate(&connection)?;
     Ok(connection)
 }
@@ -107,6 +116,17 @@ pub fn schema_sql() -> String {
         CREATE INDEX IF NOT EXISTS openbutler_action_transitions_request_idx
             ON openbutler_action_transitions(request_id, id);
         CREATE TABLE IF NOT EXISTS openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS device_sessions (
+            id TEXT PRIMARY KEY,
+            device TEXT NOT NULL,
+            salt BLOB NOT NULL,
+            hash BLOB NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            last_seen_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS device_sessions_expiry_idx
+            ON device_sessions(expires_at_ms);
         CREATE TABLE IF NOT EXISTS openbutler_usage (
             id TEXT PRIMARY KEY,
             at_ms INTEGER NOT NULL,

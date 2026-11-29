@@ -4,6 +4,7 @@ use std::path::PathBuf;
 
 use openbutler_protocol::auth::{
     LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT, TOO_MANY_DEVICES, device_label,
+    is_session_token_shape,
 };
 use openbutler_protocol::constants::{MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH};
 use openbutler_protocol::envelope::js_length;
@@ -104,6 +105,9 @@ impl AuthService {
     }
 
     pub async fn verify(&self, token: &str) -> Result<Option<ClientSession>, AuthError> {
+        if !is_session_token_shape(token) {
+            return Ok(None);
+        }
         let data_dir = self.data_dir.clone();
         let token = token.to_owned();
         tokio::task::spawn_blocking(move || {

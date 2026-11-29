@@ -353,22 +353,22 @@ impl TurnRunner {
         let Some(runtime) = host.runtime_view(&self.session_id) else {
             return;
         };
-        let previous = self
+        let _publishing = self
+            .publish_lock
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut last = self
             .last_published
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone();
-        let Some(previous) = previous else {
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let Some(previous) = last.as_ref() else {
             return;
         };
         let mut next = previous.clone();
         fill_queue(&mut next.run, &self.scheduler);
         host.fanout()
-            .publish(&self.session_id, &previous, &next, &runtime);
-        *self
-            .last_published
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(next);
+            .publish_next(&self.session_id, Some(previous), &next, &runtime);
+        *last = Some(next);
     }
 }
 

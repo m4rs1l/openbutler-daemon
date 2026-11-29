@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Device sessions now live in a transactional `state.db` table. Mint,
+  verify/refresh and revoke serialize through SQLite, so a concurrent refresh
+  cannot restore a revoked token and a failed legacy import cannot leave a
+  partial store. Existing `sessions.json` files are imported once, with
+  malformed or unsupported records failing closed.
+- Remote admission now uses a 64 KiB typed frame, a JSON structure budget,
+  bounded frame bursts and one deadline covering both frame receipt and
+  credential verification. Invalid ids are not echoed and malformed session
+  tokens never reach the store.
+- Attach keeps a baseline per subscriber and buffers events until the
+  response and snapshot are written, then flushes catch-up events in order.
+  Queue and turn publishes share one sequencer, so a late or concurrent
+  client cannot miss or reorder transcript updates.
+- `session.search` now uses the shared payload validators: the query cap is
+  500 UTF-8 bytes with matching wording, and paging accepts JS-integer number
+  forms such as `8.0` while rejecting fractions and unsafe values.
+
 ## [0.0.8] - 2026-11-29
 
 ### Fixed

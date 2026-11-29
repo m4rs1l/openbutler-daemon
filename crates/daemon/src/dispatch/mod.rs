@@ -191,43 +191,50 @@ pub fn handle(
         // every saved session on this machine, not only the one this
         // connection happens to have open.
         "session.search" => {
-            let query = match request.payload.get("query").and_then(Value::as_str) {
-                Some(value) if !value.trim().is_empty() && value.len() <= 500 => {
-                    value.trim().to_owned()
-                }
-                _ => {
+            let query = match openbutler_protocol::payload::require_string(
+                request.payload.get("query"),
+                "query",
+                500,
+            ) {
+                Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
+                Ok(_) | Err(_) => {
                     return failure(
                         request,
-                        "query must be a non-empty string of at most 500 characters.".to_owned(),
+                        openbutler_protocol::ValidationError::PayloadString {
+                            name: "query",
+                            max_bytes: 500,
+                        }
+                        .to_string(),
                     );
                 }
             };
             let limit = match request.payload.get("limit") {
                 None | Some(Value::Null) => crate::indexing::DEFAULT_LIMIT,
-                Some(value) => match value.as_i64() {
-                    Some(number) if (1..=crate::indexing::MAX_LIMIT).contains(&number) => number,
-                    _ => {
-                        return failure(
-                            request,
-                            format!(
-                                "limit must be an integer between 1 and {}.",
-                                crate::indexing::MAX_LIMIT
-                            ),
-                        );
+                Some(value) => {
+                    match openbutler_protocol::payload::require_integer(
+                        Some(value),
+                        "limit",
+                        1,
+                        crate::indexing::MAX_LIMIT as u64,
+                    ) {
+                        Ok(number) => number as i64,
+                        Err(error) => return failure(request, error.to_string()),
                     }
-                },
+                }
             };
             let offset = match request.payload.get("offset") {
                 None | Some(Value::Null) => 0,
-                Some(value) => match value.as_i64() {
-                    Some(number) if number >= 0 => number,
-                    _ => {
-                        return failure(
-                            request,
-                            "offset must be a non-negative integer.".to_owned(),
-                        );
+                Some(value) => {
+                    match openbutler_protocol::payload::require_integer(
+                        Some(value),
+                        "offset",
+                        0,
+                        9_007_199_254_740_991,
+                    ) {
+                        Ok(number) => number as i64,
+                        Err(error) => return failure(request, error.to_string()),
                     }
-                },
+                }
             };
             let include_outputs = match request.payload.get("includeOutputs") {
                 None | Some(Value::Null) => false,

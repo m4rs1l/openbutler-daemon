@@ -185,6 +185,44 @@ fn no_matches_composes_the_empty_sentence() {
 }
 
 #[test]
+fn unicode_queries_use_utf8_bytes_and_js_integer_limits() {
+    let root = temp_data_dir("search-action-unicode");
+    let host = Host::new();
+    let mut state = bound_state();
+
+    let at_cap = call(
+        &host,
+        &root,
+        &mut state,
+        request("r1", "session.search", &[("query", json!("é".repeat(250)))]),
+    );
+    assert_eq!(success_result(at_cap)["total"], 0);
+
+    let over_cap = call(
+        &host,
+        &root,
+        &mut state,
+        request("r2", "session.search", &[("query", json!("é".repeat(251)))]),
+    );
+    assert_eq!(
+        failure_text(over_cap),
+        "query must be a non-empty string under 500 bytes."
+    );
+
+    let float_limit = call(
+        &host,
+        &root,
+        &mut state,
+        request(
+            "r3",
+            "session.search",
+            &[("query", json!("docker")), ("limit", json!(8.0))],
+        ),
+    );
+    assert_eq!(success_result(float_limit)["total"], 0);
+}
+
+#[test]
 fn the_request_is_validated_before_the_index_is_touched() {
     let root = temp_data_dir("search-action-validation");
     let host = Host::new();
@@ -198,7 +236,7 @@ fn the_request_is_validated_before_the_index_is_touched() {
     );
     assert_eq!(
         failure_text(empty),
-        "query must be a non-empty string of at most 500 characters."
+        "query must be a non-empty string under 500 bytes."
     );
 
     let wide = call(
@@ -228,6 +266,6 @@ fn the_request_is_validated_before_the_index_is_touched() {
     );
     assert_eq!(
         failure_text(negative),
-        "offset must be a non-negative integer."
+        "offset must be an integer between 0 and 9007199254740991."
     );
 }
