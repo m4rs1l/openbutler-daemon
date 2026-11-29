@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.8] - 2026-11-29
+
 ### Fixed
 
 - An idle kill no longer leaves the door permanently dead. The child is a
@@ -1312,3 +1314,4 @@ first.
   name.
 
 [Unreleased]: https://github.com/m4rs1l/openbutler-daemon/commits/main
+[0.0.8]: https://github.com/m4rs1l/openbutler-daemon/compare/v0.0.7...v0.0.8
