@@ -240,6 +240,24 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                 ExitCode::SUCCESS
             }
         };
+        host.request_shutdown();
+        if let Some(executor) = host.executor() {
+            executor.stop_all();
+            let deadline = tokio::time::Instant::now() + Duration::from_secs(2);
+            while executor.busy_count() > 0 && tokio::time::Instant::now() < deadline {
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+            executor.shutdown().await;
+        }
+        let scheduler_shutdown = {
+            let scheduler = host.scheduler();
+            scheduler.as_ref().map(|runner| runner.shutdown())
+        };
+        if let Some(Err(error)) = scheduler_shutdown {
+            eprintln!("openbutlerd: scheduler shutdown failed: {error}");
+        }
+        host.drain_http(Duration::from_secs(1)).await;
+        host.drain_connections(Duration::from_secs(1)).await;
         logger.info("host.stopped", serde_json::Map::new());
         code
     })

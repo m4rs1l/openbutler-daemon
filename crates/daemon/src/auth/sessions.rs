@@ -17,7 +17,8 @@ use openbutler_protocol::constants::MAX_SESSIONS_PER_ACCOUNT;
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use super::{AuthError, ct_eq, hex_encode, iso_from_ms, write_private};
+use super::{AuthError, ct_eq, hex_encode, iso_from_ms};
+use crate::state::durable::{atomic_write_private, with_file_lock};
 
 /// A session lives thirty days. Fixed, not sliding: a device that keeps
 /// working forever is a credential nobody ever revisits.
@@ -34,6 +35,13 @@ pub struct IssuedSession {
     /// The token the device presents on every later connection.
     pub token: String,
     /// When the session stops being accepted (epoch milliseconds).
+    pub expires_at_ms: u64,
+}
+
+/// The non-secret identity and lifetime of a verified session.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedSession {
+    pub id: String,
     pub expires_at_ms: u64,
 }
 
@@ -69,99 +77,134 @@ impl SessionStore {
     /// full account is refused rather than evicting a device the owner did not
     /// choose.
     pub fn mint(&self, device: &str, now_ms: u64) -> Result<IssuedSession, AuthError> {
-        let mut records = self.read()?;
-        records.retain(|record| record.expires_at_ms > now_ms);
-        if records.len() >= MAX_SESSIONS_PER_ACCOUNT {
-            return Err(AuthError::TooManySessions);
-        }
+        with_file_lock(&self.lock_path(), || {
+            let mut records = self.read()?;
+            records.retain(|record| record.expires_at_ms > now_ms);
+            if records.len() >= MAX_SESSIONS_PER_ACCOUNT {
+                return Err(AuthError::TooManySessions);
+            }
 
-        let id = random_hex(8)?;
-        let token = format!(
-            "obt_{}",
-            base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(24)?)
-        );
-        let salt = random_bytes(16)?;
-        let hash = hash_token(&salt, &token);
-        let expires_at_ms = now_ms.saturating_add(SESSION_TTL_MS);
+            let id = random_hex(8)?;
+            let token = format!(
+                "obt_{}",
+                base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(random_bytes(24)?)
+            );
+            let salt = random_bytes(16)?;
+            let hash = hash_token(&salt, &token);
+            let expires_at_ms = now_ms.saturating_add(SESSION_TTL_MS);
 
-        records.push(Record {
-            id: id.clone(),
-            device: device.to_owned(),
-            salt,
-            hash,
-            created_at_ms: now_ms,
-            expires_at_ms,
-            last_seen_at_ms: now_ms,
-        });
-        self.write(&records)?;
-        Ok(IssuedSession {
-            id,
-            token,
-            expires_at_ms,
+            records.push(Record {
+                id: id.clone(),
+                device: device.to_owned(),
+                salt,
+                hash,
+                created_at_ms: now_ms,
+                expires_at_ms,
+                last_seen_at_ms: now_ms,
+            });
+            self.write(&records)?;
+            Ok(IssuedSession {
+                id,
+                token,
+                expires_at_ms,
+            })
         })
     }
 
     /// Verifies a token and returns its session id. An expired, unknown, or
     /// malformed record is `None`, never an admit.
     pub fn verify(&self, token: &str, now_ms: u64) -> Result<Option<String>, AuthError> {
+        self.verify_details(token, now_ms)
+            .map(|details| details.map(|session| session.id))
+    }
+
+    /// Verifies a token and returns its session id and expiry together.
+    pub fn verify_details(
+        &self,
+        token: &str,
+        now_ms: u64,
+    ) -> Result<Option<VerifiedSession>, AuthError> {
         if token.is_empty() {
             return Ok(None);
         }
-        let mut records = self.read()?;
-        let mut found = None;
-        for record in &records {
-            if record.expires_at_ms <= now_ms {
-                continue;
+        with_file_lock(&self.lock_path(), || {
+            let mut records = self.read()?;
+            let mut found = None;
+            for record in &records {
+                if record.expires_at_ms <= now_ms {
+                    continue;
+                }
+                let candidate = hash_token(&record.salt, token);
+                if candidate.len() == record.hash.len() && ct_eq(&candidate, &record.hash) {
+                    found = Some(VerifiedSession {
+                        id: record.id.clone(),
+                        expires_at_ms: record.expires_at_ms,
+                    });
+                    break;
+                }
             }
-            let candidate = hash_token(&record.salt, token);
-            if candidate.len() == record.hash.len() && ct_eq(&candidate, &record.hash) {
-                found = Some(record.id.clone());
-                break;
+            let Some(session) = found else {
+                return Ok(None);
+            };
+            if let Some(record) = records.iter_mut().find(|record| record.id == session.id)
+                && now_ms.saturating_sub(record.last_seen_at_ms) >= LAST_SEEN_REFRESH_MS
+            {
+                record.last_seen_at_ms = now_ms;
+                self.write(&records)?;
             }
-        }
-        let Some(id) = found else {
-            return Ok(None);
-        };
-        if let Some(record) = records.iter_mut().find(|record| record.id == id)
-            && now_ms.saturating_sub(record.last_seen_at_ms) >= LAST_SEEN_REFRESH_MS
-        {
-            record.last_seen_at_ms = now_ms;
-            self.write(&records)?;
-        }
-        Ok(Some(id))
+            Ok(Some(session))
+        })
     }
 
     /// Every live session, newest expiry last, for `device list`.
     pub fn list(&self, now_ms: u64) -> Result<Vec<SessionSummary>, AuthError> {
-        let mut summaries: Vec<SessionSummary> = self
-            .read()?
-            .into_iter()
-            .filter(|record| record.expires_at_ms > now_ms)
-            .map(|record| SessionSummary {
-                id: record.id,
-                device: record.device,
-                created_at_ms: record.created_at_ms,
-                expires_at_ms: record.expires_at_ms,
-                last_seen_at_ms: record.last_seen_at_ms,
-            })
-            .collect();
-        summaries.sort_by_key(|summary| summary.created_at_ms);
-        Ok(summaries)
+        with_file_lock(&self.lock_path(), || {
+            let mut summaries: Vec<SessionSummary> = self
+                .read()?
+                .into_iter()
+                .filter(|record| record.expires_at_ms > now_ms)
+                .map(|record| SessionSummary {
+                    id: record.id,
+                    device: record.device,
+                    created_at_ms: record.created_at_ms,
+                    expires_at_ms: record.expires_at_ms,
+                    last_seen_at_ms: record.last_seen_at_ms,
+                })
+                .collect();
+            summaries.sort_by_key(|summary| summary.created_at_ms);
+            Ok(summaries)
+        })
     }
 
     /// Removes one session (`device revoke`). `true` when the id was there.
     pub fn revoke(&self, id: &str, now_ms: u64) -> Result<bool, AuthError> {
-        let records = self.read()?;
-        let kept: Vec<Record> = records
-            .iter()
-            .filter(|record| record.id != id && record.expires_at_ms > now_ms)
-            .cloned()
-            .collect();
-        if kept.len() == records.len() {
-            return Ok(false);
-        }
-        self.write(&kept)?;
-        Ok(true)
+        with_file_lock(&self.lock_path(), || {
+            let records = self.read()?;
+            let kept: Vec<Record> = records
+                .iter()
+                .filter(|record| record.id != id && record.expires_at_ms > now_ms)
+                .cloned()
+                .collect();
+            if kept.len() == records.len() {
+                return Ok(false);
+            }
+            self.write(&kept)?;
+            Ok(true)
+        })
+    }
+
+    /// Revokes every device session and prunes expired records.
+    pub fn revoke_all(&self, _now_ms: u64) -> Result<(), AuthError> {
+        with_file_lock(&self.lock_path(), || {
+            if self.read()?.is_empty() {
+                return Ok(());
+            }
+            self.write(&[])
+        })
+    }
+
+    fn lock_path(&self) -> PathBuf {
+        self.path.with_file_name("sessions.json.lock")
     }
 
     /// Reads the store; a missing file is an empty store, a broken one is a
@@ -245,19 +288,7 @@ impl SessionStore {
             .map_err(|error| AuthError::Io(std::io::Error::other(error.to_string())))?;
         body.push('\n');
 
-        if let Some(parent) = self.path.parent() {
-            fs::create_dir_all(parent)?;
-        }
-        let tmp = self.path.with_file_name(format!(
-            "{}.{}.tmp",
-            self.path.file_name().unwrap_or_default().to_string_lossy(),
-            std::process::id()
-        ));
-        write_private(&tmp, body.as_bytes())?;
-        fs::rename(&tmp, &self.path).map_err(|error| {
-            let _ = fs::remove_file(&tmp);
-            AuthError::Io(error)
-        })?;
+        atomic_write_private(&self.path, body.as_bytes())?;
         Ok(())
     }
 }

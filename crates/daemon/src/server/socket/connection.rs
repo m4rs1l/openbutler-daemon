@@ -12,22 +12,24 @@
 //! unauthenticated connection alive.
 
 use std::collections::VecDeque;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
 use openbutler_protocol::{DaemonResponse, FrameDecoder, MAX_DAEMON_FRAME_BYTES};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 
 use crate::auth::sessions::expires_at_iso;
-use crate::auth::{AdminAccount, AuthError, SessionStore, now_ms};
+use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, Host};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
 const MAX_QUEUED_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
+const WRITE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// How a connection earns the right to reach dispatch.
 pub(crate) enum Admission {
@@ -36,6 +38,11 @@ pub(crate) enum Admission {
     /// Remote TCP: the first frame must pass the admission plane within the
     /// deadline; silence closes the connection.
     Remote { auth_timeout: std::time::Duration },
+}
+
+struct RemoteIdentity {
+    token: String,
+    session: ClientSession,
 }
 
 /// Tracks this connection's share of `connectedClients`.
@@ -72,6 +79,7 @@ impl Drop for RosterGuard {
 struct Outbound {
     tx: mpsc::Sender<(Vec<u8>, Option<tokio::sync::oneshot::Sender<()>>)>,
     queued: Arc<AtomicUsize>,
+    close: watch::Sender<bool>,
 }
 
 impl Outbound {
@@ -80,6 +88,7 @@ impl Outbound {
         self.open_budget(length)?;
         if self.tx.send((frame, None)).await.is_err() {
             self.queued.fetch_sub(length, Ordering::SeqCst);
+            self.close.send_replace(true);
             return Err(());
         }
         Ok(())
@@ -94,15 +103,21 @@ impl Outbound {
         let (ack, wait) = tokio::sync::oneshot::channel();
         if self.tx.send((frame, Some(ack))).await.is_err() {
             self.queued.fetch_sub(length, Ordering::SeqCst);
+            self.close.send_replace(true);
             return Err(());
         }
-        wait.await.map_err(|_| ())
+        if wait.await.is_err() {
+            self.close.send_replace(true);
+            return Err(());
+        }
+        Ok(())
     }
 
     fn open_budget(&self, length: usize) -> Result<(), ()> {
         let previous = self.queued.fetch_add(length, Ordering::SeqCst);
         if previous + length > MAX_QUEUED_OUTPUT_BYTES {
             self.queued.fetch_sub(length, Ordering::SeqCst);
+            self.close.send_replace(true);
             return Err(());
         }
         Ok(())
@@ -117,10 +132,12 @@ impl crate::dispatch::fanout::EventSink for Outbound {
         let previous = self.queued.fetch_add(length, Ordering::SeqCst);
         if previous + length > MAX_QUEUED_OUTPUT_BYTES {
             self.queued.fetch_sub(length, Ordering::SeqCst);
+            self.close.send_replace(true);
             return false;
         }
         if self.tx.try_send((frame, None)).is_err() {
             self.queued.fetch_sub(length, Ordering::SeqCst);
+            self.close.send_replace(true);
             return false;
         }
         true
@@ -131,6 +148,9 @@ pub async fn run<S>(stream: S, host: Arc<Host>, data_dir: PathBuf, admission: Ad
 where
     S: AsyncRead + AsyncWrite + Unpin + Send + 'static,
 {
+    let Some(_permit) = host.try_acquire_connection() else {
+        return;
+    };
     let _guard = ClientGuard::enter(&host);
     serve_connection(stream, host, data_dir, admission).await;
 }
@@ -142,16 +162,19 @@ where
     let (mut reader, mut writer) = tokio::io::split(stream);
     let (tx, mut rx) = mpsc::channel::<(Vec<u8>, Option<tokio::sync::oneshot::Sender<()>>)>(64);
     let queued = Arc::new(AtomicUsize::new(0));
+    let (close_tx, mut close_rx) = watch::channel(false);
 
     let write_budget = queued.clone();
     let writer_task = tokio::spawn(async move {
         while let Some((frame, ack)) = rx.recv().await {
-            if writer.write_all(&frame).await.is_err() {
-                break;
-            }
-            // A buffered transport (the WebSocket) only puts bytes on the
-            // wire when flushed; a TCP write already did.
-            if writer.flush().await.is_err() {
+            let written = tokio::time::timeout(WRITE_TIMEOUT, async {
+                writer.write_all(&frame).await?;
+                // A buffered transport (the WebSocket) only puts bytes on the
+                // wire when flushed; a TCP write already did.
+                writer.flush().await
+            })
+            .await;
+            if !matches!(written, Ok(Ok(()))) {
                 break;
             }
             write_budget.fetch_sub(frame.len(), Ordering::SeqCst);
@@ -159,10 +182,14 @@ where
                 let _ = ack.send(());
             }
         }
-        let _ = writer.shutdown().await;
+        let _ = tokio::time::timeout(WRITE_TIMEOUT, writer.shutdown()).await;
     });
 
-    let outbound = Outbound { tx, queued };
+    let outbound = Outbound {
+        tx,
+        queued,
+        close: close_tx,
+    };
     // One sink shared by dispatch and the host roster: the stop broadcast
     // skips the requester by pointer identity, so both must be the same Arc.
     let sink: crate::dispatch::fanout::SharedSink = Arc::new(outbound.clone());
@@ -180,6 +207,8 @@ where
     // Every frame this connection may publish (`attach` subscribes it).
     dispatch_state.set_sink(sink);
 
+    let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
+    let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
         dispatch_state.set_remote(true);
         let first = tokio::time::timeout(
@@ -187,12 +216,12 @@ where
             next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending),
         )
         .await;
-        let admitted = match first {
-            Ok(Some(frame)) => admit(&host, &data_dir, &frame, &outbound).await,
+        remote_identity = match first {
+            Ok(Some(frame)) => admit(&auth, &frame, &outbound).await,
             // EOF, a breached cap, or the deadline: close without a word.
-            Ok(None) | Err(_) => false,
+            Ok(None) | Err(_) => None,
         };
-        if !admitted {
+        if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
                 // The roster's sink clone keeps the writer's channel open:
@@ -203,7 +232,17 @@ where
         }
     }
 
-    while let Some(frame) = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await {
+    loop {
+        let frame = tokio::select! {
+            _ = close_rx.changed() => {
+                if *close_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            frame = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending) => frame,
+        };
+        let Some(frame) = frame else { break };
         let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
         else {
             return {
@@ -212,6 +251,15 @@ where
                 drop_connection(outbound, writer_task).await
             };
         };
+        if let Some(identity) = &remote_identity {
+            let valid = match auth.verify(&identity.token).await {
+                Ok(Some(current)) => current.id == identity.session.id,
+                _ => false,
+            };
+            if !valid {
+                break;
+            }
+        }
         let response = dispatch::handle(&host, &data_dir, &mut dispatch_state, &request);
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
             return {
@@ -281,8 +329,8 @@ where
 }
 
 /// The admission verdict for one remote opening frame: answer with the fixed
-/// wording, and report whether dispatch may run.
-async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) -> bool {
+/// wording and retain the verified identity for per-request revalidation.
+async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<RemoteIdentity> {
     let value: Value = serde_json::from_slice(frame).unwrap_or(Value::Null);
 
     match auth_plane::classify_first_frame(&value) {
@@ -291,98 +339,54 @@ async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) 
             username,
             password,
         } => {
-            let now = now_ms();
-            if host.sign_in().is_locked(now) {
-                let _ = reply(
-                    outbound,
-                    dispatch::envelope_failure(id, auth_plane::LOGIN_THROTTLED),
-                )
-                .await;
-                return false;
-            }
-            match AdminAccount::new(data_dir).verify(username, password) {
-                Ok(true) => {
-                    host.sign_in().record_success();
-                    let device = auth_plane::device_label(&value);
-                    match SessionStore::new(data_dir).mint(&device, now) {
-                        Ok(issued) => {
-                            let result = serde_json::to_value(LoginSuccess {
-                                device_id: issued.id.clone(),
-                                token: issued.token.clone(),
-                                expires_at: expires_at_iso(&issued),
-                            })
-                            .unwrap_or(Value::Null);
-                            reply(outbound, dispatch::envelope_success(id, result))
-                                .await
-                                .is_ok()
-                        }
-                        Err(AuthError::TooManySessions) => {
-                            let _ = reply(
-                                outbound,
-                                dispatch::envelope_failure(id, auth_plane::TOO_MANY_DEVICES),
-                            )
-                            .await;
-                            false
-                        }
-                        Err(error) => {
-                            let _ =
-                                reply(outbound, dispatch::envelope_failure(id, &error.to_string()))
-                                    .await;
-                            false
-                        }
-                    }
-                }
-                Ok(false) => {
-                    host.sign_in().record_failure(now);
-                    let _ = reply(
-                        outbound,
-                        dispatch::envelope_failure(id, auth_plane::LOGIN_FAILED),
-                    )
-                    .await;
-                    false
-                }
-                Err(AuthError::NoAccount) => {
-                    let _ = reply(
-                        outbound,
-                        dispatch::envelope_failure(id, auth_plane::NO_ACCOUNT),
-                    )
-                    .await;
-                    false
+            let device = auth_plane::device_label(&value);
+            match auth.login(username, password, &device).await {
+                Ok(issued) => {
+                    let token = issued.token.clone();
+                    let session = ClientSession {
+                        id: issued.id.clone(),
+                        expires_at_ms: issued.expires_at_ms,
+                    };
+                    let expires_at = expires_at_iso(&issued);
+                    let result = serde_json::to_value(LoginSuccess {
+                        device_id: issued.id,
+                        token: token.clone(),
+                        expires_at,
+                    })
+                    .unwrap_or(Value::Null);
+                    reply(outbound, dispatch::envelope_success(id, result))
+                        .await
+                        .ok()?;
+                    Some(RemoteIdentity { token, session })
                 }
                 Err(error) => {
-                    let _ =
-                        reply(outbound, dispatch::envelope_failure(id, &error.to_string())).await;
-                    false
+                    let _ = reply(outbound, dispatch::envelope_failure(id, error.message())).await;
+                    None
                 }
             }
         }
         FirstFrame::Auth { id, token } => {
-            // A login session is the only remote credential this host issues.
-            let admitted = SessionStore::new(data_dir)
-                .verify(token, now_ms())
-                .unwrap_or(None)
-                .is_some();
-            if admitted {
-                let result = serde_json::to_value(AuthSuccess {
-                    authenticated: true,
-                })
-                .unwrap_or(Value::Null);
-                reply(outbound, dispatch::envelope_success(id, result))
-                    .await
-                    .is_ok()
-            } else {
+            let Ok(Some(session)) = auth.verify(token).await else {
                 let _ = reply(
                     outbound,
                     dispatch::envelope_failure(id, auth_plane::SESSION_REFUSED),
                 )
                 .await;
-                false
-            }
+                return None;
+            };
+            let result = serde_json::to_value(AuthSuccess {
+                authenticated: true,
+            })
+            .unwrap_or(Value::Null);
+            reply(outbound, dispatch::envelope_success(id, result))
+                .await
+                .ok()?;
+            Some(RemoteIdentity {
+                token: token.to_owned(),
+                session,
+            })
         }
         FirstFrame::Pair { id, .. } => {
-            // Pairing codes belong to the token era: this host issues
-            // credentials through `login` and nothing else. The frame keeps
-            // its wire shape and is refused here.
             let _ = reply(
                 outbound,
                 dispatch::envelope_failure(
@@ -391,7 +395,7 @@ async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) 
                 ),
             )
             .await;
-            false
+            None
         }
         FirstFrame::Refused { id } => {
             let _ = reply(
@@ -399,7 +403,7 @@ async fn admit(host: &Host, data_dir: &Path, frame: &[u8], outbound: &Outbound) 
                 dispatch::envelope_failure(id, auth_plane::REMOTE_FIRST_FRAME_REFUSED),
             )
             .await;
-            false
+            None
         }
     }
 }
@@ -412,7 +416,34 @@ async fn reply(outbound: &Outbound, response: DaemonResponse) -> Result<(), ()> 
 }
 
 /// Tears the write side down and waits for the writer to finish.
-async fn drop_connection(outbound: Outbound, writer_task: tokio::task::JoinHandle<()>) {
+async fn drop_connection(outbound: Outbound, mut writer_task: tokio::task::JoinHandle<()>) {
     drop(outbound);
-    let _ = writer_task.await;
+    if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
+        .await
+        .is_err()
+    {
+        writer_task.abort();
+        let _ = writer_task.await;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+    use crate::dispatch::fanout::EventSink;
+
+    #[tokio::test]
+    async fn output_overflow_marks_the_connection_for_close() {
+        let (tx, _rx) = mpsc::channel(1);
+        let (close, closed) = watch::channel(false);
+        let outbound = Outbound {
+            tx,
+            queued: Arc::new(AtomicUsize::new(MAX_QUEUED_OUTPUT_BYTES - 1)),
+            close,
+        };
+        assert!(!outbound.try_send(vec![0; 2]));
+        assert!(*closed.borrow());
+    }
 }

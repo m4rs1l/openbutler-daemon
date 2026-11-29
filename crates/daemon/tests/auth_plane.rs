@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use openbutler_daemon::auth::AdminAccount;
+use openbutler_daemon::auth::{AdminAccount, SessionStore};
 use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server;
 use openbutler_protocol::{
@@ -93,7 +93,7 @@ async fn a_bad_token_gets_the_fixed_refusal_and_the_connection_closes() {
     let (mut write, mut lines) = connect(addr).await;
     send(
         &mut write,
-        &json!({"version": 2, "id": "a2", "action": "auth", "token": "obt_nope"}),
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "a2", "action": "auth", "token": "obt_nope"}),
     )
     .await;
     let refused = recv(&mut lines).await;
@@ -124,7 +124,7 @@ async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
     let (mut write, mut lines) = connect(addr).await;
     send(
         &mut write,
-        &json!({"version": 2, "id": "s9", "action": "status"}),
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "s9", "action": "status"}),
     )
     .await;
     let refused = recv(&mut lines).await;
@@ -176,7 +176,7 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
     send(
         &mut write,
         &json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "l1",
             "action": "login",
             "username": "owner",
@@ -195,12 +195,11 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
         token.starts_with("obt_"),
         "the session token keeps its prefix"
     );
-    assert!(
-        issued["result"]["deviceId"]
-            .as_str()
-            .is_some_and(|id| !id.is_empty()),
-        "login names the session it minted"
-    );
+    let device_id = issued["result"]["deviceId"]
+        .as_str()
+        .expect("login names the session it minted")
+        .to_owned();
+    assert!(!device_id.is_empty());
     assert!(
         issued["result"]["expiresAt"]
             .as_str()
@@ -212,7 +211,7 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
     let (mut write, mut lines) = connect(addr).await;
     send(
         &mut write,
-        &json!({"version": 2, "id": "a1", "action": "auth", "token": token}),
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "a1", "action": "auth", "token": token}),
     )
     .await;
     let admitted: Value = recv(&mut lines).await;
@@ -222,7 +221,7 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
     );
     send(
         &mut write,
-        &json!({"version": 2, "id": "s1", "action": "status"}),
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "s1", "action": "status"}),
     )
     .await;
     assert_eq!(
@@ -230,6 +229,16 @@ async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
         true,
         "dispatch runs after sign-in"
     );
+
+    SessionStore::new(&dir)
+        .revoke(&device_id, chrono::Utc::now().timestamp_millis() as u64)
+        .expect("revoke the live session");
+    send(
+        &mut write,
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "s2", "action": "status"}),
+    )
+    .await;
+    recv_eof(&mut lines).await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -262,7 +271,7 @@ async fn an_unknown_username_answers_like_a_wrong_password() {
     send(
         &mut write,
         &json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "u1",
             "action": "login",
             "username": "someone-else",
@@ -295,7 +304,7 @@ async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it()
         send(
             &mut write,
             &json!({
-                "version": 2,
+                "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
                 "id": format!("w{attempt}"),
                 "action": "login",
                 "username": "owner",
@@ -314,7 +323,7 @@ async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it()
     send(
         &mut write,
         &json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "w6",
             "action": "login",
             "username": "owner",
@@ -347,7 +356,7 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
     send(
         &mut write,
         &json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "d1",
             "action": "login",
             "username": "owner",

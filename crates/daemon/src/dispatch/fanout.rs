@@ -25,6 +25,18 @@ pub trait EventSink: Send + Sync {
 
 pub type SharedSink = Arc<dyn EventSink>;
 
+/// RAII ownership of one fan-out subscription.
+pub struct Subscription {
+    id: u64,
+    fanout: Arc<Fanout>,
+}
+
+impl Drop for Subscription {
+    fn drop(&mut self) {
+        self.fanout.unsubscribe(self.id);
+    }
+}
+
 /// Subscriptions keyed by a host-minted id; a connection unsubscribes on
 /// drop, a failed send unsubscribes immediately.
 #[derive(Default)]
@@ -49,6 +61,14 @@ impl Fanout {
             .unwrap_or_else(std::sync::PoisonError::into_inner)
             .insert(id, (session_id.to_owned(), sink));
         id
+    }
+
+    pub fn subscribe_owned(self: &Arc<Self>, session_id: &str, sink: SharedSink) -> Subscription {
+        let id = self.subscribe(session_id, sink);
+        Subscription {
+            id,
+            fanout: Arc::clone(self),
+        }
     }
 
     /// Removes a subscriber; a rejected sink is dropped on publish.

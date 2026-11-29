@@ -7,8 +7,11 @@
 //! services (settings, fanout, executor, runtime view).
 
 use std::path::Path;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
+use std::time::Duration;
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::task::{JoinHandle, JoinSet};
 
 use openbutler_protocol::DaemonStatus;
 use openbutler_protocol::ScreenLine;
@@ -50,7 +53,7 @@ pub struct DispatchState {
     pub(super) sink: Option<fanout::SharedSink>,
     /// The fan-out subscription this connection owns (dropped on a new
     /// attach or when the connection's state is discarded).
-    pub(super) subscription: Option<u64>,
+    pub(super) subscription: Option<fanout::Subscription>,
     /// Frames an action wants sent *after* its response (the attach
     /// snapshot event rides behind the answer, daemon-host.ts L1459).
     pub(super) pending_events: Vec<Vec<u8>>,
@@ -115,6 +118,7 @@ impl DispatchState {
 pub struct Host {
     started_at: String,
     connected_clients: AtomicU32,
+    ready: AtomicBool,
     shutdown: watch::Sender<bool>,
     sign_in: SignInGate,
     /// The live settings copy every runtime read goes through. Loaded and
@@ -125,7 +129,7 @@ pub struct Host {
     executor: RwLock<Option<Arc<dyn TurnExecutor>>>,
     /// Who receives a session's published events (c3): the roster lives
     /// with the host because a runner publishes across connections.
-    fanout: Fanout,
+    fanout: Arc<Fanout>,
     /// The runtime view every published frame carries, per session: a turn in
     /// one chat must never repaint another chat's model, reasoning preference
     /// or workspace. Built when a turn is prepared (`session.send`).
@@ -162,6 +166,10 @@ pub struct Host {
     /// restart/stop broadcast). Registered by the server per connection;
     /// the requester is always skipped by pointer identity.
     clients: crate::dispatch::clients::Clients,
+    connection_tasks: std::sync::Mutex<JoinSet<()>>,
+    connection_slots: Arc<Semaphore>,
+    http_slots: Arc<Semaphore>,
+    http_task: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// Auto-review's short memory: an identical call is reviewed once.
     review_cache: std::sync::Arc<crate::auto_review::cache::Cache>,
 }
@@ -176,11 +184,12 @@ impl Host {
         Self {
             started_at,
             connected_clients: AtomicU32::new(0),
+            ready: AtomicBool::new(false),
             shutdown,
             sign_in: SignInGate::new(),
             settings: RwLock::new(None),
             executor: RwLock::new(None),
-            fanout: Fanout::new(),
+            fanout: Arc::new(Fanout::new()),
             runtime_views: RwLock::new(std::collections::HashMap::new()),
             model_picks: std::sync::Mutex::new(std::collections::HashMap::new()),
             scheduler: RwLock::new(None),
@@ -189,6 +198,10 @@ impl Host {
             catalog: std::sync::OnceLock::new(),
             catalog_warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             clients: crate::dispatch::clients::Clients::new(),
+            connection_tasks: std::sync::Mutex::new(JoinSet::new()),
+            connection_slots: Arc::new(Semaphore::new(256)),
+            http_slots: Arc::new(Semaphore::new(64)),
+            http_task: std::sync::Mutex::new(None),
             review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
         }
     }
@@ -201,6 +214,62 @@ impl Host {
     /// The live-connection roster host notifications walk.
     pub fn clients(&self) -> &crate::dispatch::clients::Clients {
         &self.clients
+    }
+
+    pub(crate) fn try_acquire_connection(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.connection_slots).try_acquire_owned().ok()
+    }
+
+    pub(crate) fn try_acquire_http_action(&self) -> Option<OwnedSemaphorePermit> {
+        Arc::clone(&self.http_slots).try_acquire_owned().ok()
+    }
+
+    pub(crate) fn spawn_connection<F>(&self, future: F)
+    where
+        F: std::future::Future<Output = ()> + Send + 'static,
+    {
+        self.connection_tasks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .spawn(future);
+    }
+
+    pub(crate) fn track_http_task(&self, task: JoinHandle<()>) {
+        *self
+            .http_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task);
+    }
+
+    pub async fn drain_connections(&self, timeout: Duration) {
+        let mut tasks = std::mem::take(
+            &mut *self
+                .connection_tasks
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()),
+        );
+        if tokio::time::timeout(timeout, async {
+            while tasks.join_next().await.is_some() {}
+        })
+        .await
+        .is_err()
+        {
+            tasks.shutdown().await;
+        }
+    }
+
+    pub async fn drain_http(&self, timeout: Duration) {
+        let task = self
+            .http_task
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(mut task) = task
+            && tokio::time::timeout(timeout, &mut task).await.is_err()
+        {
+            task.abort();
+            let _ = task.await;
+        }
     }
 
     /// Installs the catalog (boot only; first call wins).
@@ -317,7 +386,11 @@ impl Host {
 
     /// The event roster runners publish to.
     pub fn fanout(&self) -> &Fanout {
-        &self.fanout
+        self.fanout.as_ref()
+    }
+
+    pub(crate) fn fanout_handle(&self) -> Arc<Fanout> {
+        Arc::clone(&self.fanout)
     }
 
     /// This session's runtime view, if a turn was prepared for it already.
@@ -467,8 +540,17 @@ impl Host {
         self.shutdown.subscribe()
     }
 
+    pub fn is_ready(&self) -> bool {
+        self.ready.load(Ordering::SeqCst)
+    }
+
+    pub fn mark_ready(&self) {
+        self.ready.store(true, Ordering::SeqCst);
+    }
+
     /// Ask the serve loop to stop; idempotent.
     pub fn request_shutdown(&self) {
+        self.ready.store(false, Ordering::SeqCst);
         let _ = self.shutdown.send(true);
     }
 }

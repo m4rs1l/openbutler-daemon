@@ -158,6 +158,20 @@ fn an_unsubscribed_sink_stops_receiving() {
 }
 
 #[test]
+fn an_owned_subscription_is_removed_on_drop() {
+    let fanout = Arc::new(Fanout::new());
+    let sink = sink();
+    let subscription = fanout.subscribe_owned("sess-1", sink.clone());
+    let previous = snapshot("sess-1", vec![user("a")]);
+    let next = snapshot("sess-1", vec![user("b")]);
+    assert_eq!(fanout.publish("sess-1", &previous, &next, &runtime()), 1);
+
+    drop(subscription);
+    assert_eq!(fanout.publish("sess-1", &previous, &next, &runtime()), 0);
+    assert_eq!(sink.frames.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn a_refusing_sink_is_dropped_from_the_roster() {
     let fanout = Fanout::new();
     let refusing = Arc::new(RecordingSink {

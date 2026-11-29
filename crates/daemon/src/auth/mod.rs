@@ -6,6 +6,7 @@
 //! says yes or no.
 
 pub mod account;
+pub mod service;
 pub mod sessions;
 pub mod throttle;
 
@@ -13,7 +14,8 @@ use std::fs;
 use std::path::Path;
 
 pub use account::{AccountSummary, AdminAccount, MIN_PASSWORD_LENGTH};
-pub use sessions::{IssuedSession, SessionStore, SessionSummary};
+pub use service::{AuthService, ClientSession, LoginFailure};
+pub use sessions::{IssuedSession, SessionStore, SessionSummary, VerifiedSession};
 pub use throttle::SignInGate;
 
 /// Everything a credential operation can fail with. The messages are the

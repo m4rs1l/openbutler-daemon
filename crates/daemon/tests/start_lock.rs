@@ -1,8 +1,5 @@
-//! The entry start lock — source protocol pins (`daemon.ts`
-//! `acquireDaemonStartLock` / `removeStaleDaemonStartLock` /
-//! `releaseDaemonStartLock`): create-with-record, contention deadline,
-//! stale reclaim, token-checked release, and the real "already running"
-//! answer from a second entry against a live host.
+//! The entry start lock: OS ownership, contention deadline, release/reacquire,
+//! and the real "already running" answer from a second entry.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 use std::path::PathBuf;
 use std::time::Duration;
@@ -21,38 +18,41 @@ fn temp_dir(tag: &str) -> PathBuf {
     dir
 }
 
-fn options(wait_ms: u64, stale: Duration) -> StartLockOptions {
+fn options(wait_ms: u64) -> StartLockOptions {
     StartLockOptions {
         wait: Duration::from_millis(wait_ms),
-        stale,
     }
 }
 
 #[tokio::test]
 async fn the_lock_records_its_owner_and_releases_on_drop() {
     let dir = temp_dir("create");
-    let lock = acquire_with(&dir, options(500, Duration::from_secs(45)))
+    let lock = acquire_with(&dir, options(500))
         .await
         .expect("the first attempt wins");
     let path = dir.join("daemon.start.lock");
+    assert!(path.exists(), "the lock file exists while owned");
+    drop(lock);
+    assert!(path.exists(), "the lock file is stable across owners");
     let record: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
     assert_eq!(record["pid"], std::process::id());
     assert!(record["startedAt"].is_string());
     assert!(record["token"].as_str().unwrap().len() >= 32);
-
-    drop(lock);
-    assert!(!path.exists(), "drop releases the lock");
+    let next = acquire_with(&dir, options(500))
+        .await
+        .expect("drop releases the OS lock");
+    drop(next);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
 async fn a_fresh_lock_times_out_with_the_source_sentence() {
     let dir = temp_dir("deadline");
-    let _held = acquire_with(&dir, options(500, Duration::from_secs(45)))
+    let _held = acquire_with(&dir, options(500))
         .await
         .expect("the first attempt wins");
-    let error = acquire_with(&dir, options(300, Duration::from_secs(45)))
+    let error = acquire_with(&dir, options(300))
         .await
         .expect_err("a fresh lock is not reclaimable");
     assert_eq!(
@@ -64,24 +64,38 @@ async fn a_fresh_lock_times_out_with_the_source_sentence() {
 }
 
 #[tokio::test]
-async fn a_stale_lock_is_reclaimed_and_the_old_owner_cannot_unlink_the_new_one() {
-    let dir = temp_dir("stale");
-    let first = acquire_with(&dir, options(500, Duration::from_secs(45)))
+async fn a_live_lock_cannot_be_stolen_and_the_successor_acquires_after_release() {
+    let dir = temp_dir("live");
+    let first = acquire_with(&dir, options(500))
         .await
         .expect("the first attempt wins");
-    // Zero stale window: any existing lock is reclaimable at once.
-    let second = acquire_with(&dir, options(500, Duration::ZERO))
+    let error = acquire_with(&dir, options(100))
         .await
-        .expect("the stale lock is reclaimed");
-    let path = dir.join("daemon.start.lock");
+        .expect_err("a live OS lock is never stale");
+    assert!(error.contains("still starting"), "{error}");
 
-    // The old owner's release is token-checked: it must leave the
-    // successor's lock in place (source `releaseDaemonStartLock`).
     drop(first);
-    assert!(path.exists(), "the old token must not unlink the new lock");
-
+    let second = acquire_with(&dir, options(500))
+        .await
+        .expect("release lets the successor acquire");
     drop(second);
-    assert!(!path.exists(), "the owner's own drop releases it");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn concurrent_contenders_have_exactly_one_owner() {
+    let dir = temp_dir("concurrent");
+    let (left, right) = tokio::join!(
+        acquire_with(&dir, options(300)),
+        acquire_with(&dir, options(300))
+    );
+    assert!(left.is_ok() ^ right.is_ok(), "one owner, one contender");
+    if let Ok(lock) = left {
+        drop(lock);
+    }
+    if let Ok(lock) = right {
+        drop(lock);
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }
 

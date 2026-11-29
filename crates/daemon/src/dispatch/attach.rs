@@ -142,11 +142,9 @@ pub fn attach_chat(
     // fan-out, replacing any prior subscription (attachChat's
     // detachClient). A connection without a sink (the sync test
     // surface) answers but never receives events.
-    if let Some(previous) = state.subscription.take() {
-        host.fanout().unsubscribe(previous);
-    }
+    let _ = state.subscription.take();
     if let Some(sink) = state.sink.clone() {
-        state.subscription = Some(host.fanout().subscribe(&chat_session_id, sink));
+        state.subscription = Some(host.fanout_handle().subscribe_owned(&chat_session_id, sink));
     }
     state.current_session = Some(chat_session_id.clone());
     state.client_kind = Some(match client_kind {
@@ -165,7 +163,7 @@ pub fn attach_chat(
             .map(|path| path.display().to_string()),
         host_build_id: Some(None), // source run, no build id
         session_attachments: Some(true),
-        workspace_key: workspace_root.clone(),
+        binding_key: workspace_root.clone(),
         client_kind: Some(client_kind),
         snapshot: snapshot.clone(),
         runtime: runtime.clone(),
@@ -224,7 +222,7 @@ fn attach_non_chat(
     // workspace.
     if let Some(scope_root) = &scope_root {
         let custodian_root = state::canonical_child_root(data_dir, "custodian");
-        if super::workspace_key_eq(scope_root, &custodian_root) {
+        if super::binding_key_eq(scope_root, &custodian_root) {
             return Err(
                 "The OpenButler custodian data directory cannot be selected as a workspace."
                     .to_owned(),
@@ -271,7 +269,7 @@ fn attach_non_chat(
                 None => true,
                 Some(scope_root) => {
                     let root = state::canonical_scope_root(&schedule.workspace_root)?;
-                    super::workspace_key_eq(&root, scope_root)
+                    super::binding_key_eq(&root, scope_root)
                 }
             },
         };

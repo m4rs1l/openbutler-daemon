@@ -38,7 +38,7 @@ const CUSTODIAN_LOAD_ERROR: &str =
     "The machine custodian is the host's own conversation; it is not a chat to open.";
 
 /// The pre-attach partition (daemon-host.ts L3179-3311): host-wide
-/// actions that answer with no attachment and need no workspaceKey.
+/// actions that answer with no attachment and need no bindingKey.
 /// `attach` is its own branch (L3312); `session.list` is host-wide
 /// only while the connection is unattached (L3303).
 const PRE_ATTACH: &[&str] = &[
@@ -76,7 +76,7 @@ const PRE_ATTACH: &[&str] = &[
     "session.search",
 ];
 
-/// The workspaceKey size gate (daemon-host.ts L151).
+/// The bindingKey size gate (daemon-host.ts L151).
 const MAX_WORKSPACE_PATH_BYTES: usize = 32 * 1024;
 
 /// `session.load` answers a tail window by default so one frame can never
@@ -823,18 +823,18 @@ pub(crate) fn require(
         .map_err(|error| error.to_string())
 }
 
-/// The workspaceKey gate (daemon-host.ts L3478-3486): the string gate
+/// The bindingKey gate (daemon-host.ts L3478-3486): the string gate
 /// runs first, then the key must equal this connection's binding — both
 /// identity keys case-folded on Windows only (scopeMapKey,
 /// workspace-origin.ts L35); POSIX compares the exact string.
 fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), String> {
     let key = require(
-        request.payload.get("workspaceKey"),
-        "workspaceKey",
+        request.payload.get("bindingKey"),
+        "bindingKey",
         MAX_WORKSPACE_PATH_BYTES,
     )?;
     match state.binding_key.as_deref() {
-        Some(binding) if workspace_key_eq(binding, &key) => Ok(()),
+        Some(binding) if binding_key_eq(binding, &key) => Ok(()),
         _ => Err("This IPC client is not attached to that workspace.".to_owned()),
     }
 }
@@ -855,7 +855,7 @@ fn local_refusal(name: &str) -> String {
 }
 
 /// scopeMapKey parity: the identity key for workspace maps.
-fn workspace_key_eq(binding: &str, key: &str) -> bool {
+fn binding_key_eq(binding: &str, key: &str) -> bool {
     if cfg!(windows) {
         binding.to_lowercase() == key.to_lowercase()
     } else {

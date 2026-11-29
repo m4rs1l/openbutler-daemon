@@ -26,7 +26,7 @@ use openbutler_protocol::envelope::js_length;
 use serde_json::{Map, Value};
 
 use super::creation_stamp;
-use super::{AuthError, write_private};
+use super::{AuthError, SessionStore, now_ms, write_private};
 
 /// The shortest password the host accepts, in JS string length units.
 pub const MIN_PASSWORD_LENGTH: usize = 8;
@@ -114,8 +114,8 @@ impl AdminAccount {
         Ok(matched && record.username == username)
     }
 
-    /// Changes the password, requiring the current one. Sessions are not
-    /// revoked here: that is `device revoke`'s job, one device at a time.
+    /// Changes the password, requiring the current one. Every device session
+    /// is revoked before the new verifier is committed.
     pub fn change_password(&self, current: &str, next: &str) -> Result<(), AuthError> {
         let record = self.read()?;
         if js_length(next) < MIN_PASSWORD_LENGTH {
@@ -129,9 +129,14 @@ impl AdminAccount {
         {
             return Err(AuthError::WrongPassword);
         }
+        let hash = hash_password(next)?;
+        let updated_at = creation_stamp();
+        if let Some(parent) = self.path.parent() {
+            SessionStore::new(parent).revoke_all(now_ms())?;
+        }
         self.write(&Record {
-            hash: hash_password(next)?,
-            updated_at: creation_stamp(),
+            hash,
+            updated_at,
             ..record
         })
     }

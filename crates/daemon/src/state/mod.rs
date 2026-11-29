@@ -8,6 +8,7 @@
 //! The on-disk contract itself is stated on each module below.
 
 mod attachments;
+pub(crate) mod durable;
 mod header;
 mod list;
 mod paths;
@@ -41,7 +42,8 @@ pub use record::{
 /// The text cuts: a UTF-16 preview slice for the ledger envelope and a
 /// character cut for the index, both on a grapheme boundary.
 pub(crate) use record::{slice_chars, slice_utf16};
-pub use save::{SaveOutcome, save_session};
+pub(crate) use save::save_session_with_baseline;
+pub use save::{SaveOutcome, save_session, update_session};
 
 /// Errors of the state layer. Per file, listing stays tolerant: one damaged
 /// record must never block the picker.

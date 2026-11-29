@@ -118,6 +118,10 @@ jobs:
           mkdir -p "$stage/node" "$stage/sidecar"
           cp "target/${{ matrix.target }}/release/openbutlerd" "$stage/openbutlerd"
           curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/${{ matrix.node_dist }}.tar.xz" -o node.tar.xz
+          curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/SHASUMS256.txt" -o SHASUMS256.txt
+          expected="$(awk -v name="${{ matrix.node_dist }}.tar.xz" '$2 == name { print $1 }' SHASUMS256.txt)"
+          [ -n "$expected" ] || { echo "Node checksum not found" >&2; exit 1; }
+          printf '%s  %s\n' "$expected" node.tar.xz | sha256sum -c -
           tar -xJf node.tar.xz "${{ matrix.node_dist }}/${{ matrix.node_member }}"
           cp "${{ matrix.node_dist }}/${{ matrix.node_member }}" "$stage/node/node"
           chmod +x "$stage/node/node"
@@ -140,6 +144,11 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/sidecar" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/openbutlerd.exe" "$stage/openbutlerd.exe"
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v$env:NODE_RUNTIME/win-x64/node.exe" -OutFile "$stage/node/node.exe"
+          $checksums = (Invoke-WebRequest -Uri "https://nodejs.org/dist/v$env:NODE_RUNTIME/SHASUMS256.txt").Content
+          $line = $checksums -split "`n" | Where-Object { $_.TrimEnd() -match ' ${{ matrix.node_dist }}/node.exe$' } | Select-Object -First 1
+          $expected = ($line -split '\s+')[0]
+          $actual = (Get-FileHash "$stage/node/node.exe" -Algorithm SHA256).Hash.ToLowerInvariant()
+          if (-not $expected -or $actual -ne $expected) { throw "Node runtime checksum mismatch" }
           Copy-Item -Recurse sidecar/dist "$stage/sidecar/dist"
           Remove-Item "$stage/sidecar/dist/metafile.json" -ErrorAction SilentlyContinue
           Copy-Item LICENSE, README.md $stage

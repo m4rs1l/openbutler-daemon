@@ -1,0 +1,115 @@
+//! Shared remote authentication for the framed and HTTP doors.
+
+use std::path::PathBuf;
+
+use openbutler_protocol::auth::{
+    LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT, TOO_MANY_DEVICES, device_label,
+};
+use openbutler_protocol::constants::{MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH};
+use openbutler_protocol::envelope::js_length;
+use serde_json::json;
+
+use super::{
+    AdminAccount, AuthError, IssuedSession, SessionStore, SignInGate, VerifiedSession, now_ms,
+};
+
+/// A verified remote session carried by one connection.
+pub type ClientSession = VerifiedSession;
+
+/// Public login failure classes. Internal store details never cross the wire.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoginFailure {
+    Throttled,
+    Invalid,
+    Failed,
+    NoAccount,
+    TooMany,
+    Internal,
+}
+
+impl LoginFailure {
+    pub fn message(self) -> &'static str {
+        match self {
+            Self::Throttled => LOGIN_THROTTLED,
+            Self::Invalid | Self::Failed => LOGIN_FAILED,
+            Self::NoAccount => NO_ACCOUNT,
+            Self::TooMany => TOO_MANY_DEVICES,
+            Self::Internal => "Sign-in is temporarily unavailable. Retry shortly.",
+        }
+    }
+}
+
+/// One authentication authority shared by every transport.
+#[derive(Debug, Clone)]
+pub struct AuthService {
+    data_dir: PathBuf,
+    gate: SignInGate,
+}
+
+impl AuthService {
+    pub fn new(data_dir: PathBuf, gate: SignInGate) -> Self {
+        Self { data_dir, gate }
+    }
+
+    pub async fn login(
+        &self,
+        username: &str,
+        password: &str,
+        device: &str,
+    ) -> Result<IssuedSession, LoginFailure> {
+        if !(1..=MAX_USERNAME_LENGTH).contains(&js_length(username))
+            || !(1..=MAX_PASSWORD_LENGTH).contains(&js_length(password))
+        {
+            return Err(LoginFailure::Invalid);
+        }
+        let now = now_ms();
+        let Some(permit) = self.gate.try_begin(now) else {
+            return Err(LoginFailure::Throttled);
+        };
+        let data_dir = self.data_dir.clone();
+        let username = username.to_owned();
+        let password = password.to_owned();
+        let device = device_label(&json!({ "device": device }));
+        let result = tokio::task::spawn_blocking(move || {
+            match AdminAccount::new(&data_dir).verify(&username, &password) {
+                Ok(true) => SessionStore::new(&data_dir)
+                    .mint(&device, now)
+                    .map_err(|error| match error {
+                        AuthError::TooManySessions => LoginFailure::TooMany,
+                        AuthError::NoAccount => LoginFailure::NoAccount,
+                        _ => LoginFailure::Internal,
+                    }),
+                Ok(false) => Err(LoginFailure::Failed),
+                Err(AuthError::NoAccount) => Err(LoginFailure::NoAccount),
+                Err(_) => Err(LoginFailure::Internal),
+            }
+        })
+        .await;
+        match result {
+            Ok(Ok(issued)) => {
+                permit.success();
+                Ok(issued)
+            }
+            Ok(Err(LoginFailure::TooMany)) => {
+                permit.success();
+                Err(LoginFailure::TooMany)
+            }
+            Ok(Err(LoginFailure::Failed)) => {
+                permit.failure();
+                Err(LoginFailure::Failed)
+            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(LoginFailure::Internal),
+        }
+    }
+
+    pub async fn verify(&self, token: &str) -> Result<Option<ClientSession>, AuthError> {
+        let data_dir = self.data_dir.clone();
+        let token = token.to_owned();
+        tokio::task::spawn_blocking(move || {
+            SessionStore::new(&data_dir).verify_details(&token, now_ms())
+        })
+        .await
+        .map_err(|error| AuthError::Io(std::io::Error::other(error.to_string())))?
+    }
+}

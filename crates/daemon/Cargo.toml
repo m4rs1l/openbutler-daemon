@@ -33,6 +33,7 @@ sysinfo = { workspace = true }
 if-addrs = "0.15.0"
 reqwest = { workspace = true }
 futures-util = "0.3"
+fs2 = { workspace = true }
 argon2 = "0.6.0"
 unicode-segmentation = "1.13.3"
 

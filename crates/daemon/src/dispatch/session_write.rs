@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use super::{CHAT_NOT_FOUND, DispatchState, Host};
 use crate::settings::schema::ApprovalMode;
 use crate::settings::{load_settings, save_settings};
-use crate::state::{self, SessionRecord};
+use crate::state::{self, SessionRecord, StateError};
 
 /// The entry parser (`parseSessionEntry`, L4127) — the whitelist is the
 /// contract: fields the source does not copy never enter the record, and
@@ -330,20 +330,28 @@ pub fn add_entry(
     if state.read_only && !matches!(entry, SessionEntry::Notice { .. }) {
         return Err("This subagent session is view-only.".to_owned());
     }
-    let mut record = current_record(data_dir, state)?;
+    let id = state
+        .current_session
+        .as_deref()
+        .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
     let mut entry = entry;
     let stamp = entry.meta_mut();
     if stamp.at.is_none() {
         stamp.at = Some(chrono::Utc::now().timestamp_millis());
     }
     let is_user = matches!(entry, SessionEntry::User { .. });
-    record.entries.push(entry);
-    if is_user {
-        record.meta.last_activity_at = Some(now_iso());
+    let outcome = state::update_session(data_dir, id, true, |record| {
+        record.entries.push(entry);
+        if is_user {
+            record.meta.last_activity_at = Some(now_iso());
+        }
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    if outcome.is_none() {
+        return Err(CHAT_NOT_FOUND.to_owned());
     }
-    state::save_session(data_dir, &record, true)
-        .map_err(|error| error.to_string())
-        .map(|_| ())
+    Ok(())
 }
 
 fn require_variant(
@@ -369,14 +377,22 @@ pub fn save_reasoning(
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
     let variant = require_variant(request, "variantId", 256)?;
-    let mut record = current_record(data_dir, state)?;
-    if record.meta.reasoning.as_deref() == Some(variant.as_str()) {
-        return Ok(());
+    let id = state
+        .current_session
+        .as_deref()
+        .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+    let outcome = state::update_session(data_dir, id, true, |record| {
+        if record.meta.reasoning.as_deref() == Some(variant.as_str()) {
+            return Ok(false);
+        }
+        record.meta.reasoning = Some(variant);
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    if outcome.is_none() {
+        return Err(CHAT_NOT_FOUND.to_owned());
     }
-    record.meta.reasoning = Some(variant);
-    state::save_session(data_dir, &record, true)
-        .map_err(|error| error.to_string())
-        .map(|_| ())
+    Ok(())
 }
 
 /// `runtime.save-show-reasoning` — the same session-scoped write for the
@@ -390,14 +406,22 @@ pub fn save_show_reasoning(
         return Err("visible must be a boolean.".to_owned());
     };
     let visible = *visible;
-    let mut record = current_record(data_dir, state)?;
-    if record.meta.show_reasoning == Some(visible) {
-        return Ok(());
+    let id = state
+        .current_session
+        .as_deref()
+        .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+    let outcome = state::update_session(data_dir, id, true, |record| {
+        if record.meta.show_reasoning == Some(visible) {
+            return Ok(false);
+        }
+        record.meta.show_reasoning = Some(visible);
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    if outcome.is_none() {
+        return Err(CHAT_NOT_FOUND.to_owned());
     }
-    record.meta.show_reasoning = Some(visible);
-    state::save_session(data_dir, &record, true)
-        .map_err(|error| error.to_string())
-        .map(|_| ())
+    Ok(())
 }
 
 /// `runtime.save-approval-mode` — machine-wide: load, set, save, and
@@ -545,37 +569,52 @@ pub fn select_project(
     if state.current_session.as_deref() != Some(session_id.as_str()) {
         return Err("The active chat changed. Try again.".to_owned());
     }
-    let mut record = current_record(data_dir, state)?;
-    // `sessionHasUserMessage` is derived from entries in the source
-    // (agent-session.ts L909), not from the stamped flag.
-    let started = record
-        .entries
-        .iter()
-        .any(|entry| matches!(entry, SessionEntry::User { .. }));
-    if started
-        || record
-            .meta
-            .project
-            .as_ref()
-            .is_some_and(|project| project.locked)
-    {
-        return Err(
-            "This chat's project was fixed by its first message. Start a new chat.".to_owned(),
-        );
+    let mut rejection = None;
+    let outcome = state::update_session(data_dir, &session_id, true, |record| {
+        // `sessionHasUserMessage` is derived from entries in the source
+        // (agent-session.ts L909), not from the stamped flag.
+        let started = record
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, SessionEntry::User { .. }));
+        if started
+            || record
+                .meta
+                .project
+                .as_ref()
+                .is_some_and(|project| project.locked)
+        {
+            rejection =
+                Some("This chat's project was fixed by its first message. Start a new chat.");
+            return Ok(false);
+        }
+        if host
+            .executor()
+            .is_some_and(|executor| executor.is_busy(&session_id))
+        {
+            rejection = Some("Wait for the running task to finish before choosing a project.");
+            return Ok(false);
+        }
+        // "No project" means no project: the binding is cleared, and no directory
+        // is invented for it.
+        match project_id.as_deref() {
+            None => record.meta.project = None,
+            Some(id) => {
+                record.meta.project = Some(
+                    state::session_project(id, data_dir)
+                        .map_err(|error| StateError::Io(std::io::Error::other(error)))?,
+                );
+            }
+        }
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?;
+    if let Some(error) = rejection {
+        return Err(error.to_owned());
     }
-    if host
-        .executor()
-        .is_some_and(|executor| executor.is_busy(&session_id))
-    {
-        return Err("Wait for the running task to finish before choosing a project.".to_owned());
+    if outcome.is_none() {
+        return Err(CHAT_NOT_FOUND.to_owned());
     }
-    // "No project" means no project: the binding is cleared, and no directory
-    // is invented for it.
-    match project_id.as_deref() {
-        None => record.meta.project = None,
-        Some(id) => record.meta.project = Some(state::session_project(id, data_dir)?),
-    }
-    state::save_session(data_dir, &record, true).map_err(|error| error.to_string())?;
     // The source's `publish(false)`: the connection sees the re-bound
     // chat after its response, through the same pending queue the
     // attach flow uses.

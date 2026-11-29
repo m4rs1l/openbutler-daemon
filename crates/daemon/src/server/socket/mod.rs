@@ -50,6 +50,7 @@ pub async fn serve(
     {
         loop {
             let server = bind(&endpoint)?;
+            host.mark_ready();
             // `NamedPipeServer::connect` is the accept-equivalent: it waits
             // for a client. The future owns the instance so the branch can
             // hand the connected stream to a task.
@@ -62,10 +63,16 @@ pub async fn serve(
                 }
                 connected = wait_for_client => {
                     let stream = connected?;
-                    let host = host.clone();
+                    let connection_host = host.clone();
                     let data_dir = data_dir.clone();
-                    tokio::spawn(async move {
-                        connection::run(stream, host, data_dir, connection::Admission::Local).await;
+                    host.spawn_connection(async move {
+                        connection::run(
+                            stream,
+                            connection_host,
+                            data_dir,
+                            connection::Admission::Local,
+                        )
+                        .await;
                     });
                 }
             }
@@ -75,6 +82,7 @@ pub async fn serve(
     #[cfg(unix)]
     {
         let listener = bind(&endpoint)?;
+        host.mark_ready();
         loop {
             tokio::select! {
                 changed = shutdown.changed() => {
@@ -83,10 +91,16 @@ pub async fn serve(
                 }
                 accepted = listener.accept() => {
                     let (stream, _peer) = accepted?;
-                    let host = host.clone();
+                    let connection_host = host.clone();
                     let data_dir = data_dir.clone();
-                    tokio::spawn(async move {
-                        connection::run(stream, host, data_dir, connection::Admission::Local).await;
+                    host.spawn_connection(async move {
+                        connection::run(
+                            stream,
+                            connection_host,
+                            data_dir,
+                            connection::Admission::Local,
+                        )
+                        .await;
                     });
                 }
             }
@@ -107,7 +121,24 @@ fn bind(
 
 #[cfg(unix)]
 fn bind(endpoint: &ResolvedEndpoint) -> std::io::Result<tokio::net::UnixListener> {
-    // A stale socket file from a crashed run must not block the next start.
-    let _ = std::fs::remove_file(endpoint.socket_name());
-    tokio::net::UnixListener::bind(endpoint.socket_name())
+    use std::io::ErrorKind;
+    use std::os::unix::fs::PermissionsExt;
+
+    let path = endpoint.socket_name();
+    match std::os::unix::net::UnixStream::connect(&path) {
+        Ok(_) => {
+            return Err(std::io::Error::new(
+                ErrorKind::AddrInUse,
+                "the OpenButler IPC endpoint is already in use",
+            ));
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => {}
+        Err(error) if error.kind() == ErrorKind::ConnectionRefused => {
+            std::fs::remove_file(&path)?;
+        }
+        Err(error) => return Err(error),
+    }
+    let listener = tokio::net::UnixListener::bind(&path)?;
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+    Ok(listener)
 }

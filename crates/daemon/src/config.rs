@@ -13,10 +13,20 @@ use crate::state::home_dir;
 /// Resolves the data directory: `OPENBUTLER_DATA_DIR` when set, otherwise the
 /// platform default.
 pub fn data_dir() -> PathBuf {
-    if let Some(dir) = std::env::var_os("OPENBUTLER_DATA_DIR").filter(|dir| !dir.is_empty()) {
-        return PathBuf::from(dir);
+    let dir = std::env::var_os("OPENBUTLER_DATA_DIR")
+        .filter(|dir| !dir.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_data_dir);
+    absolute_path(dir)
+}
+
+fn absolute_path(path: PathBuf) -> PathBuf {
+    if path.is_absolute() {
+        return path;
     }
-    default_data_dir()
+    std::env::current_dir()
+        .map(|current| current.join(&path))
+        .unwrap_or(path)
 }
 
 /// The dated scratch root (`getScratchRoot`, legacy `paths.ts` L83):
@@ -102,7 +112,7 @@ fn node_program_in(override_path: Option<std::ffi::OsString>, exe_dir: Option<&P
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
-    use super::node_program_in;
+    use super::{absolute_path, node_program_in};
     use std::ffi::OsString;
     use std::path::{Path, PathBuf};
 
@@ -115,6 +125,16 @@ mod tests {
 
     fn runtime_name() -> &'static str {
         if cfg!(windows) { "node.exe" } else { "node" }
+    }
+
+    #[test]
+    fn a_relative_data_directory_is_resolved_before_a_child_changes_directory() {
+        let resolved = absolute_path(PathBuf::from("relative-data"));
+        assert!(resolved.is_absolute());
+        assert_eq!(
+            resolved.file_name(),
+            Some(std::ffi::OsStr::new("relative-data"))
+        );
     }
 
     #[test]

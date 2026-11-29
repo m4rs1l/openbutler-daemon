@@ -126,7 +126,7 @@ fn an_attach_answers_with_the_chat_snapshot_and_subscribes_the_sink() {
     let result = success_result(response);
     assert_eq!(result["sessionAttachments"], json!(true));
     assert_eq!(result["clientKind"], json!("terminal"));
-    assert!(result["workspaceKey"].as_str().is_some(), "a binding key");
+    assert!(result["bindingKey"].as_str().is_some(), "a binding key");
     assert_eq!(result["snapshot"]["session"]["id"], json!(session_id));
     assert!(
         result["snapshot"]["session"]["entries"]
@@ -439,7 +439,7 @@ fn attach_boolean_fields_keep_their_own_wording() {
 
 // ------------------------------------------------------------------
 // The binding gate. Source: daemon-host.ts — the pre-attach partition
-// (L3179-3311), the attach handler (L3312), the workspaceKey gate and
+// (L3179-3311), the attach handler (L3312), the bindingKey gate and
 // attachment match (L3478-3486), the session.command resolution that
 // runs only after the gate (L3492), the view-only gate (L3497), and
 // session.load re-attaching through attachChat (L3621). Read
@@ -454,7 +454,7 @@ fn action_request(id: &str, action: &str, pairs: &[(&str, Value)]) -> DaemonRequ
     request
 }
 
-/// Attaches the seeded chat and returns the workspaceKey the attach
+/// Attaches the seeded chat and returns the bindingKey the attach
 /// answered with — what a real client stores and echoes back.
 fn attach_and_key(
     host: &Host,
@@ -474,9 +474,9 @@ fn attach_and_key(
             ],
         ),
     );
-    success_result(response)["workspaceKey"]
+    success_result(response)["bindingKey"]
         .as_str()
-        .expect("the attach response carries a workspaceKey")
+        .expect("the attach response carries a bindingKey")
         .to_owned()
 }
 
@@ -498,7 +498,7 @@ fn the_binding_gate_runs_before_any_handler_reads_the_request() {
             action_request(
                 "g1",
                 "session.command",
-                &[("name", json!("")), ("workspaceKey", json!("/tmp"))],
+                &[("name", json!("")), ("bindingKey", json!("/tmp"))],
             ),
         )),
         "This IPC client is not attached to that workspace."
@@ -512,7 +512,7 @@ fn the_binding_gate_runs_before_any_handler_reads_the_request() {
             &mut state,
             action_request("g2", "session.command", &[("name", json!("/compact"))]),
         )),
-        "workspaceKey must be a non-empty string under 32768 bytes."
+        "bindingKey must be a non-empty string under 32768 bytes."
     );
     // A key on an unattached connection answers the match refusal.
     assert_eq!(
@@ -520,7 +520,7 @@ fn the_binding_gate_runs_before_any_handler_reads_the_request() {
             &host,
             &dir,
             &mut state,
-            action_request("g3", "session.stop", &[("workspaceKey", json!("/tmp"))]),
+            action_request("g3", "session.stop", &[("bindingKey", json!("/tmp"))]),
         )),
         "This IPC client is not attached to that workspace."
     );
@@ -529,7 +529,7 @@ fn the_binding_gate_runs_before_any_handler_reads_the_request() {
 }
 
 #[test]
-fn a_bound_connection_answers_only_with_its_own_workspace_key() {
+fn a_bound_connection_answers_only_with_its_own_binding_key() {
     let dir = temp_data_dir("gate-match");
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
@@ -546,7 +546,7 @@ fn a_bound_connection_answers_only_with_its_own_workspace_key() {
             action_request(
                 "m1",
                 "session.list",
-                &[("workspaceKey", json!("/somewhere/else"))]
+                &[("bindingKey", json!("/somewhere/else"))]
             ),
         )),
         "This IPC client is not attached to that workspace."
@@ -557,11 +557,7 @@ fn a_bound_connection_answers_only_with_its_own_workspace_key() {
         &host,
         &dir,
         &mut state,
-        action_request(
-            "m2",
-            "session.list",
-            &[("workspaceKey", json!(key.clone()))],
-        ),
+        action_request("m2", "session.list", &[("bindingKey", json!(key.clone()))]),
     );
     assert!(matches!(attached, DaemonResponse::Success { .. }));
     let oversized = "x".repeat(32769);
@@ -570,9 +566,9 @@ fn a_bound_connection_answers_only_with_its_own_workspace_key() {
             &host,
             &dir,
             &mut state,
-            action_request("m3", "session.list", &[("workspaceKey", json!(oversized))]),
+            action_request("m3", "session.list", &[("bindingKey", json!(oversized))]),
         )),
-        "workspaceKey must be a non-empty string under 32768 bytes."
+        "bindingKey must be a non-empty string under 32768 bytes."
     );
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -582,7 +578,7 @@ fn a_bound_connection_answers_only_with_its_own_workspace_key() {
 /// workspace-origin.ts L35): POSIX keeps the exact string.
 #[cfg(windows)]
 #[test]
-fn the_workspace_key_matches_case_insensitively_on_windows() {
+fn the_binding_key_matches_case_insensitively_on_windows() {
     let dir = temp_data_dir("gate-case");
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
@@ -597,7 +593,7 @@ fn the_workspace_key_matches_case_insensitively_on_windows() {
         action_request(
             "c1",
             "session.list",
-            &[("workspaceKey", json!(key.to_uppercase()))],
+            &[("bindingKey", json!(key.to_uppercase()))],
         ),
     );
     assert!(
@@ -615,7 +611,7 @@ fn host_wide_actions_never_need_a_binding() {
     host.reload_settings(&dir).expect("settings load");
     let mut state = DispatchState::new();
 
-    // The pre-attach partition answers with no workspaceKey at all.
+    // The pre-attach partition answers with no bindingKey at all.
     let status = call(&host, &dir, &mut state, action_request("p1", "status", &[]));
     assert!(matches!(status, DaemonResponse::Success { .. }));
     // session.list is host-wide only while the connection is unattached
@@ -648,11 +644,7 @@ fn a_read_only_connection_may_read_but_not_send() {
             &host,
             &dir,
             &mut state,
-            action_request(
-                "ro1",
-                "session.send",
-                &[("workspaceKey", json!(key.clone()))]
-            ),
+            action_request("ro1", "session.send", &[("bindingKey", json!(key.clone()))]),
         )),
         "This subagent session is view-only."
     );
@@ -661,7 +653,7 @@ fn a_read_only_connection_may_read_but_not_send() {
         &host,
         &dir,
         &mut state,
-        action_request("ro2", "session.list", &[("workspaceKey", json!(key))]),
+        action_request("ro2", "session.list", &[("bindingKey", json!(key))]),
     );
     assert!(matches!(listed, DaemonResponse::Success { .. }));
 
@@ -711,7 +703,7 @@ fn an_attached_session_list_scopes_to_the_bound_workspace() {
         &host,
         &dir,
         &mut attached,
-        action_request("s1", "session.list", &[("workspaceKey", json!(key))]),
+        action_request("s1", "session.list", &[("bindingKey", json!(key))]),
     ));
     let ids: Vec<&str> = scoped
         .get("sessions")
@@ -760,7 +752,7 @@ fn session_load_rebinds_the_connection_to_the_loaded_chat() {
         action_request(
             "l1",
             "session.load",
-            &[("workspaceKey", json!(key_a)), ("sessionId", json!(chat_b))],
+            &[("bindingKey", json!(key_a)), ("sessionId", json!(chat_b))],
         ),
     );
     assert!(matches!(loaded, DaemonResponse::Success { .. }));
@@ -779,7 +771,7 @@ fn session_load_rebinds_the_connection_to_the_loaded_chat() {
         action_request(
             "l2",
             "session.list",
-            &[("workspaceKey", json!(r"C:\ws\first"))],
+            &[("bindingKey", json!(r"C:\ws\first"))],
         ),
     );
     assert_eq!(
@@ -793,7 +785,7 @@ fn session_load_rebinds_the_connection_to_the_loaded_chat() {
         action_request(
             "l3",
             "session.list",
-            &[("workspaceKey", json!(r"C:\ws\second"))],
+            &[("bindingKey", json!(r"C:\ws\second"))],
         ),
     );
     assert!(matches!(fresh, DaemonResponse::Success { .. }));
@@ -1270,7 +1262,7 @@ fn a_new_chat_attach_creates_a_fresh_draft_and_binds_the_connection() {
         "a fresh chat starts empty"
     );
     assert_eq!(result["sessionAttachments"], json!(true));
-    let workspace_key = result["workspaceKey"]
+    let binding_key = result["bindingKey"]
         .as_str()
         .expect("binding key")
         .to_owned();
@@ -1292,7 +1284,7 @@ fn a_new_chat_attach_creates_a_fresh_draft_and_binds_the_connection() {
             "session.load",
             &[
                 ("sessionId", json!(draft_id)),
-                ("workspaceKey", json!(workspace_key)),
+                ("bindingKey", json!(binding_key)),
             ],
         ),
     );

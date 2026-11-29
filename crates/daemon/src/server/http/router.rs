@@ -25,14 +25,12 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use openbutler_protocol::auth::{
-    LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT, SESSION_REFUSED, TOO_MANY_DEVICES,
-};
+use openbutler_protocol::auth::{LOGIN_THROTTLED, NO_ACCOUNT, SESSION_REFUSED, TOO_MANY_DEVICES};
 use openbutler_protocol::{DaemonRequest, DaemonResponse, MAX_DAEMON_FRAME_BYTES};
 use serde_json::{Value, json};
 
 use crate::auth::sessions::expires_at_iso;
-use crate::auth::{AdminAccount, AuthError, SessionStore, now_ms};
+use crate::auth::{AdminAccount, AuthService};
 use crate::dispatch::Host;
 use crate::dispatch::{self, DispatchState};
 use crate::server::socket::ListenError;
@@ -73,13 +71,19 @@ pub async fn serve_ws(
             auth_timeout,
         });
     let mut shutdown = host.subscribe_shutdown();
-    tokio::spawn(async move {
-        let _ = axum::serve(listener, app)
+    let task_host = host.clone();
+    let task = tokio::spawn(async move {
+        let result = axum::serve(listener, app)
             .with_graceful_shutdown(async move {
                 let _ = shutdown.changed().await;
             })
             .await;
+        if let Err(error) = result {
+            eprintln!("openbutlerd: remote listener failed: {error}");
+            task_host.request_shutdown();
+        }
     });
+    host.track_http_task(task);
     Ok(local)
 }
 
@@ -98,9 +102,23 @@ async fn upgrade(ws: WebSocketUpgrade, State(state): State<AppState>) -> Respons
     })
 }
 
-/// `GET /api/health`: whether the listener answers at all.
-async fn health() -> Json<Value> {
-    Json(json!({ "ok": true }))
+/// `GET /api/health`: readiness plus the wire/build identity.
+async fn health(State(state): State<AppState>) -> Response {
+    let ready = state.host.is_ready();
+    let status = if ready {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        status,
+        Json(json!({
+            "ok": ready,
+            "protocolVersion": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "buildId": env!("CARGO_PKG_VERSION"),
+        })),
+    )
+        .into_response()
 }
 
 /// `GET /api/actions`: the contract's surface, for anyone writing a client.
@@ -131,36 +149,31 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
         .and_then(Value::as_str)
         .filter(|device| !device.is_empty())
         .unwrap_or("http");
-
-    let now = now_ms();
-    if state.host.sign_in().is_locked(now) {
-        return json_error(StatusCode::TOO_MANY_REQUESTS, LOGIN_THROTTLED);
-    }
-    match AdminAccount::new(&state.data_dir).verify(username, password) {
-        Ok(true) => {
-            state.host.sign_in().record_success();
-            match SessionStore::new(&state.data_dir).mint(device, now) {
-                Ok(issued) => {
-                    let answer = LoginSuccess {
-                        device_id: issued.id.clone(),
-                        token: issued.token.clone(),
-                        expires_at: expires_at_iso(&issued),
-                    };
-                    let body = serde_json::to_value(answer).unwrap_or(Value::Null);
-                    (StatusCode::OK, Json(body)).into_response()
-                }
-                Err(AuthError::TooManySessions) => {
-                    json_error(StatusCode::CONFLICT, TOO_MANY_DEVICES)
-                }
-                Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
-            }
+    let auth = crate::auth::AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
+    match auth.login(username, password, device).await {
+        Ok(issued) => {
+            let answer = LoginSuccess {
+                device_id: issued.id.clone(),
+                token: issued.token.clone(),
+                expires_at: expires_at_iso(&issued),
+            };
+            let body = serde_json::to_value(answer).unwrap_or(Value::Null);
+            (StatusCode::OK, Json(body)).into_response()
         }
-        Ok(false) => {
-            state.host.sign_in().record_failure(now);
-            json_error(StatusCode::UNAUTHORIZED, LOGIN_FAILED)
+        Err(crate::auth::LoginFailure::Throttled) => {
+            json_error(StatusCode::TOO_MANY_REQUESTS, LOGIN_THROTTLED)
         }
-        Err(AuthError::NoAccount) => json_error(StatusCode::UNAUTHORIZED, NO_ACCOUNT),
-        Err(error) => json_error(StatusCode::INTERNAL_SERVER_ERROR, &error.to_string()),
+        Err(crate::auth::LoginFailure::TooMany) => {
+            json_error(StatusCode::CONFLICT, TOO_MANY_DEVICES)
+        }
+        Err(crate::auth::LoginFailure::NoAccount) => {
+            json_error(StatusCode::UNAUTHORIZED, NO_ACCOUNT)
+        }
+        Err(crate::auth::LoginFailure::Internal) => json_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Sign-in is temporarily unavailable. Retry shortly.",
+        ),
+        Err(error) => json_error(StatusCode::UNAUTHORIZED, error.message()),
     }
 }
 
@@ -189,13 +202,17 @@ async fn run_action(
             ),
         );
     }
+    let Some(_permit) = state.host.try_acquire_http_action() else {
+        return json_error(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "The host is busy. Retry shortly.",
+        );
+    };
     let Some(token) = bearer(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
-    let admitted = SessionStore::new(&state.data_dir)
-        .verify(token, now_ms())
-        .unwrap_or(None)
-        .is_some();
+    let auth = AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
+    let admitted = auth.verify(token).await.ok().flatten().is_some();
     if !admitted {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     }

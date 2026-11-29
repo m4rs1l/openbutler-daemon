@@ -1,68 +1,49 @@
-//! The daemon-entry start lock (source: `daemon.ts`
-//! `acquireDaemonStartLock` L858-890, `removeStaleDaemonStartLock` L944,
-//! `releaseDaemonStartLock` L928): one entry attempt holds
-//! `daemon.start.lock` from before the status check until the host
-//! stops; a contender gets the source's status-first answer, then the
-//! stale rule, then the deadline sentence.
+//! One OS-owned lock per daemon data directory.
 //!
-//! Deliberate divergences, both listed: no heartbeat and no owner-pid
-//! liveness check. The source's heartbeat only fed the freshness rule
-//! its pid-record branch consumed; this build keeps no pid record, and
-//! a contender probes the endpoint **before** it ever looks at the
-//! file, so a running host is answered by the probe and a crashed one
-//! is reclaimed by the stale window (a hard kill within 45 s of boot
-//! costs one wait, not a wrong answer).
+//! The lock file stays in place; the operating system releases its exclusive
+//! lock when the owning process exits or crashes. This removes stale-file
+//! reclaim races and lets a contender distinguish a live host from a startup
+//! that has not bound its endpoint yet.
 
-use std::path::{Path, PathBuf};
-use std::time::{Duration, SystemTime};
+use std::fs::{File, OpenOptions};
+use std::io::{Seek, SeekFrom};
+use std::path::Path;
+use std::time::Duration;
 
+use fs2::FileExt;
 use serde_json::json;
 
-/// The source's `DAEMON_START_LOCK_*` constants, injectable for tests.
+/// How long a contender waits for a starting host.
 pub struct StartLockOptions {
-    /// How long a contender waits for a starting host (30 s).
     pub wait: Duration,
-    /// After this much silence the lock is reclaimable (45 s).
-    pub stale: Duration,
 }
 
 impl Default for StartLockOptions {
     fn default() -> Self {
         Self {
             wait: Duration::from_secs(30),
-            stale: Duration::from_secs(45),
         }
     }
 }
 
-/// A held start lock. Dropping it releases — token-checked, so a lock
-/// reclaimed by a newer startup is never unlinked by the old owner.
+/// A held start lock. Closing the file releases the OS lock.
 #[derive(Debug)]
 pub struct StartLock {
-    path: PathBuf,
-    token: String,
+    file: File,
 }
 
 impl Drop for StartLock {
     fn drop(&mut self) {
-        let Ok(bytes) = std::fs::read(&self.path) else {
-            return;
-        };
-        let Ok(record) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
-            return;
-        };
-        if record.get("token").and_then(serde_json::Value::as_str) == Some(self.token.as_str()) {
-            let _ = std::fs::remove_file(&self.path);
-        }
+        let _ = self.file.unlock();
     }
 }
 
-/// Acquires the lock with the source's timings.
+/// Acquires the lock with the default startup deadline.
 pub async fn acquire(data_dir: &Path) -> Result<StartLock, String> {
     acquire_with(data_dir, StartLockOptions::default()).await
 }
 
-/// The acquisition loop with injectable timings (the test seam).
+/// Acquires the OS lock, waiting for a starting host when necessary.
 pub async fn acquire_with(data_dir: &Path, options: StartLockOptions) -> Result<StartLock, String> {
     std::fs::create_dir_all(data_dir).map_err(|error| {
         format!(
@@ -71,82 +52,53 @@ pub async fn acquire_with(data_dir: &Path, options: StartLockOptions) -> Result<
         )
     })?;
     let path = data_dir.join("daemon.start.lock");
+    let mut file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&path)
+        .map_err(|error| format!("Could not open the start lock {}: {error}", path.display()))?;
     let deadline = tokio::time::Instant::now() + options.wait;
+
     loop {
-        let token = uuid::Uuid::new_v4().to_string();
-        let record = json!({
-            "pid": std::process::id(),
-            "startedAt": chrono::Utc::now().to_rfc3339(),
-            "token": &token,
-        });
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
-            Ok(mut file) => {
-                if let Err(error) = serde_json::to_writer(&mut file, &record) {
-                    let _ = std::fs::remove_file(&path);
+        match file.try_lock_exclusive() {
+            Ok(()) => {
+                let token = uuid::Uuid::new_v4().to_string();
+                let record = json!({
+                    "pid": std::process::id(),
+                    "startedAt": chrono::Utc::now().to_rfc3339(),
+                    "token": token,
+                });
+                file.set_len(0).map_err(|error| {
+                    format!("Could not reset the start lock {}: {error}", path.display())
+                })?;
+                file.seek(SeekFrom::Start(0)).map_err(|error| {
+                    format!("Could not seek the start lock {}: {error}", path.display())
+                })?;
+                serde_json::to_writer(&mut file, &record).map_err(|error| {
+                    format!("Could not write the start lock {}: {error}", path.display())
+                })?;
+                file.sync_all().map_err(|error| {
+                    format!("Could not sync the start lock {}: {error}", path.display())
+                })?;
+                return Ok(StartLock { file });
+            }
+            Err(_) => {
+                if let Some(pid) = host_pid(data_dir).await {
                     return Err(format!(
-                        "Could not write the start lock {}: {error}",
-                        path.display()
+                        "An OpenButler host is already running (pid {pid})."
                     ));
                 }
-                return Ok(StartLock { path, token });
+                if tokio::time::Instant::now() >= deadline {
+                    return Err(
+                        "Another OpenButler host is still starting. Retry after its startup finishes."
+                            .to_owned(),
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(100)).await;
             }
-            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(error) => {
-                return Err(format!(
-                    "Could not create the start lock {}: {error}",
-                    path.display()
-                ));
-            }
         }
-
-        // Source order on contention: the host's own answer first, so a
-        // running host is reported at once instead of waited out.
-        if let Some(pid) = host_pid(data_dir).await {
-            return Err(format!(
-                "An OpenButler host is already running (pid {pid})."
-            ));
-        }
-        // ...then the stale rule (age only; see the module doc).
-        if remove_stale(&path, options.stale) {
-            continue;
-        }
-        if tokio::time::Instant::now() >= deadline {
-            return Err(
-                "Another OpenButler host is still starting. Retry after its startup finishes."
-                    .to_owned(),
-            );
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-}
-
-/// The source's stale rule over the file's age: a lock silent for the
-/// stale window is reclaimable; a missing file already counts as gone
-/// (the source's ENOENT branch).
-fn remove_stale(path: &Path, stale: Duration) -> bool {
-    let Ok(meta) = std::fs::symlink_metadata(path) else {
-        return true;
-    };
-    // `lstat` must show a regular file; symlinks and other entries are
-    // never removed (the source's guard).
-    if !meta.is_file() {
-        return false;
-    }
-    let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
-    let age = SystemTime::now()
-        .duration_since(modified)
-        .unwrap_or_default();
-    if age < stale {
-        return false;
-    }
-    match std::fs::remove_file(path) {
-        Ok(()) => true,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
-        Err(_) => false,
     }
 }
 

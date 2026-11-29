@@ -7,6 +7,7 @@
 //! is pinned against a scratch data directory.
 
 use std::path::PathBuf;
+use std::sync::{Arc, Barrier};
 
 use openbutler_daemon::auth::sessions::SESSION_TTL_MS;
 use openbutler_daemon::auth::throttle::{MAX_SIGN_IN_FAILURES, SIGN_IN_LOCK_MS};
@@ -135,9 +136,18 @@ fn changing_the_password_requires_the_current_one() {
         .expect_err("the current password is required");
     assert_eq!(error.to_string(), "That is not the current admin password.");
 
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let session = SessionStore::new(&dir).mint("laptop", now).expect("mint");
     account
         .change_password("correct horse battery", "a new long password")
         .expect("change");
+    assert!(
+        SessionStore::new(&dir)
+            .verify(&session.token, now)
+            .unwrap()
+            .is_none(),
+        "password change revokes every device session"
+    );
     assert!(
         !account.verify("owner", "correct horse battery").unwrap(),
         "the old password stops working"
@@ -192,6 +202,91 @@ fn a_session_mints_verifies_and_revokes() {
         !store.revoke(&issued.id, now).unwrap(),
         "a second revoke finds nothing"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn verification_details_and_revoke_all_cover_every_device() {
+    let dir = scratch("session-revoke-all");
+    let store = SessionStore::new(&dir);
+    let now = 1_700_000_000_000;
+    let laptop = store.mint("laptop", now).expect("laptop");
+    let phone = store.mint("phone", now).expect("phone");
+
+    let details = store
+        .verify_details(&laptop.token, now)
+        .expect("verify details")
+        .expect("known token");
+    assert_eq!(details.id, laptop.id);
+    assert_eq!(details.expires_at_ms, now + SESSION_TTL_MS);
+
+    store.revoke_all(now).expect("revoke all");
+    assert!(store.list(now).expect("list").is_empty());
+    assert_eq!(store.verify(&laptop.token, now).expect("verify"), None);
+    assert_eq!(store.verify(&phone.token, now).expect("verify"), None);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn concurrent_store_instances_preserve_mints_verifies_and_revokes() {
+    let dir = scratch("session-concurrent");
+    let now = 1_700_000_000_000;
+    let barrier = Arc::new(Barrier::new(10));
+    let mut workers = Vec::new();
+    for index in 0..10 {
+        let dir = dir.clone();
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let store = SessionStore::new(&dir);
+            barrier.wait();
+            store.mint(&format!("device-{index}"), now)
+        }));
+    }
+    let issued: Vec<_> = workers
+        .into_iter()
+        .map(|worker| worker.join().expect("mint worker").expect("mint"))
+        .collect();
+    let store = SessionStore::new(&dir);
+    assert_eq!(store.list(now).expect("list").len(), 10);
+    for session in &issued {
+        assert_eq!(
+            store
+                .verify(&session.token, now)
+                .expect("verify")
+                .as_deref(),
+            Some(session.id.as_str())
+        );
+    }
+
+    let barrier = Arc::new(Barrier::new(20));
+    let mut workers = Vec::new();
+    for session in &issued {
+        let verify_dir = dir.clone();
+        let verify_barrier = Arc::clone(&barrier);
+        let token = session.token.clone();
+        workers.push(std::thread::spawn(move || {
+            let store = SessionStore::new(&verify_dir);
+            verify_barrier.wait();
+            store.verify(&token, now).map(|_| ())
+        }));
+        let revoke_dir = dir.clone();
+        let revoke_barrier = Arc::clone(&barrier);
+        let id = session.id.clone();
+        workers.push(std::thread::spawn(move || {
+            let store = SessionStore::new(&revoke_dir);
+            revoke_barrier.wait();
+            store.revoke(&id, now).map(|_| ())
+        }));
+    }
+    for worker in workers {
+        worker
+            .join()
+            .expect("credential worker")
+            .expect("credential operation");
+    }
+    assert!(store.list(now).expect("list after revoke").is_empty());
 
     let _ = std::fs::remove_dir_all(&dir);
 }

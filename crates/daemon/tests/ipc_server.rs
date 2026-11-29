@@ -245,7 +245,7 @@ async fn send_frame(client: &mut client::Stream, buffer: &mut Vec<u8>, frame: Va
 async fn unknown_action_is_a_failure_response() {
     let data_dir = temp_data_dir("ipc-unknown");
     // A bound connection is required for an unknown action to even reach
-    // the switch: an unattached frame is refused by the workspaceKey
+    // the switch: an unattached frame is refused by the bindingKey
     // gate first (daemon-host.ts L3478 precedes the L359 default arm).
     let chat = session_id(7);
     write_session(
@@ -271,7 +271,7 @@ async fn unknown_action_is_a_failure_response() {
     let gate = send_frame(
         &mut client,
         &mut buffer,
-        serde_json::json!({"version": 2, "id": "t-gate", "action": "does.not.exist"}),
+        serde_json::json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "t-gate", "action": "does.not.exist"}),
     )
     .await;
     let gate: DaemonResponse = serde_json::from_value(gate).unwrap();
@@ -286,7 +286,7 @@ async fn unknown_action_is_a_failure_response() {
         &mut client,
         &mut buffer,
         serde_json::json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "t-attach",
             "action": "attach",
             "clientKind": "terminal",
@@ -298,9 +298,9 @@ async fn unknown_action_is_a_failure_response() {
     let DaemonResponse::Success { result, .. } = attach else {
         panic!("attach must succeed");
     };
-    let key = result["workspaceKey"]
+    let key = result["bindingKey"]
         .as_str()
-        .expect("the attach answers a workspaceKey")
+        .expect("the attach answers a bindingKey")
         .to_owned();
     // The snapshot event rides behind the response (L1459): read it as
     // its own frame so the next read is the next response.
@@ -317,10 +317,10 @@ async fn unknown_action_is_a_failure_response() {
         &mut client,
         &mut buffer,
         serde_json::json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "t-unknown",
             "action": "does.not.exist",
-            "workspaceKey": key,
+            "bindingKey": key,
         }),
     )
     .await;
@@ -453,7 +453,7 @@ async fn stop_with_restart_notifies_the_other_connections_over_the_wire() {
     let hello = send_frame(
         &mut other,
         &mut other_buffer,
-        serde_json::json!({ "version": 2, "id": "t-hello", "action": "status" }),
+        serde_json::json!({ "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "t-hello", "action": "status" }),
     )
     .await;
     assert_eq!(hello["ok"], true);
@@ -464,7 +464,7 @@ async fn stop_with_restart_notifies_the_other_connections_over_the_wire() {
         &mut requester,
         &mut requester_buffer,
         serde_json::json!({
-            "version": 2,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
             "id": "t-restart",
             "action": "stop",
             "restart": true,

@@ -16,7 +16,7 @@
 mod common;
 
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
@@ -323,6 +323,70 @@ fn add_entry_appends_a_notice_immediately() {
         notice.get("turnId").is_none(),
         "no active turn on this path"
     );
+}
+
+#[test]
+fn concurrent_add_entry_requests_preserve_every_success() {
+    const COUNT: usize = 40;
+    let dir = temp_data_dir("sw-entry-concurrent");
+    let host = Arc::new(Host::new());
+    let id = session_id(40);
+    write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
+    let barrier = Arc::new(Barrier::new(COUNT));
+    let mut workers = Vec::new();
+    for index in 0..COUNT {
+        let host = Arc::clone(&host);
+        let dir = dir.clone();
+        let id = id.clone();
+        let barrier = Arc::clone(&barrier);
+        workers.push(std::thread::spawn(move || {
+            let mut state = bound_state();
+            load_chat(&host, &dir, &mut state, &id);
+            barrier.wait();
+            let response = call(
+                &host,
+                &dir,
+                &mut state,
+                request(
+                    &format!("entry-{index}"),
+                    "session.add-entry",
+                    &[(
+                        "entry",
+                        json!({ "kind": "notice", "text": format!("parallel-{index}") }),
+                    )],
+                ),
+            );
+            (index, response)
+        }));
+    }
+    let mut failures = Vec::new();
+    for worker in workers {
+        let (index, response) = worker.join().expect("add-entry worker");
+        if !matches!(response, DaemonResponse::Success { .. }) {
+            failures.push((index, response));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "successful requests failed: {failures:?}"
+    );
+
+    let record = read_record(&dir, &id);
+    let entries = record["entries"].as_array().expect("entries array");
+    assert_eq!(entries.len(), COUNT + 1, "no successful append was lost");
+    for index in 0..COUNT {
+        let expected = format!("parallel-{index}");
+        assert_eq!(
+            entries
+                .iter()
+                .filter(|entry| entry["text"].as_str() == Some(expected.as_str()))
+                .count(),
+            1,
+            "entry {index} must be stored exactly once"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

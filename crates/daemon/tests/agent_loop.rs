@@ -612,6 +612,69 @@ async fn the_user_entry_persists_before_the_model_answers_and_carries_the_source
 }
 
 #[tokio::test]
+async fn an_active_turn_save_preserves_an_external_add_entry() {
+    let root = temp_root("external-entry");
+    seed_session(&root);
+    let (addr, _mock) = mock_server().await;
+    let door = spawn_door().await;
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, std::sync::Weak::new())
+            .await
+            .expect("open"),
+    );
+    let worker = {
+        let runner = Arc::clone(&runner);
+        let req = request("slow", addr, UserEntrySource::Terminal);
+        tokio::spawn(async move { runner.send(req).await })
+    };
+    tokio::time::timeout(Duration::from_secs(2), async {
+        loop {
+            if saved(&root)
+                .entries
+                .iter()
+                .any(|entry| matches!(entry, SessionEntry::User { .. }))
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .expect("admission save");
+
+    let mut external = saved(&root);
+    external.entries.push(SessionEntry::Notice {
+        meta: SessionEntryMeta {
+            at: Some(chrono::Utc::now().timestamp_millis()),
+            turn_id: None,
+            ..SessionEntryMeta::default()
+        },
+        text: "external while the turn was active".to_owned(),
+        detail: None,
+        tone: None,
+        cause: None,
+    });
+    save_session(&root, &external, true).expect("external add-entry");
+
+    worker.await.expect("turn worker").expect("turn");
+    let record = saved(&root);
+    assert_eq!(assistant_texts(&record), vec!["late answer"]);
+    assert_eq!(
+        record
+            .entries
+            .iter()
+            .filter(|entry| {
+                matches!(entry, SessionEntry::Notice { text, .. } if text == "external while the turn was active")
+            })
+            .count(),
+        1,
+        "the settlement save must not overwrite the external append"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
 async fn deltas_merge_into_one_assistant_entry() {
     let root = temp_root("merge");
     seed_session(&root);

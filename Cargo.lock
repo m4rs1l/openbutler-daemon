@@ -436,6 +436,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "fs2"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
+dependencies = [
+ "libc",
+ "winapi",
+]
+
+[[package]]
 name = "futures-channel"
 version = "0.3.34"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1100,6 +1110,7 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "chrono",
+ "fs2",
  "futures-util",
  "getrandom 0.4.3",
  "if-addrs",
@@ -1125,7 +1136,7 @@ dependencies = [
 [[package]]
 name = "openbutler-protocol"
 version = "0.0.1"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=d78d378#d78d378d1dbb584aca5db5e07667872baf5aecf9"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=c468a9a8a1409822ac0782ec0a3c5d1b91691900#c468a9a8a1409822ac0782ec0a3c5d1b91691900"
 dependencies = [
  "serde",
  "serde_json",

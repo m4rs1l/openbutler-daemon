@@ -531,7 +531,7 @@ fn a_fresh_draft_starts_on_the_usage_default() {
         &host,
         &dir,
         &mut state,
-        &DaemonRequest::new("r2", "session.new").with("workspaceKey", json!("/ob/workspace")),
+        &DaemonRequest::new("r2", "session.new").with("bindingKey", json!("/ob/workspace")),
     );
     assert!(matches!(response, DaemonResponse::Success { .. }));
 

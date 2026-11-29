@@ -6,9 +6,9 @@ connect over a newline-delimited JSON frame protocol and render the state it
 hands them; every rule, decision and computation lives here, so a client
 never re-implements one.
 
-Status: pre-release (0.0.1). The host serves the full action set its CLI
-consumes and an integration suite drives the real binary. The wire may still
-change — embedders pin a git revision of `openbutler-protocol`.
+Status: pre-release. The host serves the full action set its CLI consumes and
+an integration suite drives the real binary. The wire may still change —
+embedders pin a git revision of `openbutler-protocol`.
 
 ## Install
 
@@ -110,11 +110,13 @@ The listen address also answers:
 | `POST /api/login` | `{deviceId, token, expiresAt}` for the admin account, through the same session store, attempt lock and device limit the framed door uses |
 | `POST /api/{action}` | The action's envelope; `404` for a name the catalog does not declare; `409` for a streaming action, which belongs on `/ws` |
 | `GET /api/actions` | The catalog: name, exposure, whether it mutates, whether it is view-only, whether it streams |
-| `GET /api/health` | `{"ok":true}` |
+| `GET /api/health` | Readiness (`200`/`503`) plus `protocolVersion` and `buildId` |
 
 Five actions are local only because they touch the host machine itself:
 `admin.create`, `logs.tail`, `settings.set-listen`, `sessions.prune` and
-`stop`. A remote caller gets the same sentence the socket door gives.
+`stop`. `mcp.manage` permits remote `list` but keeps `add`/`remove` local; the
+public catalog publishes these per-command authorities. A remote caller gets
+the same sentence the socket door gives.
 
 ```sh
 # A session token.
@@ -162,11 +164,12 @@ stay under 32 MiB (measured baseline 8.5 MiB against an architecture target of
   vectors, the pinned revision and both consumers together.
 - **Secrets stay in the secret document.** `settings.yaml` never carries a
   key; provider keys live in `config.yaml` and are written through the secrets
-  path. Credential-bearing actions — pairing codes, auth tokens, API keys,
-  provider setup, MCP server writes — are refused to remote connections.
+  path. Account creation, host logs, listen changes, session pruning, process
+  stop and MCP server writes stay local; a signed-in remote admin may manage
+  provider keys and setup.
 - **Durability is explicit.** Settings writes commit as a journaled pair,
-  session records are staged and renamed, and the ledger is write-ahead in
-  `state.db`.
+  session records use per-session locks, unique flushed temp files, atomic
+  rename and baseline merges, and the ledger is write-ahead in `state.db`.
 - **No `unwrap`, no `expect`, no `unsafe`** in library code. The workspace
   lint policy enforces it; review is not the gate.
 

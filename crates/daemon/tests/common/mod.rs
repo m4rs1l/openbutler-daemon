@@ -30,9 +30,9 @@ pub fn bound_state() -> DispatchState {
 /// always wins, so gate-refusal tests keep their own value.
 pub fn with_binding(state: &DispatchState, mut request: DaemonRequest) -> DaemonRequest {
     if let Some(key) = state.binding_key.as_deref()
-        && request.payload.get("workspaceKey").is_none()
+        && request.payload.get("bindingKey").is_none()
     {
-        request = request.with("workspaceKey", json!(key));
+        request = request.with("bindingKey", json!(key));
     }
     request
 }

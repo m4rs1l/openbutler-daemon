@@ -63,7 +63,7 @@ use uuid::Uuid;
 
 use crate::ledger::{LedgerWriter, StepUsageReport, UsageInput, UsageTokens};
 use crate::sidecar::{DoorError, Lane, SidecarDoor, sidecar_call};
-use crate::state::{self, SaveOutcome, SessionRecord, StateError, save_session};
+use crate::state::{self, SaveOutcome, SessionRecord, StateError, save_session_with_baseline};
 use crate::tool_runtime::catalog::native_definition;
 use crate::tool_runtime::format::format_tool_result;
 use crate::tool_runtime::pipeline::{
@@ -156,6 +156,8 @@ pub enum TurnError {
 
 struct SessionState {
     record: SessionRecord,
+    /// Last persisted record used to merge concurrent disk changes on save.
+    baseline: SessionRecord,
     /// Set on every mutation; cleared by a successful save so the periodic
     /// tick never rewrites an unchanged record.
     dirty: bool,
@@ -270,12 +272,14 @@ impl TurnRunner {
     ) -> Result<TurnRunner, TurnError> {
         let path = state::record_path(data_root, session_id).ok_or(TurnError::NotFound)?;
         let record = state::read_session_record(&path, session_id).ok_or(TurnError::Unreadable)?;
+        let baseline = record.clone();
         Ok(TurnRunner {
             door,
             data_root: data_root.to_owned(),
             session_id: session_id.to_owned(),
             state: Mutex::new(SessionState {
                 record,
+                baseline,
                 dirty: false,
             }),
             stop: Arc::new(AtomicBool::new(false)),
@@ -1412,8 +1416,14 @@ impl TurnRunner {
     }
 
     fn save(&self, state: &mut SessionState) -> Result<(), TurnError> {
-        match save_session(&self.data_root, &state.record, false)? {
+        match save_session_with_baseline(
+            &self.data_root,
+            &state.baseline,
+            &mut state.record,
+            false,
+        )? {
             SaveOutcome::Written(_) => {
+                state.baseline = state.record.clone();
                 state.dirty = false;
                 Ok(())
             }

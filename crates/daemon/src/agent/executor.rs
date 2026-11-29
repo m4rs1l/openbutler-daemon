@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use futures_util::future::BoxFuture;
 use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{NoticeTone, SessionEntry};
 use tokio::runtime::Handle;
@@ -66,6 +67,16 @@ pub trait TurnExecutor: Send + Sync {
     /// origin only while that session still exists, and must never
     /// create it just to ask.
     fn has_live_session(&self, session_id: &str) -> bool;
+
+    fn stop_all(&self) {}
+
+    fn busy_count(&self) -> usize {
+        0
+    }
+
+    fn shutdown(self: Arc<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async {})
+    }
     /// Spawns a turn and hands back a receiver that settles when the
     /// enqueued turn ends — the schedule pump's awaited
     /// `controller.sendMessage`. `Err` is the turn error (already
@@ -85,6 +96,7 @@ pub struct DoorExecutor {
     config: DoorConfig,
     door: tokio::sync::Mutex<Option<SidecarDoor>>,
     runners: Mutex<HashMap<String, Arc<TurnRunner>>>,
+    runner_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     /// Baseline snapshots handed to clients before their runner existed.
     pending_baselines: Mutex<HashMap<String, PublishSnapshot>>,
     /// The host runners publish live state to; weak so an executor never
@@ -104,6 +116,7 @@ impl DoorExecutor {
             config,
             door: tokio::sync::Mutex::new(None),
             runners: Mutex::new(HashMap::new()),
+            runner_locks: Mutex::new(HashMap::new()),
             pending_baselines: Mutex::new(HashMap::new()),
             host,
         }
@@ -111,6 +124,14 @@ impl DoorExecutor {
 
     /// The session's runner, opening the door and the record on first use.
     async fn runner_for(&self, session_id: &str) -> Result<Arc<TurnRunner>, TurnError> {
+        let create_lock = self
+            .runner_locks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .entry(session_id.to_owned())
+            .or_insert_with(|| Arc::new(tokio::sync::Mutex::new(())))
+            .clone();
+        let _creating = create_lock.lock().await;
         if let Some(runner) = self
             .runners
             .lock()
@@ -307,6 +328,36 @@ impl TurnExecutor for DoorExecutor {
             .contains_key(session_id)
     }
 
+    fn stop_all(&self) {
+        let runners = self
+            .runners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        for runner in runners.values() {
+            runner.stop(false);
+        }
+    }
+
+    fn busy_count(&self) -> usize {
+        let runners = self
+            .runners
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        runners
+            .values()
+            .filter(|runner| runner.is_turn_active())
+            .count()
+    }
+
+    fn shutdown(self: Arc<Self>) -> BoxFuture<'static, ()> {
+        Box::pin(async move {
+            let door = self.door.lock().await.take();
+            if let Some(door) = door {
+                door.shutdown().await;
+            }
+        })
+    }
+
     fn spawn_turn_for_event(
         self: Arc<Self>,
         session_id: String,
@@ -389,22 +440,77 @@ pub(crate) fn report_compact_error(data_dir: &Path, session_id: &str, error: &st
 }
 
 fn push_session_notice(data_dir: &Path, session_id: &str, text: String) {
-    let Some(path) = state::record_path(data_dir, session_id) else {
-        return;
-    };
-    let Some(mut record) = state::read_session_record(&path, session_id) else {
-        return;
-    };
-    record.entries.push(SessionEntry::Notice {
-        meta: SessionEntryMeta {
-            at: Some(chrono::Utc::now().timestamp_millis()),
-            turn_id: None,
-            ..SessionEntryMeta::default()
-        },
-        text,
-        detail: None,
-        tone: Some(NoticeTone::Error),
-        cause: None,
+    let _ = state::update_session(data_dir, session_id, true, |record| {
+        record.entries.push(SessionEntry::Notice {
+            meta: SessionEntryMeta {
+                at: Some(chrono::Utc::now().timestamp_millis()),
+                turn_id: None,
+                ..SessionEntryMeta::default()
+            },
+            text,
+            detail: None,
+            tone: Some(NoticeTone::Error),
+            cause: None,
+        });
+        Ok(true)
     });
-    let _ = state::save_session(data_dir, &record, true);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use std::path::PathBuf;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use super::*;
+    use crate::dispatch::Host;
+
+    fn config() -> DoorConfig {
+        DoorConfig {
+            node_program: PathBuf::from("node"),
+            node_args: Vec::new(),
+            script: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/fake-sidecar.mjs"),
+            mode: "ok".to_owned(),
+            providers: Some(vec!["ok".to_owned()]),
+            log_file: None,
+            env: Vec::new(),
+            spawn_timeout: Duration::from_secs(4),
+            idle_kill: Duration::from_secs(3600),
+            drain_max: Duration::from_millis(900),
+            queue_max_wait: Duration::from_millis(2500),
+            first_event_timeout: Duration::from_secs(1),
+            inter_event_timeout: Duration::from_secs(1),
+            concurrency: 4,
+            line_cap: 64 * 1024,
+        }
+    }
+
+    async fn fixture(tag: &str) -> (Arc<DoorExecutor>, Arc<Host>, String, PathBuf) {
+        let dir = std::env::temp_dir().join(format!("ob-executor-{tag}-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let host = Arc::new(Host::new());
+        let draft = crate::dispatch::session_write::create_draft(&host, &dir);
+        let id = draft.meta.id.clone();
+        state::save_session(&dir, &draft, true).unwrap();
+        let executor = Arc::new(DoorExecutor::new(
+            dir.clone(),
+            config(),
+            Arc::downgrade(&host),
+        ));
+        (executor, host, id, dir)
+    }
+
+    #[tokio::test]
+    async fn concurrent_first_use_creates_one_runner() {
+        let (executor, _host, id, dir) = fixture("one-runner").await;
+        let (left, right) = tokio::join!(executor.runner_for(&id), executor.runner_for(&id));
+        let left = left.unwrap();
+        let right = right.unwrap();
+        assert!(Arc::ptr_eq(&left, &right));
+        executor.shutdown().await;
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }
