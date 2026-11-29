@@ -252,7 +252,12 @@ impl SidecarDoor {
         let route = { self.inner.routes.lock().await.remove(id) };
         self.inner.queue.remove(id);
         if let Some(route) = route {
-            let _ = route.tx.send(Err(DoorError::QueueTimeout)).await;
+            let _ = route
+                .tx
+                .send(Err(DoorError::QueueTimeout(
+                    self.inner.config.queue_max_wait,
+                )))
+                .await;
             drop(route.tx);
         }
     }

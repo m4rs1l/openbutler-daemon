@@ -30,8 +30,8 @@ pub fn door_is_retryable(error: &crate::sidecar::DoorError) -> bool {
     use crate::sidecar::DoorError;
     matches!(
         error,
-        DoorError::HandshakeTimeout(_)
-            | DoorError::QueueTimeout
+        DoorError::HandshakeTimeout { .. }
+            | DoorError::QueueTimeout(_)
             | DoorError::FirstEventTimeout
             | DoorError::InterEventTimeout
             | DoorError::ProcessExited

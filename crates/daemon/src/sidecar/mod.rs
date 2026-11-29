@@ -96,32 +96,46 @@ impl DoorConfig {
     }
 }
 
+/// The stderr tail as a suffix, when the child left one.
+fn stderr_suffix(detail: &Option<String>) -> String {
+    match detail {
+        Some(text) => format!(" (stderr: {text})"),
+        None => String::new(),
+    }
+}
+
 /// Door-level refusals. The message is the contract where it surfaces
-/// to callers.
+/// to callers: it names what actually happened — never an internal
+/// mechanism ("queue", "handshake") that the reader cannot act on.
 #[derive(Debug, Clone, thiserror::Error)]
 /// Why the door refused or broke.
 pub enum DoorError {
-    #[error("the sidecar handshake never arrived within {0:?}")]
-    HandshakeTimeout(Duration),
-    #[error("sidecar protocol version {got} does not match host version {expected}")]
+    #[error("the model process did not finish starting within {window:?}{}", stderr_suffix(.detail))]
+    HandshakeTimeout {
+        window: Duration,
+        detail: Option<String>,
+    },
+    #[error("the model process speaks sidecar contract {got}, but this host needs {expected}")]
     ProtocolVersionMismatch { expected: u32, got: u32 },
-    #[error("provider `{0}` was not in the handshake allowlist")]
+    #[error("the model process does not offer provider `{0}`")]
     ProviderNotAllowed(String),
-    #[error("sidecar protocol violation: {0}")]
+    #[error("the model process broke the wire contract: {0}")]
     ProtocolViolation(String),
-    #[error("the call waited in the queue longer than allowed")]
-    QueueTimeout,
-    #[error("no sidecar event arrived within the first-event window")]
+    #[error(
+        "the host was already running its maximum number of model calls for the whole {0:?}, so this call never started"
+    )]
+    QueueTimeout(Duration),
+    #[error("the model process accepted the call but sent nothing back")]
     FirstEventTimeout,
-    #[error("the sidecar went quiet between events")]
+    #[error("the model process stopped sending in the middle of the answer")]
     InterEventTimeout,
     #[error("the call was cancelled")]
     Cancelled,
-    #[error("the sidecar process exited")]
+    #[error("the model process exited before the call finished")]
     ProcessExited,
-    #[error("sidecar spawn failed: {0}")]
+    #[error("the model process could not start: {0}")]
     SpawnFailed(String),
-    #[error("sidecar i/o: {0}")]
+    #[error("the model process link failed: {0}")]
     Io(String),
 }
 
@@ -361,9 +375,21 @@ impl SidecarDoor {
     /// Attach the child's stderr tail to a spawn failure: "why won't it
     /// start" must never be a guess.
     fn with_stderr(&self, error: DoorError) -> DoorError {
-        match process::tail_text(&self.inner.stderr_tail) {
-            Some(tail) => DoorError::SpawnFailed(format!("{error} (stderr: {tail})")),
-            None => error,
+        let Some(tail) = process::tail_text(&self.inner.stderr_tail) else {
+            return error;
+        };
+        match error {
+            DoorError::HandshakeTimeout {
+                window,
+                detail: None,
+            } => DoorError::HandshakeTimeout {
+                window,
+                detail: Some(tail),
+            },
+            DoorError::ProcessExited => {
+                DoorError::SpawnFailed(format!("it exited during startup (stderr: {tail})"))
+            }
+            other => other,
         }
     }
 

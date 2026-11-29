@@ -137,7 +137,12 @@ pub(crate) async fn handshake(
     loop {
         let item = match tokio::time::timeout_at(deadline, events.recv()).await {
             Ok(item) => item,
-            Err(_) => return Err(DoorError::HandshakeTimeout(config.spawn_timeout)),
+            Err(_) => {
+                return Err(DoorError::HandshakeTimeout {
+                    window: config.spawn_timeout,
+                    detail: None,
+                });
+            }
         };
         match item {
             None => return Err(DoorError::ProcessExited),

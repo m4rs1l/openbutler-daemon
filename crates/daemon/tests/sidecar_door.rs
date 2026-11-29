@@ -110,7 +110,10 @@ async fn a_wrong_protocol_version_refuses_the_spawn() {
 #[tokio::test]
 async fn no_ready_handshake_times_out() {
     let error = spawn("no-ready").await.expect_err("silent child");
-    assert!(matches!(error, DoorError::HandshakeTimeout(_)), "{error}");
+    assert!(
+        matches!(error, DoorError::HandshakeTimeout { .. }),
+        "{error}"
+    );
 }
 
 #[tokio::test]
@@ -341,10 +344,21 @@ async fn a_queued_call_expires_with_an_explicit_error() {
     // The queue deadline is a stream outcome: the call returns a handle
     // immediately so it can be cancelled while queued.
     let (_, terminal) = drain(&mut queued).await;
+    let text = terminal
+        .as_ref()
+        .map(ToString::to_string)
+        .unwrap_or_default();
     assert!(
-        matches!(terminal, Some(DoorError::QueueTimeout)),
+        matches!(terminal, Some(DoorError::QueueTimeout(_))),
         "the queue deadline arrives on the stream, got {terminal:?}"
     );
+    // The message names the real condition — the host was at its call
+    // limit for the whole window — and never an internal mechanism.
+    assert!(
+        text.contains("maximum number of model calls") && text.contains("250ms"),
+        "{text}"
+    );
+    assert!(!text.contains("queue"), "{text}");
 
     hold.cancel().await;
     let _ = drain(&mut hold).await;

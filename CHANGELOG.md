@@ -17,10 +17,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   generation number so a task from an old process can never mark its
   successor dead, and calls still queued when a child goes are abandoned
   rather than sent to the replacement.
-- A child that cannot start fails the call with its own reason. The newest
+- A door error now names what happened to the call instead of an internal
+  mechanism: "the call waited in the queue longer than allowed" — wrong on
+  a dead door, where nothing was waiting for capacity — became "the host
+  was already running its maximum number of model calls for the whole
+  2.5s, so this call never started", and the rest say that the model
+  process could not start (with the child's stderr tail), exited, accepted
+  the call and sent nothing, or stopped mid-answer.
+- A child that cannot start fails the call with its own reason: the newest
   8 KiB of the child's stderr and its exit status are kept (they were read
-  and thrown away before), so a spawn failure surfaces as
-  `spawn failed: … (stderr: …)` instead of a queue timeout, and
+  and thrown away before), so a start failure carries `(stderr: …)` and
   `SidecarDoor::last_stderr` / `last_exit` expose the same evidence.
 
 ## [0.0.7] - 2026-11-28
