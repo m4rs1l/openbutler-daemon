@@ -7,11 +7,18 @@
 //! decision.
 
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 
 use super::{DoorConfig, DoorError};
+
+/// How much of the child's stderr the door keeps for diagnosis. A
+/// crashed Node process explains itself here ("JavaScript heap out of
+/// memory", a stack trace, a missing module); throwing that away made
+/// every death unexplained.
+const TAIL_BYTES: usize = 8 * 1024;
 
 pub(crate) struct ChildWriter {
     stdin: Option<BufWriter<ChildStdin>>,
@@ -47,7 +54,13 @@ impl ChildWriter {
 /// Start `node <script>` with a minimal environment: only what the
 /// contract allows (PATH/HOME, SystemRoot on Windows) plus the door's
 /// own extras — the sidecar never inherits the daemon's full environment.
-pub(crate) async fn spawn(config: &DoorConfig) -> Result<(ChildWriter, ChildStdout), DoorError> {
+pub(crate) async fn spawn(
+    config: &DoorConfig,
+    stderr_tail: Arc<Mutex<String>>,
+) -> Result<(ChildWriter, ChildStdout), DoorError> {
+    if let Ok(mut tail) = stderr_tail.lock() {
+        tail.clear();
+    }
     let mut command = Command::new(&config.node_program);
     for flag in &config.node_args {
         command.arg(flag);
@@ -95,7 +108,7 @@ pub(crate) async fn spawn(config: &DoorConfig) -> Result<(ChildWriter, ChildStdo
         .stderr
         .take()
         .ok_or_else(|| DoorError::SpawnFailed("stderr pipe missing".into()))?;
-    tokio::spawn(drain_stderr(stderr));
+    tokio::spawn(drain_stderr(stderr, stderr_tail));
 
     Ok((
         ChildWriter {
@@ -106,15 +119,41 @@ pub(crate) async fn spawn(config: &DoorConfig) -> Result<(ChildWriter, ChildStdo
     ))
 }
 
-/// Keep the child's stderr flowing: a full pipe would freeze the
-/// sidecar. Diagnostics are drained (the contract keeps stdout pure);
-/// a bounded tail for debugging is a later hook, not a door concern.
-async fn drain_stderr(mut stderr: ChildStderr) {
+/// Keep the child's stderr flowing — a full pipe would freeze the
+/// sidecar — and keep the newest bytes so the next failure can say why.
+async fn drain_stderr(mut stderr: ChildStderr, tail: Arc<Mutex<String>>) {
     let mut chunk = [0u8; 4096];
     loop {
         match stderr.read(&mut chunk).await {
             Ok(0) | Err(_) => return,
-            Ok(_) => {}
+            Ok(read) => push_tail(&tail, &chunk[..read]),
         }
+    }
+}
+
+/// Append to the bounded tail, keeping the newest text.
+fn push_tail(tail: &Mutex<String>, bytes: &[u8]) {
+    let Ok(mut guard) = tail.lock() else {
+        return;
+    };
+    guard.push_str(&String::from_utf8_lossy(bytes));
+    if guard.len() > TAIL_BYTES {
+        let mut cut = guard.len() - TAIL_BYTES;
+        while cut < guard.len() && !guard.is_char_boundary(cut) {
+            cut += 1;
+        }
+        *guard = guard[cut..].to_owned();
+    }
+}
+
+/// The tail as one trimmed string, or `None` when the child said
+/// nothing.
+pub(crate) fn tail_text(tail: &Mutex<String>) -> Option<String> {
+    let guard = tail.lock().ok()?;
+    let text = guard.trim();
+    if text.is_empty() {
+        None
+    } else {
+        Some(text.to_owned())
     }
 }

@@ -152,17 +152,53 @@ impl SidecarDoor {
         }
     }
 
+    /// Queued calls never went out: forbid them from reaching a
+    /// replacement child, which could not route their events anyway.
+    async fn abandon_queue(&self) {
+        for entry in self.inner.queue.drain_all() {
+            entry.control.mark_aborted();
+        }
+    }
+
+    /// Best-effort exit status of the child that just ended, kept for the
+    /// diagnosis of the next failure.
+    async fn observe_exit(&self) {
+        let status = {
+            let mut guard = self.inner.writes.lock().await;
+            match guard.as_mut() {
+                Some(writes) => tokio::time::timeout(Duration::from_millis(250), writes.wait())
+                    .await
+                    .ok()
+                    .and_then(|result| result.ok()),
+                None => None,
+            }
+        };
+        self.record_exit(status);
+    }
+
     pub(crate) async fn on_child_eof(&self) {
         self.inner.state.send_replace(DoorState::Dead);
         self.fail_all(DoorError::ProcessExited).await;
+        self.abandon_queue().await;
+        self.observe_exit().await;
     }
 
     pub(crate) async fn on_protocol_violation(&self, error: DoorError) {
         // Dead first so no pump admits anything while we tear down.
         self.inner.state.send_replace(DoorState::Dead);
         self.fail_all(error).await;
-        let mut writes = self.inner.writes.lock().await;
-        let _ = writes.kill().await;
+        self.abandon_queue().await;
+        let status = {
+            let mut guard = self.inner.writes.lock().await;
+            match guard.as_mut() {
+                Some(writes) => {
+                    let _ = writes.kill().await;
+                    writes.wait().await.ok()
+                }
+                None => None,
+            }
+        };
+        self.record_exit(status);
     }
 
     /// Cancel one call: never-sent calls are forbidden from ever going
@@ -176,17 +212,20 @@ impl SidecarDoor {
         let control = route.control.clone();
         drop(route.tx);
         let was_sent = {
-            let mut writes = self.inner.writes.lock().await;
-            if control.is_sent() {
-                if let Ok(line) =
-                    serde_json::to_string(&SidecarCommand::Cancel { id: id.to_owned() })
-                {
-                    let _ = writes.write_line(&line).await;
+            let mut guard = self.inner.writes.lock().await;
+            match guard.as_mut() {
+                Some(writes) if control.is_sent() => {
+                    if let Ok(line) =
+                        serde_json::to_string(&SidecarCommand::Cancel { id: id.to_owned() })
+                    {
+                        let _ = writes.write_line(&line).await;
+                    }
+                    true
                 }
-                true
-            } else {
-                control.mark_aborted();
-                false
+                _ => {
+                    control.mark_aborted();
+                    false
+                }
             }
         };
         if was_sent {
@@ -250,12 +289,22 @@ impl SidecarDoor {
         }
     }
 
-    /// End the process and mark the door dead (supervisor paths).
+    /// End the process and mark the door dead (supervisor paths). The
+    /// door stays usable: the next call spawns a replacement.
     pub(crate) async fn kill_child(&self) {
-        let mut writes = self.inner.writes.lock().await;
-        let _ = writes.kill().await;
-        drop(writes);
+        self.abandon_queue().await;
+        let status = {
+            let mut guard = self.inner.writes.lock().await;
+            match guard.as_mut() {
+                Some(writes) => {
+                    let _ = writes.kill().await;
+                    writes.wait().await.ok()
+                }
+                None => None,
+            }
+        };
         self.inner.state.send_replace(DoorState::Dead);
+        self.record_exit(status);
     }
 
     /// Free a sent call's slot exactly once and look for queued work.

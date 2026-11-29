@@ -4,6 +4,10 @@
 //! zero in-flight calls kills immediately; with calls still running the
 //! door drains — and gives up at the drain maximum, killing the process
 //! even if a call never ends. New work is refused once not-Ready.
+//!
+//! The kill is an *unload*, not a death: the door handle keeps working,
+//! and the next call spawns a replacement child. A supervisor only ever
+//! watches the generation it was started for.
 
 use std::time::Duration;
 
@@ -24,25 +28,28 @@ pub enum DoorState {
 /// exact; 50ms keeps the state machine cheap and the tests honest.
 const TICK: Duration = Duration::from_millis(50);
 
-pub(crate) async fn run(door: SidecarDoor, mut state: watch::Receiver<DoorState>) {
+pub(crate) async fn run(door: SidecarDoor, mut state: watch::Receiver<DoorState>, generation: u64) {
     let idle_ms = u64::try_from(door.inner.config.idle_kill.as_millis()).unwrap_or(u64::MAX);
     let drain_ms = u64::try_from(door.inner.config.drain_max.as_millis()).unwrap_or(u64::MAX);
     let mut drain_deadline_ms: u64 = 0;
 
     loop {
+        if !door.is_current(generation) {
+            return; // this child is gone; its successor owns the door
+        }
         tokio::select! {
             changed = state.changed() => {
                 if changed.is_err() {
                     return; // the door handle is gone
                 }
-                if *state.borrow() == DoorState::Dead {
+                if *state.borrow() == DoorState::Dead || !door.is_current(generation) {
                     return;
                 }
                 continue;
             }
             _ = tokio::time::sleep(TICK) => {}
         }
-        if *state.borrow() == DoorState::Dead {
+        if !door.is_current(generation) || *state.borrow() == DoorState::Dead {
             return;
         }
 

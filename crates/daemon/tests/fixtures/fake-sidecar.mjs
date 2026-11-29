@@ -1,10 +1,21 @@
 // Fake sidecar for the door tests: real NDJSON over stdin/stdout,
 // behavior keyed by the call id prefix. Never part of production.
-import { appendFileSync } from "node:fs";
+import { appendFileSync, existsSync } from "node:fs";
 
 const MODE = process.env.FAKE_MODE ?? "default";
 const PROVIDERS = JSON.parse(process.env.FAKE_PROVIDERS ?? '["ok"]');
 const LOG = process.env.FAKE_LOG;
+// Every spawn is recorded beside the call log, so a test can count how
+// many children the door started.
+if (LOG) appendFileSync(LOG + ".spawns", "spawn " + process.pid + "\n");
+// A sentinel file makes the next spawn refuse to start: the door must
+// surface the reason instead of a queue timeout.
+const FAIL_FILE = process.env.FAKE_FAIL_FILE;
+if (FAIL_FILE && existsSync(FAIL_FILE)) {
+  process.stderr.write("sidecar refused to start: missing provider key\n");
+  process.exit(7);
+}
+process.stderr.write("fake-sidecar up pid=" + process.pid + "\n");
 
 const active = new Map();
 let buffer = "";

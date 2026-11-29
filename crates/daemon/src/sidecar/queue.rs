@@ -74,6 +74,15 @@ impl Queue {
         None
     }
 
+    /// Take every queued entry — the child died, so none of them may go
+    /// out any more. Their controls are aborted by the caller.
+    pub(crate) fn drain_all(&self) -> Vec<Entry> {
+        let mut state = self.lock();
+        let mut all: Vec<Entry> = state.interactive.drain(..).collect();
+        all.extend(state.background.drain(..));
+        all
+    }
+
     /// Drop a queued entry (cancelled or expired). Returns whether it
     /// was still there.
     pub(crate) fn remove(&self, id: &str) -> bool {

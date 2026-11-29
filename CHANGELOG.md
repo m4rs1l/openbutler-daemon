@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- An idle kill no longer leaves the door permanently dead. The child is a
+  replaceable resource: after the ten-minute idle unload, or after a crash,
+  the next call spawns a replacement under a spawn lock — ten waiting
+  callers start one child, not ten — instead of sitting in the queue until
+  the 2.5 s watchdog answers `QueueTimeout`. Every child carries a
+  generation number so a task from an old process can never mark its
+  successor dead, and calls still queued when a child goes are abandoned
+  rather than sent to the replacement.
+- A child that cannot start fails the call with its own reason. The newest
+  8 KiB of the child's stderr and its exit status are kept (they were read
+  and thrown away before), so a spawn failure surfaces as
+  `spawn failed: … (stderr: …)` instead of a queue timeout, and
+  `SidecarDoor::last_stderr` / `last_exit` expose the same evidence.
+
 ## [0.0.7] - 2026-11-28
 
 ### Removed
