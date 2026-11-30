@@ -51,9 +51,9 @@ pub fn tail(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(
             crate::logging::Level::parse(text)
-                .ok_or_else(|| "level must be error, warn, info, or debug.".to_owned())?,
+                .ok_or_else(|| "level must be error, warn, info, debug, or trace.".to_owned())?,
         ),
-        Some(_) => return Err("level must be error, warn, info, or debug.".to_owned()),
+        Some(_) => return Err("level must be error, warn, info, debug, or trace.".to_owned()),
     };
     let event = match request.get("event") {
         None | Some(Value::Null) => None,

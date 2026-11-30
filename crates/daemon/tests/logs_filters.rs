@@ -107,7 +107,7 @@ fn a_bad_level_is_refused_by_name() {
     seed(&dir);
     match call(&dir, "g5", json!({ "lines": 10, "level": "loud" })) {
         DaemonResponse::Failure { error, .. } => {
-            assert_eq!(error, "level must be error, warn, info, or debug.")
+            assert_eq!(error, "level must be error, warn, info, debug, or trace.")
         }
         DaemonResponse::Success { result, .. } => panic!("expected a refusal, got {result}"),
     }

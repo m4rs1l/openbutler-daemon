@@ -19,6 +19,7 @@ mod config_report;
 pub mod fanout;
 mod host;
 mod keys;
+mod logs;
 mod logs_tail;
 mod model_list;
 mod permissions;
@@ -71,6 +72,8 @@ const PRE_ATTACH: &[&str] = &[
     "skills.list",
     "sessions.prune",
     "logs.tail",
+    "logs.query",
+    "logs.set-level",
     "daemon.install",
     "daemon.uninstall",
     "telegram.status",
@@ -660,6 +663,17 @@ fn route(
         // it. Local-only — reading host files over a remote token is new
         // authority the source never granted.
         "logs.tail" => match logs_tail::tail(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        // The log system's own surfaces: the host answers the query from
+        // its ring and owns the level it applies (admin capability, like
+        // any runtime state). The client renders, the host decides.
+        "logs.query" => match logs::query(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "logs.set-level" => match logs::set_level(host, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
