@@ -8,8 +8,14 @@ on:
 
 jobs:
   lint:
-    name: format and clippy
-    runs-on: ubuntu-latest
+    name: format and clippy (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      # Windows runs clippy too: cfg(windows) branches (the console-control
+      # shutdown doors, the Run-key writer) never compile on the Ubuntu job.
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       # Installs the exact toolchain pinned by rust-toolchain.toml.
@@ -21,8 +27,10 @@ jobs:
     name: test (${{ matrix.os }})
     strategy:
       fail-fast: false
+      # macOS is Tier 1: the launchd autostart, the NFD path keys and the
+      # unix signal doors all ship there, so the suite runs there too.
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

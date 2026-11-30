@@ -39,12 +39,38 @@ fn working_set(pid: u32) -> Option<u64> {
     String::from_utf8_lossy(&output.stdout).trim().parse().ok()
 }
 
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn working_set(pid: u32) -> Option<u64> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let line = status.lines().find(|line| line.starts_with("VmRSS:"))?;
     let kibibytes: u64 = line.split_whitespace().nth(1)?.parse().ok()?;
     Some(kibibytes * 1024)
+}
+
+/// macOS has no `/proc`: the resident set comes from `ps -o rss=` in
+/// kibibytes, parsed here so the format is pinned without spawning.
+#[cfg(target_os = "macos")]
+fn working_set(pid: u32) -> Option<u64> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    parse_ps_rss(&String::from_utf8_lossy(&output.stdout))
+}
+
+#[cfg(target_os = "macos")]
+fn parse_ps_rss(stdout: &str) -> Option<u64> {
+    let kibibytes: u64 = stdout.trim().split_whitespace().next()?.parse().ok()?;
+    Some(kibibytes * 1024)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ps_rss_is_read_as_kibibytes() {
+    assert_eq!(parse_ps_rss("  84712\n"), Some(84_712 * 1024));
+    assert_eq!(parse_ps_rss("84712"), Some(84_712 * 1024));
+    assert_eq!(parse_ps_rss(""), None);
+    assert_eq!(parse_ps_rss("not a number"), None);
 }
 
 #[test]
