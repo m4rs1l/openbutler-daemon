@@ -270,10 +270,10 @@ async fn run_action(
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
     let auth = AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
-    let admitted = auth.verify(token).await.ok().flatten().is_some();
-    if !admitted {
+    let admitted = auth.verify(token).await.ok().flatten();
+    let Some(session) = admitted else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
-    }
+    };
     let request = match bridge_request(&action, &body) {
         Ok(request) => request,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
@@ -285,6 +285,7 @@ async fn run_action(
         // A remote client, whichever door it came through: the exposure gate
         // in the dispatcher decides what it may call.
         dispatch_state.set_remote(true);
+        dispatch_state.set_actor(session.id.clone());
         dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
     })
     .await;

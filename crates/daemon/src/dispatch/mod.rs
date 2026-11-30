@@ -74,6 +74,7 @@ const PRE_ATTACH: &[&str] = &[
     "logs.tail",
     "logs.query",
     "logs.set-level",
+    "audit.query",
     "daemon.install",
     "daemon.uninstall",
     "telegram.status",
@@ -190,10 +191,26 @@ fn route(
         return failure(request, format!("Unknown IPC action: {}", request.action));
     };
     if state.remote && entry.exposure == Exposure::Local {
+        audit_event(
+            data_dir,
+            state,
+            "audit.refused",
+            entry.name,
+            "denied",
+            "exposure",
+        );
         return failure(request, local_refusal(entry.name));
     }
     // The view-only gate on the resolved action (L3497-3499).
     if needs_binding && state.read_only && !entry.view_only {
+        audit_event(
+            data_dir,
+            state,
+            "audit.refused",
+            entry.name,
+            "denied",
+            "view-only",
+        );
         return failure(request, "This subagent session is view-only.".to_owned());
     }
     match action {
@@ -579,12 +596,45 @@ fn route(
         // local-only rule that remains covers identity and process control
         // (`admin.create`, `logs.tail`, `mcp.manage` add, `sessions.prune`).
         "settings.setup" => match crate::settings::setup::handle(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(data_dir, state, "audit.settings_changed", "setup", "ok", "");
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.settings_changed",
+                    "setup",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "settings.set-listen" => match crate::settings::listen::handle(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.settings_changed",
+                    "listen",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.settings_changed",
+                    "listen",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
 
         // The manager screen's whole state: host-wide, needs no binding, and
@@ -635,16 +685,69 @@ fn route(
             Err(error) => failure(request, error),
         },
         "admin.create" => match admin::create(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(data_dir, state, "audit.admin_created", "admin", "ok", "");
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.admin_created",
+                    "admin",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "keys.add" => match keys::add(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.key_changed",
+                    key_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.key_changed",
+                    key_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "keys.remove" => match keys::remove(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.key_changed",
+                    key_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.key_changed",
+                    key_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         // The usage screen's whole state: host-wide, needs no binding, and
         // safe on a view-only attachment (counts, never key material).
@@ -656,8 +759,21 @@ fn route(
         // them. Local-only — the source ran this in the CLI process on the
         // host, and this port keeps that authority envelope.
         "sessions.prune" => match sessions_prune::prune(data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(data_dir, state, "audit.pruned", "sessions", "ok", "");
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.pruned",
+                    "sessions",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         // The machine log's tail: the host owns the file, so the host reads
         // it. Local-only — reading host files over a remote token is new
@@ -677,30 +793,122 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
+        // The audit chain's read surface: append-only evidence the host
+        // verifies as it reads it.
+        "audit.query" => match audit_query(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         // The login entry: a machine change the host owns, so the host
         // writes it - the foreign-value guard, the unit text and the Run
         // command line all live beside the process that registers them.
         "daemon.install" => match autostart::install(request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.autostart_changed",
+                    "install",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.autostart_changed",
+                    "install",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "daemon.uninstall" => match autostart::uninstall(request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.autostart_changed",
+                    "uninstall",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.autostart_changed",
+                    "uninstall",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         // The snapshot writes host files, so the host writes them — the
         // same boundary as the login entry, one directory per ask.
         "admin.backup" => match crate::backup::run(data_dir) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(data_dir, state, "audit.backup_taken", "", "ok", "");
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(data_dir, state, "audit.backup_taken", "", "failed", &error);
+                failure(request, error)
+            }
         },
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.permissions_changed",
+                    "mode",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.permissions_changed",
+                    "mode",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "permissions.manage" => match permissions::manage(host, data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.permissions_changed",
+                    "manage",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.permissions_changed",
+                    "manage",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
         },
         "schedule.manage" => schedule::handle_schedule_manage(host, data_dir, request),
         "ledger.events" => match ledger::list_events(data_dir, request.get("limit")) {
@@ -739,6 +947,96 @@ fn route(
             let _ = other;
             failure(request, format!("Unknown IPC action: {}", request.action))
         }
+    }
+}
+
+/// The provider a key action named (audit evidence target); absent when
+/// the payload carried none.
+fn key_target(request: &DaemonRequest) -> &str {
+    request
+        .payload
+        .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// One admin action into the audit chain. Evidence is best-effort at
+/// the dispatch layer: the action has already happened, so a chain
+/// write problem is reported, never allowed to rewrite the answer.
+/// `state.actor()` and the door (`pipe`/`tcp`) say who asked from where.
+fn audit_event(
+    data_dir: &Path,
+    state: &DispatchState,
+    event: &str,
+    target: &str,
+    result: &str,
+    code: &str,
+) {
+    crate::audit::note(
+        data_dir,
+        event,
+        state.actor(),
+        target,
+        result,
+        code,
+        if state.remote { "tcp" } else { "pipe" },
+    );
+}
+
+/// `audit.query`: `{limit?, event?, actor?, result?, since?, until?}` →
+/// `{records: [...]}`, the newest matching records the chain carries.
+fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+    let limit = match request.get("limit") {
+        None | Some(Value::Null) => 20,
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(value) if (1..=1000).contains(&value) => value,
+            _ => return Err("limit must be a whole number between 1 and 1000.".to_owned()),
+        },
+        Some(_) => return Err("limit must be a whole number between 1 and 1000.".to_owned()),
+    };
+    let event = optional_text(request, "event")?;
+    let actor = optional_text(request, "actor")?;
+    let result = optional_text(request, "result")?;
+    let since = optional_stamp(request, "since")?;
+    let until = optional_stamp(request, "until")?;
+    let records = crate::audit::query(
+        data_dir,
+        &crate::audit::Filters {
+            limit: limit as usize,
+            event: event.as_deref(),
+            actor: actor.as_deref(),
+            result: result.as_deref(),
+            since,
+            until,
+        },
+    );
+    Ok(json!({ "records": records }))
+}
+
+/// One optional bounded string filter.
+fn optional_text(request: &DaemonRequest, name: &str) -> Result<Option<String>, String> {
+    match request.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) if !text.is_empty() && text.len() <= 128 => {
+            Ok(Some(text.clone()))
+        }
+        Some(_) => Err(format!(
+            "{name} must be a non-empty string under 128 bytes."
+        )),
+    }
+}
+
+/// One optional RFC 3339 boundary.
+fn optional_stamp(
+    request: &DaemonRequest,
+    name: &str,
+) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
+    match request.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => chrono::DateTime::parse_from_rfc3339(text)
+            .map(|stamp| Some(stamp.with_timezone(&chrono::Utc)))
+            .map_err(|_| format!("{name} must be an RFC 3339 timestamp.")),
+        Some(_) => Err(format!("{name} must be an RFC 3339 timestamp.")),
     }
 }
 

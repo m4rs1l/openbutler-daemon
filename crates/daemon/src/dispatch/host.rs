@@ -78,6 +78,10 @@ pub struct DispatchState {
     /// This connection's own pace: one token bucket, answered as a
     /// refusal when a stream outpaces the host.
     pub(super) rate: crate::dispatch::rate::RateGate,
+    /// Who this connection is for the audit trail: empty on the host
+    /// pipe (reads back as `local`), the device session id once a
+    /// remote door has admitted it.
+    actor: String,
 }
 
 impl DispatchState {
@@ -109,6 +113,21 @@ impl DispatchState {
         let requested = self.shutdown_after_response;
         self.shutdown_after_response = false;
         requested
+    }
+
+    /// Who this connection is for the audit trail: `local` on the host
+    /// pipe, the device session id on a remote door.
+    pub fn actor(&self) -> &str {
+        if self.actor.is_empty() {
+            "local"
+        } else {
+            &self.actor
+        }
+    }
+
+    /// Records the authenticated identity for audit evidence.
+    pub fn set_actor(&mut self, actor: impl Into<String>) {
+        self.actor = actor.into();
     }
 
     /// Marks the connection as remote (the server, before the first frame).

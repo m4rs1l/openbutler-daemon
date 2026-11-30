@@ -4,6 +4,7 @@
 //! lives here.
 
 pub mod agent;
+pub mod audit;
 pub mod auth;
 pub mod auto_review;
 pub mod autostart;

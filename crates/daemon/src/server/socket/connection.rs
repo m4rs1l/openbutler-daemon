@@ -277,7 +277,7 @@ where
                 &mut pending,
             )
             .await?;
-            admit(&auth, &frame, &outbound).await
+            admit(&auth, &frame, &outbound, &data_dir).await
         };
         remote_identity = tokio::time::timeout(auth_timeout, admission)
             .await
@@ -290,6 +290,9 @@ where
                 drop(roster);
                 drop_connection(outbound, writer_task).await
             };
+        }
+        if let Some(identity) = &remote_identity {
+            dispatch_state.set_actor(identity.session.id.clone());
         }
         let tail = admission_decoder.pending().to_vec();
         if !tail.is_empty() && decoder.append(&tail).is_err() {
@@ -419,7 +422,12 @@ where
 
 /// The admission verdict for one remote opening frame: answer with the fixed
 /// wording and retain the verified identity for per-request revalidation.
-async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<RemoteIdentity> {
+async fn admit(
+    auth: &AuthService,
+    frame: &[u8],
+    outbound: &Outbound,
+    data_dir: &std::path::Path,
+) -> Option<RemoteIdentity> {
     if check_json_budget(frame).is_err() {
         return None;
     }
@@ -455,10 +463,28 @@ async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<
                     reply(outbound, dispatch::envelope_success(id, result))
                         .await
                         .ok()?;
+                    crate::audit::note(
+                        data_dir,
+                        "audit.login",
+                        &session.id,
+                        &device,
+                        "ok",
+                        "",
+                        "tcp",
+                    );
                     Some(RemoteIdentity { token, session })
                 }
                 Err(error) => {
                     let _ = reply(outbound, dispatch::envelope_failure(id, error.message())).await;
+                    crate::audit::note(
+                        data_dir,
+                        "audit.login",
+                        username,
+                        &device,
+                        "denied",
+                        error.message(),
+                        "tcp",
+                    );
                     None
                 }
             }
@@ -470,6 +496,15 @@ async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<
                     dispatch::envelope_failure(id, auth_plane::SESSION_REFUSED),
                 )
                 .await;
+                crate::audit::note(
+                    data_dir,
+                    "audit.login",
+                    "unknown",
+                    "",
+                    "denied",
+                    auth_plane::SESSION_REFUSED,
+                    "tcp",
+                );
                 return None;
             };
             let result = serde_json::to_value(AuthSuccess {
@@ -479,6 +514,7 @@ async fn admit(auth: &AuthService, frame: &[u8], outbound: &Outbound) -> Option<
             reply(outbound, dispatch::envelope_success(id, result))
                 .await
                 .ok()?;
+            crate::audit::note(data_dir, "audit.login", &session.id, "", "ok", "", "tcp");
             Some(RemoteIdentity {
                 token: token.to_owned(),
                 session,
