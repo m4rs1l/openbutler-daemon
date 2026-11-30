@@ -1,5 +1,5 @@
 #!/bin/sh
-# openbutlerd installer for Linux.
+# openbutlerd installer for Linux and macOS.
 #
 #   curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler-daemon/main/install.sh | sh -s -- [options]
 #
@@ -69,11 +69,15 @@ while [ $# -gt 0 ]; do
   esac
 done
 
-[ "$(uname -s)" = "Linux" ] || die "this installer builds Linux archives; macOS arrives with the stable release."
+case "$(uname -s)" in
+  Linux) os_name="linux" ;;
+  Darwin) os_name="darwin" ;;
+  *) die "unsupported system: $(uname -s). This installer covers Linux and macOS." ;;
+esac
 
 case "$(uname -m)" in
-  x86_64|amd64) asset_arch="linux-amd64" ;;
-  aarch64|arm64) asset_arch="linux-arm64" ;;
+  x86_64|amd64) asset_arch="$os_name-amd64" ;;
+  aarch64|arm64) asset_arch="$os_name-arm64" ;;
   *) die "unsupported architecture: $(uname -m)." ;;
 esac
 
@@ -193,6 +197,14 @@ if [ "$modify_path" = "yes" ]; then
   if [ -z "$found" ]; then
     printf '%s\n' "$line" > "$HOME/.profile"
     say "PATH written to $HOME/.profile (no shell profile existed)."
+  fi
+  # fish speaks its own syntax: the line lands in config.fish only when that
+  # file already exists, and it carries the same comment the uninstaller
+  # strips by.
+  fish_config="$HOME/.config/fish/config.fish"
+  if [ -f "$fish_config" ] && ! grep -Fq "# openbutler" "$fish_config" 2>/dev/null; then
+    printf '\nset -gx PATH "%s" $PATH  # openbutler\n' "$BIN" >> "$fish_config"
+    say "PATH updated in $fish_config."
   fi
 fi
 

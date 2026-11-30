@@ -232,8 +232,161 @@ pub mod linux {
     }
 }
 
+/// macOS: a launchd LaunchAgent. The same contract as the systemd unit -
+/// registered at login, restarted after a failure - expressed as a plist
+/// under `~/Library/LaunchAgents` and driven through `launchctl`. The
+/// module compiles everywhere so its pure builders are pinned by tests on
+/// every platform; only the call sites are macos-only.
+pub mod macos {
+    use super::Entry;
+    use std::path::{Path, PathBuf};
+
+    /// The label launchd knows this product by; the plist file carries it
+    /// too, so the file on disk is ours by name.
+    pub const LABEL: &str = "com.openbutler.daemon";
+
+    /// The agent's plist path under a home directory (pure, so the layout
+    /// is pinned without reading the environment).
+    pub fn plist_path_in(home: &Path) -> PathBuf {
+        home.join("Library")
+            .join("LaunchAgents")
+            .join(format!("{LABEL}.plist"))
+    }
+
+    /// The agent's plist path under this machine's home directory.
+    pub fn plist_path() -> Result<PathBuf, String> {
+        let home = std::env::var_os("HOME")
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| "HOME is not set; cannot place the launch agent.".to_owned())?;
+        Ok(plist_path_in(Path::new(&home)))
+    }
+
+    /// XML-escapes the characters a path may carry into a `<string>`.
+    fn escape(value: &str) -> String {
+        value
+            .replace('&', "&amp;")
+            .replace('<', "&lt;")
+            .replace('>', "&gt;")
+            .replace('"', "&quot;")
+            .replace('\'', "&apos;")
+    }
+
+    /// The plist text. `RunAtLoad` starts the host at login (and at
+    /// bootstrap, the way `enable --now` does on systemd); `KeepAlive` with
+    /// `SuccessfulExit = false` brings it back after a crash, which is the
+    /// launchd spelling of `Restart=on-failure`.
+    pub fn plist(entry: &Entry) -> String {
+        let mut arguments = format!(
+            "    <string>{}</string>",
+            escape(&entry.program.display().to_string())
+        );
+        for argument in &entry.arguments {
+            arguments.push_str(&format!("\n    <string>{}</string>", escape(argument)));
+        }
+        format!(
+            "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
+             <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
+             <plist version=\"1.0\">\n\
+             <dict>\n\
+             <key>Label</key>\n\
+             <string>{label}</string>\n\
+             <key>ProgramArguments</key>\n\
+             <array>\n\
+             {arguments}\n\
+             </array>\n\
+             <key>RunAtLoad</key>\n\
+             <true/>\n\
+             <key>KeepAlive</key>\n\
+             <dict>\n\
+             <key>SuccessfulExit</key>\n\
+             <false/>\n\
+             </dict>\n\
+             </dict>\n\
+             </plist>\n",
+            label = LABEL,
+            arguments = arguments
+        )
+    }
+
+    /// The `launchctl` arguments that register the agent: replace a
+    /// previous registration first (bootout fails when nothing is loaded,
+    /// which is the state we want), then bootstrap the file.
+    pub fn bootstrap_arguments(domain: &str, plist: &Path) -> Vec<String> {
+        vec![
+            "bootstrap".to_owned(),
+            domain.to_owned(),
+            plist.display().to_string(),
+        ]
+    }
+
+    /// The `launchctl` arguments that unregister the agent. launchd names
+    /// the loaded job by domain plus label.
+    pub fn bootout_arguments(domain: &str) -> Vec<String> {
+        vec!["bootout".to_owned(), format!("{domain}/{LABEL}")]
+    }
+
+    /// `gui/<uid>`: the domain a per-user LaunchAgent lives in.
+    fn domain() -> Result<String, String> {
+        let output = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .map_err(|error| error.to_string())?;
+        if !output.status.success() {
+            return Err(format!(
+                "id -u failed: {}",
+                String::from_utf8_lossy(&output.stderr)
+            ));
+        }
+        let uid = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        if uid.is_empty() {
+            return Err("id -u printed no user id.".to_owned());
+        }
+        Ok(format!("gui/{uid}"))
+    }
+
+    fn launchctl(arguments: &[String]) -> Result<(), String> {
+        let output = std::process::Command::new("launchctl")
+            .args(arguments)
+            .output()
+            .map_err(|error| error.to_string())?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+        }
+    }
+
+    /// Writes the plist and registers it for the next login (and now).
+    pub fn install(entry: &Entry) -> Result<(), String> {
+        let path = plist_path()?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+        }
+        std::fs::write(&path, plist(entry)).map_err(|error| error.to_string())?;
+        let domain = domain()?;
+        // A previous registration is replaced, not stacked; a first install
+        // has nothing to boot out, and that failure is not an error.
+        let _ = launchctl(&bootout_arguments(&domain));
+        launchctl(&bootstrap_arguments(&domain, &path))
+    }
+
+    /// Unregisters the agent and removes its file. Idempotent: a missing
+    /// file or an unloaded job is still success.
+    pub fn remove() -> Result<bool, String> {
+        let path = plist_path()?;
+        let existed = path.is_file();
+        if let Ok(domain) = domain() {
+            let _ = launchctl(&bootout_arguments(&domain));
+        }
+        if existed {
+            std::fs::remove_file(&path).map_err(|error| error.to_string())?;
+        }
+        Ok(existed)
+    }
+}
+
 /// The sentence every platform without a login mechanism answers with.
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 const UNSUPPORTED: &str = "Autostart registration is not available on this platform yet.";
 
 /// Registers the login entry and returns the sentence the client prints.
@@ -247,7 +400,11 @@ pub fn install(entry: &Entry) -> Result<String, String> {
         let config_dir = config_dir()?;
         linux::install(&config_dir, entry)?;
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::install(entry)?;
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = entry;
         return Err(UNSUPPORTED.to_owned());
@@ -272,7 +429,14 @@ pub fn installed_sentence() -> String {
             linux::UNIT
         )
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        format!(
+            "Launch agent loaded: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
+            macos::LABEL
+        )
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         UNSUPPORTED.to_owned()
     }
@@ -288,7 +452,11 @@ pub fn removed_sentence() -> String {
     {
         "User unit removed.".to_owned()
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        "Launch agent removed.".to_owned()
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         UNSUPPORTED.to_owned()
     }
@@ -309,7 +477,14 @@ pub fn installed(program: &std::path::Path) -> bool {
             .map(|dir| linux::unit_path(&dir).is_file())
             .unwrap_or(false)
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = program;
+        macos::plist_path()
+            .map(|path| path.is_file())
+            .unwrap_or(false)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = program;
         false
@@ -328,7 +503,12 @@ pub fn uninstall(program: &std::path::Path) -> Result<String, String> {
         let config_dir = config_dir()?;
         linux::remove(&config_dir)?;
     }
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    {
+        let _ = program;
+        macos::remove()?;
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         let _ = program;
         return Err(UNSUPPORTED.to_owned());
@@ -452,7 +632,7 @@ mod tests {
         assert!(text.contains("WantedBy=default.target"), "{text}");
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_install_sentence_says_how_to_undo_it() {
         let sentence = super::installed_sentence();
@@ -462,7 +642,7 @@ mod tests {
         );
     }
 
-    #[cfg(any(windows, target_os = "linux"))]
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
     fn the_removal_sentence_is_short_and_final() {
         let sentence = super::removed_sentence();
@@ -491,7 +671,66 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[test]
+    fn the_launch_agent_plist_names_the_label_and_keeps_the_host_alive() {
+        let text = super::macos::plist(&entry());
+        assert!(
+            text.contains("<string>com.openbutler.daemon</string>"),
+            "{text}"
+        );
+        assert!(
+            text.contains("<string>C:/Program Files/OpenButler/bin/openbutlerd.exe</string>"),
+            "{text}"
+        );
+        assert!(text.contains("<key>RunAtLoad</key>"), "{text}");
+        assert!(text.contains("<key>SuccessfulExit</key>"), "{text}");
+        // One <string> per argument: a program and its flags never share a
+        // cell.
+        assert_eq!(text.matches("<string>").count(), 2, "{text}");
+    }
+
+    #[test]
+    fn the_launch_agent_escapes_an_xml_metacharacter_in_the_path() {
+        let entry = Entry::new(std::path::PathBuf::from("/opt/a&b<host>/openbutlerd"));
+        let text = super::macos::plist(&entry);
+        assert!(
+            text.contains("/opt/a&amp;b&lt;host&gt;/openbutlerd"),
+            "{text}"
+        );
+        assert!(!text.contains("a&b<host>"), "{text}");
+    }
+
+    #[test]
+    fn the_launch_agent_lands_under_launch_agents() {
+        let path = super::macos::plist_path_in(std::path::Path::new("/Users/demo"));
+        assert_eq!(
+            path,
+            std::path::Path::new("/Users/demo/Library/LaunchAgents/com.openbutler.daemon.plist")
+        );
+    }
+
+    #[test]
+    fn launchctl_receives_the_domain_and_our_label() {
+        let path =
+            std::path::Path::new("/Users/demo/Library/LaunchAgents/com.openbutler.daemon.plist");
+        assert_eq!(
+            super::macos::bootstrap_arguments("gui/501", path),
+            vec![
+                "bootstrap".to_owned(),
+                "gui/501".to_owned(),
+                path.display().to_string()
+            ]
+        );
+        assert_eq!(
+            super::macos::bootout_arguments("gui/501"),
+            vec![
+                "bootout".to_owned(),
+                "gui/501/com.openbutler.daemon".to_owned()
+            ]
+        );
+    }
+
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     #[test]
     fn platforms_without_a_login_mechanism_refuse_cleanly() {
         let error = super::install(&entry()).expect_err("no mechanism, no entry");
