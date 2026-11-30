@@ -11,11 +11,6 @@ use serde_json::{Value, json};
 use super::{CHAT_NOT_FOUND, DispatchState, Host, load_view};
 use crate::state::{self, WorkspaceFilter};
 
-/// The interim the documented M2 gap answers with — deliberately not a
-/// source sentence: the source always has the runtime behind these paths
-/// (`createPrivateSession`, `getPersistentSession`).
-const RUNTIME_INTERIM: &str = "The session runtime is not available in this build.";
-
 /// The chat path of `attachChat` — the two local client kinds are the
 /// protocol's own (`LocalClientKind`).
 pub fn attach_chat(
@@ -101,7 +96,7 @@ pub fn attach_chat(
     // Non-chat attachments run the source's variant ladder (L3365-3440):
     // selection, custodian workspace, worker views, schedule lookup.
     if !has_chat && !has_new {
-        return attach_non_chat(host, data_dir, request);
+        return attach_non_chat(host, data_dir, state, client_kind, entries_window, request);
     }
     // Chat path: an existing chat by id, or a fresh chat draft. The
     // source opens a new chat through `createSession` (L1377) on the
@@ -129,16 +124,41 @@ pub fn attach_chat(
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
         id
     } else {
+        // The gate above guarantees the id on this branch; the source
+        // answer stands if the impossible shape ever reaches here.
         let Some(chat_value) = request.payload.get("chatSessionId") else {
-            return Err(RUNTIME_INTERIM.to_owned());
+            return Err("Choose a chat or a session to attach.".to_owned());
         };
         super::require(Some(chat_value), "chatSessionId", 64)?
     };
-    let Some(view) = load_view(data_dir, &chat_session_id) else {
+    attach_session(
+        host,
+        data_dir,
+        state,
+        chat_session_id,
+        client_kind,
+        entries_window,
+    )
+}
+
+/// The tail every attach variant shares (L3451-3472): open the record,
+/// bind the connection to it, build the payload, subscribe the sink with
+/// that session's baseline, and queue the snapshot event. `session_id` is
+/// whichever session the variant selected — the requested chat, a fresh
+/// isolated draft, or the schedule's persistent record.
+fn attach_session(
+    host: &Host,
+    data_dir: &std::path::Path,
+    state: &mut DispatchState,
+    session_id: String,
+    client_kind: LocalClientKind,
+    entries_window: Option<i64>,
+) -> Result<Value, String> {
+    let Some(view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
 
-    state.current_session = Some(chat_session_id.clone());
+    state.current_session = Some(session_id.clone());
     state.client_kind = Some(match client_kind {
         LocalClientKind::Web => UserEntrySource::Web,
         LocalClientKind::Terminal => UserEntrySource::Terminal,
@@ -167,7 +187,7 @@ pub fn attach_chat(
             run: snapshot.run.clone(),
         };
         state.subscription = Some(host.fanout_handle().subscribe_owned_with_baseline(
-            &chat_session_id,
+            &session_id,
             sink,
             baseline,
         ));
@@ -179,13 +199,16 @@ pub fn attach_chat(
 /// The non-chat ladder (daemon-host.ts L3365-3440): every attachment
 /// names what it attaches to, then the custodian workspace, the
 /// worker-view gates, the worker id ladders, and the schedule lookup.
-/// Validation is the source's, in the source's order; the success paths
-/// need the M2 session runtime and answer with `RUNTIME_INTERIM` once
-/// every gate has passed. No attachment state is touched here — every
-/// variant either refuses or stops at the runtime gap.
+/// Validation is the source's, in the source's order; a passing ladder
+/// opens the session the variant names — a fresh private record for
+/// `isolatedSession`, the schedule's persistent record for `scheduleId` —
+/// and binds the connection to it through the shared attach tail.
 fn attach_non_chat(
-    _host: &Host,
+    host: &Host,
     data_dir: &std::path::Path,
+    state: &mut DispatchState,
+    client_kind: LocalClientKind,
+    entries_window: Option<i64>,
     request: &DaemonRequest,
 ) -> Result<Value, String> {
     // scopeRoot (L3326): only what the client names. An attachment that names
@@ -244,30 +267,56 @@ fn attach_non_chat(
         // map; nothing in this build runs a worker of any parent.
         return Err("That subagent is not running right now.".to_owned());
     }
-    // The isolated variant opens a private session (L3414) — M2.
+    // The isolated variant opens a private session (L3414): a fresh
+    // record in the claimed workspace — the named scope or the draft's
+    // own scratch — hidden until it carries a message, then the shared
+    // tail binds the connection to it.
     if isolated {
-        return Err(RUNTIME_INTERIM.to_owned());
+        let mut draft = super::session_write::create_draft(host, data_dir);
+        draft.meta.workspace_root = scope_root.clone();
+        let id = draft.meta.id.clone();
+        state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
+        return attach_session(host, data_dir, state, id, client_kind, entries_window);
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
-    // then the workspace compare — and a passing lookup opens the
-    // persistent session (L3436), which is M2.
+    // then the workspace compare — a passing lookup opens the schedule's
+    // own persistent session (L3436) under the ledger key the runner
+    // mints, so the viewer and the firing meet in one session.
     if let Some(value) = schedule_id {
         let id = super::require(Some(value), "scheduleId", 64)?;
         let schedules = state::schedules::load(data_dir).map_err(|error| error.to_string())?;
-        let belongs = match schedules.iter().find(|schedule| schedule.id == id) {
-            None => false,
-            Some(schedule) => match &scope_root {
-                None => true,
-                Some(scope_root) => {
-                    let root = state::canonical_scope_root(&schedule.workspace_root)?;
-                    super::binding_key_eq(&root, scope_root)
-                }
-            },
-        };
-        if !belongs {
+        let Some(schedule) = schedules.iter().find(|schedule| schedule.id == id) else {
             return Err("The schedule does not belong to the requested workspace.".to_owned());
+        };
+        if let Some(scope_root) = &scope_root {
+            let root = state::canonical_scope_root(&schedule.workspace_root)?;
+            if !super::binding_key_eq(&root, scope_root) {
+                return Err("The schedule does not belong to the requested workspace.".to_owned());
+            }
         }
-        return Err(RUNTIME_INTERIM.to_owned());
+        let session_id = {
+            let writer =
+                crate::ledger::LedgerWriter::open(data_dir).map_err(|error| error.to_string())?;
+            crate::schedule::pump::persistent_session_id(&writer, data_dir, schedule)?
+        };
+        // The record opens on first use exactly as the runner creates it
+        // (pump.rs): same helper, same workspace, same hidden shape —
+        // whichever side arrives first writes the same record.
+        if state::record_path(data_dir, &session_id).is_none() {
+            let mut record = super::session_write::create_draft(host, data_dir);
+            record.meta.id = session_id.clone();
+            record.meta.workspace_root =
+                Some(state::canonical_scope_root(&schedule.workspace_root)?);
+            state::save_session(data_dir, &record, true).map_err(|error| error.to_string())?;
+        }
+        return attach_session(
+            host,
+            data_dir,
+            state,
+            session_id,
+            client_kind,
+            entries_window,
+        );
     }
     // The selection gate guarantees one of the four names — this is the
     // source answer for anything else (unreachable, defensively).

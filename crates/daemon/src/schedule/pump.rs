@@ -339,8 +339,9 @@ fn finalize_firing(
 /// The schedule's persistent background session id — the source's
 /// `getPersistentSession` state map: `session:{key}` in the ledger
 /// state holds the UUID across runs; a first firing mints one and
-/// stores it before the turn opens the record.
-fn persistent_session_id(
+/// stores it before the turn opens the record. The schedule attach
+/// resolves through this same key — one source, one session.
+pub(crate) fn persistent_session_id(
     writer: &LedgerWriter,
     data_dir: &Path,
     schedule: &ScheduleState,

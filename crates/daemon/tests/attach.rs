@@ -797,12 +797,9 @@ fn session_load_rebinds_the_connection_to_the_loaded_chat() {
 // Source: daemon-host.ts L3365-3440 (read 2026-11-21): every attachment
 // names what it attaches to (L3365), then the custodian workspace (L3371),
 // the worker-view gates (L3376-3384), the worker id ladders (L3388-3404)
-// and the schedule lookup (L3420). The variant *success* paths need the
-// M2 session runtime; passing every gate lands on the interim refusal.
-
-/// The interim the documented M2 gap answers with — deliberately not a
-/// source sentence: the source always has the runtime to fall back on.
-const RUNTIME_INTERIM: &str = "The session runtime is not available in this build.";
+// and the schedule lookup (L3420). A passing ladder opens its session:
+// the isolated variant a fresh private record (L3414), the schedule
+// variant its persistent record (L3436) under the runner's own ledger key.
 
 /// A stored schedule under `schedules.json` (the store the lookup reads).
 fn seed_schedule(dir: &Path, id: &str, workspace_root: &str) {
@@ -1120,9 +1117,10 @@ fn a_running_worker_view_needs_a_running_worker() {
 }
 
 #[test]
-fn an_isolated_attachment_needs_the_session_runtime() {
-    // Passes selection, custodian and every conflict; only the private
-    // session (L3414) is missing — the documented M2 gap.
+fn an_isolated_attachment_opens_a_fresh_private_session() {
+    // Passes selection, custodian and every conflict; the private
+    // session (L3414) opens as a fresh record and the shared tail binds
+    // the connection to it.
     let dir = temp_data_dir("b2-isolated");
     let host = Host::new();
     let mut state = DispatchState::new();
@@ -1132,7 +1130,33 @@ fn an_isolated_attachment_needs_the_session_runtime() {
         &mut state,
         request("v13", &[("isolatedSession", json!(true))]),
     );
-    assert_eq!(failure_text(response), RUNTIME_INTERIM);
+    let first = success_result(response);
+    let first_id = first["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    assert_eq!(first["sessionAttachments"], json!(true));
+    assert_eq!(
+        first["snapshot"]["session"]["entries"]
+            .as_array()
+            .map(Vec::len),
+        Some(0),
+        "a fresh isolated session starts empty"
+    );
+    // Each isolated attach opens ANOTHER session — `createPrivateSession`
+    // never reuses one.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request("v13b", &[("isolatedSession", json!(true))]),
+    );
+    let second = success_result(response);
+    let second_id = second["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    assert_ne!(first_id, second_id, "every isolated attach is fresh");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -1202,9 +1226,10 @@ fn a_schedule_from_another_workspace_does_not_belong() {
 }
 
 #[test]
-fn a_schedule_in_the_requested_workspace_needs_the_session_runtime() {
-    // The lookup and the workspace compare both pass (L3433-3435); only
-    // `getPersistentSession` (L3436) is missing — the documented M2 gap.
+fn a_schedule_attachment_opens_the_persistent_session() {
+    // The lookup and the workspace compare both pass (L3433-3435), and
+    // `getPersistentSession` (L3436) answers with the schedule's own
+    // session — bound to the workspace, stable across attaches.
     let dir = temp_data_dir("b2-sched-match");
     let requested = dir.join("ws-here");
     std::fs::create_dir_all(&requested).unwrap();
@@ -1223,7 +1248,54 @@ fn a_schedule_in_the_requested_workspace_needs_the_session_runtime() {
             ],
         ),
     );
-    assert_eq!(failure_text(response), RUNTIME_INTERIM);
+    let first = success_result(response);
+    let first_id = first["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+    let binding = first["bindingKey"]
+        .as_str()
+        .expect("binding key")
+        .to_owned();
+    assert_eq!(first["sessionAttachments"], json!(true));
+
+    // A second attach resolves the SAME record — the ledger state key the
+    // runner mints (`session:schedule:<id>`, pump.rs) is the one source.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "v17b",
+            &[
+                ("scheduleId", json!("sched-1")),
+                ("workspaceRoot", json!(requested.to_string_lossy())),
+            ],
+        ),
+    );
+    let second = success_result(response);
+    assert_eq!(
+        second["snapshot"]["session"]["id"].as_str(),
+        Some(first_id.as_str()),
+        "the schedule's session persists across attaches"
+    );
+    // The binding is real: a gated action with the echoed key reaches its
+    // handler and loads the very record the attach opened.
+    let load = call(
+        &host,
+        &dir,
+        &mut state,
+        action_request(
+            "v17c",
+            "session.load",
+            &[
+                ("sessionId", json!(first_id)),
+                ("bindingKey", json!(binding)),
+            ],
+        ),
+    );
+    let load_value = serde_json::to_value(&load).expect("serializable");
+    assert_eq!(load_value["ok"], json!(true), "{load_value}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
