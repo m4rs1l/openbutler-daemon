@@ -75,6 +75,9 @@ pub struct DispatchState {
     /// the account is the trust boundary for content, never for the
     /// machine credentials.
     pub remote: bool,
+    /// This connection's own pace: one token bucket, answered as a
+    /// refusal when a stream outpaces the host.
+    pub(super) rate: crate::dispatch::rate::RateGate,
 }
 
 impl DispatchState {

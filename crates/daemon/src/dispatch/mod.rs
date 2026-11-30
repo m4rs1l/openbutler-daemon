@@ -22,6 +22,7 @@ mod keys;
 mod logs_tail;
 mod model_list;
 mod permissions;
+pub mod rate;
 pub(crate) mod schedule;
 mod session_control;
 pub mod session_send;
@@ -37,6 +38,8 @@ pub use host::{DispatchState, Host, program_name};
 const CHAT_NOT_FOUND: &str = "Chat not found.";
 const CUSTODIAN_LOAD_ERROR: &str =
     "The machine custodian is the host's own conversation; it is not a chat to open.";
+/// The sentence a connection hears when it outpaces the host's pace.
+const RATE_LIMITED: &str = "Too many requests. Retry shortly.";
 
 /// The pre-attach partition (daemon-host.ts L3179-3311): host-wide
 /// actions that answer with no attachment and need no bindingKey.
@@ -121,7 +124,16 @@ pub fn handle(
     state: &mut DispatchState,
     request: &DaemonRequest,
 ) -> DaemonResponse {
-    let answer = route(host, data_dir, state, request);
+    // The connection's own pace (rate.rs): a stream that outpaces a human
+    // client is answered with a refusal instead of being served. The HTTP
+    // door opens a fresh state per request, so its semaphore stays the
+    // bulkhead there; the refusal still passes through the metrics record
+    // below like any other failure.
+    let answer = if state.rate.try_acquire() {
+        route(host, data_dir, state, request)
+    } else {
+        failure(request, RATE_LIMITED.to_owned())
+    };
     host.metrics().record(
         &request.action,
         matches!(&answer, DaemonResponse::Success { .. }),
