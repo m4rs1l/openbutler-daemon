@@ -115,10 +115,18 @@ fn sweep_stale_scratch() {
     });
 }
 
-/// A fresh scratch data directory with an empty `sessions` root.
+/// A fresh scratch data directory with an empty `sessions` root. Each call
+/// gets its own directory — a shared tag+pid path let two parallel tests
+/// race one test's cleanup against another's creation (observed as ENOENT
+/// on the Linux CI runner).
 pub fn temp_data_dir(tag: &str) -> PathBuf {
     sweep_stale_scratch();
-    let base = std::env::temp_dir().join(format!("ob-test-{tag}-{}", std::process::id()));
+    static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    let base = std::env::temp_dir().join(format!(
+        "ob-test-{tag}-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
     let _ = fs::remove_dir_all(&base);
     fs::create_dir_all(base.join("sessions")).unwrap();
     base
