@@ -36,6 +36,7 @@ futures-util = "0.3"
 fs2 = { workspace = true }
 argon2 = "0.6.0"
 unicode-segmentation = "1.13.3"
+unicode-normalization = "0.1.26"
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"

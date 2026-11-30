@@ -877,8 +877,14 @@ fn local_refusal(name: &str) -> String {
     }
 }
 
-/// scopeMapKey parity: the identity key for workspace maps.
+/// scopeMapKey parity: the identity key for workspace maps. Both
+/// spellings are composed first: a file system that reports paths in NFD
+/// (macOS) and a payload that arrives in NFC name one binding, so the
+/// comparison normalizes instead of trusting the byte sequence.
 fn binding_key_eq(binding: &str, key: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let binding: String = binding.nfc().collect();
+    let key: String = key.nfc().collect();
     if cfg!(windows) {
         binding.to_lowercase() == key.to_lowercase()
     } else {
@@ -957,4 +963,36 @@ pub(crate) fn prepare_send(
             approval_timeout_seconds: context.approval_timeout_seconds,
         },
     )
+}
+
+#[cfg(test)]
+mod binding_key_tests {
+    use super::binding_key_eq;
+
+    /// macOS file systems report paths in NFD while a client's payload
+    /// arrives in NFC; the two spellings of one string must still match.
+    #[test]
+    fn nfd_and_nfc_spellings_of_one_binding_match() {
+        let nfc = "Caf\u{e9}/proje"; // é precomposed
+        let nfd = "Cafe\u{301}/proje"; // e + combining acute
+        assert!(binding_key_eq(nfc, nfd));
+        assert!(binding_key_eq(nfd, nfc));
+    }
+
+    /// The case fold survives normalization and only folds on Windows.
+    #[test]
+    fn case_folding_still_applies_only_on_windows() {
+        let upper = "CAFE\u{e9}";
+        let lower = "cafe\u{e9}";
+        assert_eq!(binding_key_eq(upper, lower), cfg!(windows));
+    }
+
+    /// Normalization and the Windows case fold compose: a decomposed
+    /// upper-case spelling matches a precomposed lower-case one there.
+    #[test]
+    fn normalization_composes_with_the_windows_case_fold() {
+        let upper_nfd = "CAFE\u{301}"; // CAFÉ, decomposed
+        let lower_nfc = "caf\u{e9}"; // café, precomposed
+        assert_eq!(binding_key_eq(upper_nfd, lower_nfc), cfg!(windows));
+    }
 }
