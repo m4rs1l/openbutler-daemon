@@ -1,0 +1,41 @@
+# Supply-chain policy checked by `cargo deny check` (locally and in CI):
+# advisories from the rustsec database, an explicit license allow-list,
+# no version wildcards, and dependency sources pinned to the registry and
+# the protocol repository this workspace consumes by revision. Fields not
+# listed here take cargo-deny's defaults (`cargo deny init` prints the
+# full template).
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+ignore = [
+    # chrono parses and formats dates only (no untrusted input path), and
+    # the advisory has no fix; the migration to a maintained successor is
+    # tracked as an open item in SECURITY.md.
+    { id = "RUSTSEC-2026-0543", reason = "date formatting only; migration tracked in SECURITY.md" },
+]
+
+[licenses]
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Unicode-3.0",
+    "Unlicense",
+    "ISC",
+    "CC0-1.0",
+    "Zlib",
+    "BSD-3-Clause",
+]
+confidence-threshold = 0.8
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = ["https://github.com/m4rs1l/openbutler-protocol"]

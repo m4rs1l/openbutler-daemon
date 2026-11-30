@@ -62,3 +62,30 @@ jobs:
       - run: npm run build
         working-directory: sidecar
       - run: cargo build --release
+
+  deny:
+    name: supply chain
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # advisories, licenses, bans and sources against deny.toml.
+      - uses: EmbarkStudios/cargo-deny-action@v2
+
+  coverage:
+    name: coverage (report)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+      - run: npm ci
+        working-directory: sidecar
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-llvm-cov
+      # Report-only: the numbers land in the job summary, no threshold.
+      - run: cargo llvm-cov --workspace --summary-only >> "$GITHUB_STEP_SUMMARY"
