@@ -112,8 +112,25 @@ use crate::agent::TurnRequest;
 use crate::ledger;
 use crate::state::{self, WorkspaceFilter};
 
-/// The one dispatch point: validate the envelope, route the action, answer.
+/// The one dispatch point: validate the envelope, route the action, and
+/// record the answer in the host's registry — whichever door the answer
+/// travels back through (framed or HTTP), one recording point covers it.
 pub fn handle(
+    host: &Host,
+    data_dir: &Path,
+    state: &mut DispatchState,
+    request: &DaemonRequest,
+) -> DaemonResponse {
+    let answer = route(host, data_dir, state, request);
+    host.metrics().record(
+        &request.action,
+        matches!(&answer, DaemonResponse::Success { .. }),
+    );
+    answer
+}
+
+/// The routing itself — every gate in order, then the match.
+fn route(
     host: &Host,
     data_dir: &Path,
     state: &mut DispatchState,

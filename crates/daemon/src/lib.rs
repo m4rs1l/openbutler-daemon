@@ -18,6 +18,7 @@ pub mod indexing;
 pub mod ledger;
 pub mod listen_target;
 pub mod logging;
+pub mod metrics;
 pub mod schedule;
 pub mod server;
 pub mod settings;

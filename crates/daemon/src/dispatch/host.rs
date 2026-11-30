@@ -172,6 +172,10 @@ pub struct Host {
     http_task: std::sync::Mutex<Option<JoinHandle<()>>>,
     /// Auto-review's short memory: an identical call is reviewed once.
     review_cache: std::sync::Arc<crate::auto_review::cache::Cache>,
+    /// The action counters every dispatcher answer is recorded in, and
+    /// the `/metrics` scrape reads. Host state: both doors answer through
+    /// the dispatcher, so the numbers belong beside the process.
+    metrics: crate::metrics::Registry,
 }
 
 impl Host {
@@ -203,12 +207,19 @@ impl Host {
             http_slots: Arc::new(Semaphore::new(64)),
             http_task: std::sync::Mutex::new(None),
             review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
+            metrics: crate::metrics::Registry::default(),
         }
     }
 
     /// Auto-review's verdict cache (one per process).
     pub fn review_cache(&self) -> &std::sync::Arc<crate::auto_review::cache::Cache> {
         &self.review_cache
+    }
+
+    /// The action counters every answer is recorded in; the `/metrics`
+    /// scrape renders them.
+    pub fn metrics(&self) -> &crate::metrics::Registry {
+        &self.metrics
     }
 
     /// The live-connection roster host notifications walk.

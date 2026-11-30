@@ -21,7 +21,16 @@ fn scratch(tag: &str) -> PathBuf {
 }
 
 async fn serve(dir: &Path) -> std::net::SocketAddr {
+    serve_host(dir, false).await
+}
+
+/// The listener over a host the test can shape: readiness flips the
+/// `/metrics` gauge the same way the boot sequence flips it.
+async fn serve_host(dir: &Path, ready: bool) -> std::net::SocketAddr {
     let host = std::sync::Arc::new(Host::new());
+    if ready {
+        host.mark_ready();
+    }
     server::http::serve_ws(
         "127.0.0.1:0",
         host,
@@ -227,4 +236,46 @@ async fn the_catalog_is_public_and_complete() {
         .find(|entry| entry["name"] == "session.search")
         .expect("session.search is listed");
     assert_eq!(search["exposure"], "remote");
+}
+
+#[tokio::test]
+async fn metrics_serves_the_host_numbers_behind_a_bearer() {
+    let dir = scratch("metrics");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve_host(&dir, true).await;
+
+    // A scrape is a remote read like any other: no session, no numbers.
+    let (status, body) = call(addr, "GET", "/metrics", None, None).await;
+    assert_eq!(status, 401, "{body}");
+
+    let (status, body) = login(addr, "correct horse battery").await;
+    assert_eq!(status, 200);
+    let token = json(&body)["token"]
+        .as_str()
+        .expect("a session token")
+        .to_owned();
+
+    // One counted answer through the action door, then its line appears.
+    let (status, body) = call(addr, "POST", "/api/status", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+
+    let (status, body) = call(addr, "GET", "/metrics", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+    assert!(body.contains("openbutler_up 1"), "{body}");
+    assert!(
+        body.contains("# TYPE openbutler_uptime_seconds gauge"),
+        "{body}"
+    );
+    assert!(
+        body.contains("# TYPE openbutler_process_resident_bytes gauge"),
+        "{body}"
+    );
+    assert!(
+        body.contains("openbutler_requests_total{action=\"status\",outcome=\"success\"} 1"),
+        "{body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

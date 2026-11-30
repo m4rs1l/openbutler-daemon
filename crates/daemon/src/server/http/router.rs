@@ -6,6 +6,9 @@
 //!   and answers the same envelope the framed door answers.
 //! - `GET /api/actions` publishes the catalog, so a client author reads the
 //!   surface without reading this crate.
+//! - `GET /metrics` answers a Prometheus exposition behind the same bearer
+//!   the action door uses, so a scraper reads the host's numbers without a
+//!   new trust path.
 //!
 //! Nothing here decides anything: identity is the account store, the session
 //! store and the shared sign-in gate; routing is `dispatch`. The listener only
@@ -61,6 +64,7 @@ pub async fn serve_ws(
     let app = Router::new()
         .route("/ws", get(upgrade))
         .route("/api/health", get(health))
+        .route("/metrics", get(metrics))
         .route("/api/actions", get(actions))
         .route("/api/login", post(login))
         .route("/api/{action}", post(run_action))
@@ -129,6 +133,59 @@ async fn actions() -> Json<Value> {
             .map(|action| action.to_json())
             .collect(),
     ))
+}
+
+/// `GET /metrics`: the Prometheus exposition behind the same bearer the
+/// action door uses — a scrape reads the host's own numbers, which is a
+/// remote read like any other and answers with the same refusal.
+async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {
+    let Some(token) = bearer(&headers) else {
+        return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
+    };
+    let auth = AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
+    if auth.verify(token).await.ok().flatten().is_none() {
+        return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
+    }
+    let status = state.host.status();
+    let body = state.host.metrics().render(&crate::metrics::Gauges {
+        ready: state.host.is_ready(),
+        uptime_seconds: uptime_seconds(&status.started_at),
+        resident_bytes: resident_bytes(),
+    });
+    (
+        StatusCode::OK,
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response()
+}
+
+/// Seconds since the host's own start stamp. A stamp this build cannot
+/// parse answers 0 rather than failing the scrape.
+fn uptime_seconds(started_at: &str) -> i64 {
+    chrono::DateTime::parse_from_rfc3339(started_at)
+        .map(|start| {
+            (chrono::Utc::now() - start.with_timezone(&chrono::Utc))
+                .num_seconds()
+                .max(0)
+        })
+        .unwrap_or(0)
+}
+
+/// This process's resident set, read fresh on every scrape.
+fn resident_bytes() -> u64 {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return 0;
+    };
+    let pid = sysinfo::Pid::from_u32(std::process::id());
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[pid]), true);
+    system
+        .process(pid)
+        .map(|process| process.memory())
+        .unwrap_or(0)
 }
 
 /// `POST /api/login`: the account password once, a device session back.
