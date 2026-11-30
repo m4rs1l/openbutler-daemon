@@ -111,6 +111,28 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         error,
         "The background host is stopped on the host machine only."
     );
+
+    let error = failure_text(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
+        &request("daemon.install"),
+    ));
+    assert_eq!(
+        error,
+        "The login entry is written on the host machine only."
+    );
+
+    let error = failure_text(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
+        &request("daemon.uninstall"),
+    ));
+    assert_eq!(
+        error,
+        "The login entry is removed on the host machine only."
+    );
 }
 
 #[test]

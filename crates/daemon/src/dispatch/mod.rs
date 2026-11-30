@@ -11,6 +11,7 @@ mod about;
 mod admin;
 mod approve;
 mod attach;
+mod autostart;
 mod catalog_pick;
 pub mod clients;
 mod commands;
@@ -66,6 +67,8 @@ const PRE_ATTACH: &[&str] = &[
     "skills.list",
     "sessions.prune",
     "logs.tail",
+    "daemon.install",
+    "daemon.uninstall",
     "telegram.status",
     "telegram.pair",
     "telegram.test",
@@ -630,6 +633,17 @@ pub fn handle(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
+        // The login entry: a machine change the host owns, so the host
+        // writes it - the foreign-value guard, the unit text and the Run
+        // command line all live beside the process that registers them.
+        "daemon.install" => match autostart::install(request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "daemon.uninstall" => match autostart::uninstall(request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -857,6 +871,8 @@ fn local_refusal(name: &str) -> String {
             "The listening address is set on the host machine only.".to_owned()
         }
         "stop" => "The background host is stopped on the host machine only.".to_owned(),
+        "daemon.install" => "The login entry is written on the host machine only.".to_owned(),
+        "daemon.uninstall" => "The login entry is removed on the host machine only.".to_owned(),
         other => format!("{other} runs on the host machine only."),
     }
 }
