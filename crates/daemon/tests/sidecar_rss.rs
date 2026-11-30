@@ -159,7 +159,7 @@ async fn start_sampler(
 /// `/proc/<pid>/status` carries the two numbers the Windows sampler
 /// reads from the process object: resident size and anonymous resident
 /// size. Both are reported in kilobytes.
-#[cfg(unix)]
+#[cfg(target_os = "linux")]
 fn sample_rss(pid: u32) -> Option<(u64, u64)> {
     let status = std::fs::read_to_string(format!("/proc/{pid}/status")).ok()?;
     let mut resident = None;
@@ -184,6 +184,36 @@ fn sample_rss(pid: u32) -> Option<(u64, u64)> {
         .map(|kilobytes| kilobytes * 1024)
         .unwrap_or(resident);
     Some((resident, anonymous))
+}
+
+/// macOS has no `/proc`: `ps -o rss=` reports resident kibibytes, and
+/// anonymous memory has no ps equivalent, so resident stands for both —
+/// the same fallback the Linux path takes when `RssAnon` is absent.
+#[cfg(target_os = "macos")]
+fn sample_rss(pid: u32) -> Option<(u64, u64)> {
+    let output = std::process::Command::new("ps")
+        .args(["-o", "rss=", "-p", &pid.to_string()])
+        .output()
+        .ok()?;
+    let resident = parse_ps_rss(&String::from_utf8_lossy(&output.stdout))?;
+    Some((resident, resident))
+}
+
+/// `ps -o rss=` prints a right-aligned column: blanks, then kibibytes.
+/// Parsed apart so the format is pinned without spawning anything.
+#[cfg(target_os = "macos")]
+fn parse_ps_rss(stdout: &str) -> Option<u64> {
+    let kibibytes: u64 = stdout.trim().split_whitespace().next()?.parse().ok()?;
+    Some(kibibytes * 1024)
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn ps_rss_is_read_as_kibibytes() {
+    assert_eq!(parse_ps_rss("  84712\n"), Some(84_712 * 1024));
+    assert_eq!(parse_ps_rss("84712"), Some(84_712 * 1024));
+    assert_eq!(parse_ps_rss(""), None);
+    assert_eq!(parse_ps_rss("not a number"), None);
 }
 
 /// A worst-ish payload: a long history, a megabyte-class image data URL
