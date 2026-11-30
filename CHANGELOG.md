@@ -7,6 +7,55 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.10] - 2026-12-01
+
+### Added
+
+- The log system: a segmented ring writer (eight 32 MiB segments, 256 MiB
+  total) emitting the protocol's 12-field event records, an additive event
+  catalog, and `logs.query` / `logs.set-level` over any authenticated
+  connection. Events now exist at the diagnosis gaps - door timeouts,
+  sidecar lifecycle, provider stalls - the writer runs off the request path
+  with a bounded queue, reports its drop count on `/metrics`, and flushes
+  before exit.
+- The audit system: an append-only, hash-chained `audit.jsonl` where every
+  record commits to the previous hash, actor wiring from the admitted
+  session, and `audit.query`. Login, admin creation, keys, permissions,
+  settings, backup, autostart and prune actions write evidence, and
+  exposure/view-only refusals are recorded too.
+- Graceful drain on service-manager shutdown signals: SIGTERM and the
+  Windows console-close events take the same shutdown path Ctrl+C already
+  had.
+- `daemon.install` and `daemon.uninstall` as local-only host actions: the
+  daemon writes the login entry itself, so the machine's own files stay a
+  host-machine concern instead of being written by a client.
+- `admin.backup`, a local-only snapshot of the data directory (SQLite
+  `VACUUM INTO` plus an integrity check; state and settings are copied,
+  sockets, logs and the WAL are left out).
+- A bearer-protected Prometheus exposition at `/metrics` (action counters,
+  errors, sidecar restarts, uptime and resident memory).
+- A per-connection token bucket on the action gate: 30 bursts, a 10-second
+  recovery window, and a rate refusal sentence.
+- macOS Tier-1: a launchd agent for `daemon install`, installer support for
+  Darwin and fish profiles, darwin archives in CI and the release lane, and
+  a declared support matrix in the README.
+- The isolated and schedule `attach` variants behind the shared tail.
+- `cargo-deny` (advisories, licenses, bans, sources) and coverage reporting
+  in CI, plus `SECURITY.md`.
+
+### Changed
+
+- Binding keys compare in NFC, so an NFD macOS path spelling matches.
+- The protocol dependency declares its version beside its revision, and
+  `url` moves past RUSTSEC-2026-0592.
+
+### Fixed
+
+- Parallel tests no longer share one scratch data directory (a Linux-only
+  ENOENT race where one test's cleanup removed another's directory).
+- Sidecar resident-memory sampling uses `ps` on macOS, where `/proc` does
+  not exist.
+
 ## [0.0.9] - 2026-11-29
 
 ### Fixed
@@ -1335,4 +1384,5 @@ first.
   name.
 
 [Unreleased]: https://github.com/m4rs1l/openbutler-daemon/commits/main
+[0.0.10]: https://github.com/m4rs1l/openbutler-daemon/releases/tag/v0.0.10
 [0.0.8]: https://github.com/m4rs1l/openbutler-daemon/compare/v0.0.7...v0.0.8
