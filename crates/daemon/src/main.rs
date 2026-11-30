@@ -233,10 +233,8 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                     ExitCode::FAILURE
                 }
             },
-            control_c = tokio::signal::ctrl_c() => {
-                if control_c.is_ok() {
-                    host.request_shutdown();
-                }
+            () = openbutler_daemon::shutdown::shutdown_signal() => {
+                host.request_shutdown();
                 ExitCode::SUCCESS
             }
         };
