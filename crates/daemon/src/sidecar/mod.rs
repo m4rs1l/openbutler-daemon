@@ -168,6 +168,9 @@ pub(crate) struct DoorInner {
     /// Wakes the single admission loop: new work, a freed slot, or any
     /// other event that could let a queued call go out.
     pub(crate) admit: tokio::sync::Notify,
+    /// The host-wide logger: transport lifecycle (spawn, exit, call
+    /// failures) is written here — the gaps the production diagnosis exposed.
+    pub(crate) log: crate::logging::Logger,
 }
 
 /// The door handle: cheap to clone, one per caller.
@@ -215,7 +218,10 @@ impl std::fmt::Debug for CallStream {
 
 impl SidecarDoor {
     /// Build the door and spawn the first child.
-    pub async fn spawn(config: DoorConfig) -> Result<(Self, SidecarReady), DoorError> {
+    pub async fn spawn(
+        config: DoorConfig,
+        log: crate::logging::Logger,
+    ) -> Result<(Self, SidecarReady), DoorError> {
         let (state, _state_rx) = tokio::sync::watch::channel(DoorState::Dead);
         let inner = Arc::new(DoorInner {
             config,
@@ -232,6 +238,7 @@ impl SidecarDoor {
             queue: queue::Queue::new(),
             last_used_ms: AtomicU64::new(now_ms()),
             admit: tokio::sync::Notify::new(),
+            log,
         });
         let door = Self { inner };
         let ready = door.spawn_child().await?;
@@ -243,8 +250,14 @@ impl SidecarDoor {
     /// paths are deliberately the same one.
     async fn spawn_child(&self) -> Result<SidecarReady, DoorError> {
         let config = self.inner.config.clone();
-        let (mut writer, stdout) =
-            process::spawn(&config, Arc::clone(&self.inner.stderr_tail)).await?;
+        let spawned = process::spawn(&config, Arc::clone(&self.inner.stderr_tail)).await;
+        let (mut writer, stdout) = match spawned {
+            Ok(pair) => pair,
+            Err(error) => {
+                self.emit_spawn_failed(&error, "SpawnFailed");
+                return Err(error);
+            }
+        };
         let (events_tx, mut events_rx) = mpsc::channel::<Result<SidecarEvent, DoorError>>(64);
         tokio::spawn(codec::read_stdout(stdout, events_tx, config.line_cap));
 
@@ -253,16 +266,20 @@ impl SidecarDoor {
             Err(error) => {
                 let _ = writer.kill().await;
                 self.record_exit(writer.wait().await.ok());
-                return Err(self.with_stderr(error));
+                let error = self.with_stderr(error);
+                self.emit_spawn_failed(&error, "HandshakeFailed");
+                return Err(error);
             }
         };
         if ready.protocol_version != SIDECAR_PROTOCOL_VERSION {
             let _ = writer.kill().await;
             self.record_exit(writer.wait().await.ok());
-            return Err(DoorError::ProtocolVersionMismatch {
+            let error = DoorError::ProtocolVersionMismatch {
                 expected: SIDECAR_PROTOCOL_VERSION,
                 got: ready.protocol_version,
-            });
+            };
+            self.emit_spawn_failed(&error, "ProtocolVersionMismatch");
+            return Err(error);
         }
 
         let generation = self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
@@ -270,6 +287,11 @@ impl SidecarDoor {
         *self.inner.writes.lock().await = Some(writer);
         self.inner.last_used_ms.store(now_ms(), Ordering::Relaxed);
         self.inner.state.send_replace(DoorState::Ready);
+        {
+            let mut fields = serde_json::Map::new();
+            fields.insert("generation".to_owned(), serde_json::json!(generation));
+            self.inner.log.info("sidecar.spawned", fields);
+        }
 
         let router = self.clone();
         tokio::spawn(async move { router.run_router(events_rx, generation).await });
@@ -364,12 +386,43 @@ impl SidecarDoor {
     }
 
     pub(crate) fn record_exit(&self, status: Option<std::process::ExitStatus>) {
-        let Some(status) = status else {
-            return;
-        };
-        if let Ok(mut slot) = self.inner.last_exit.lock() {
-            *slot = Some(status.to_string());
+        let text = status.as_ref().map(ToString::to_string);
+        if let Some(text) = &text
+            && let Ok(mut slot) = self.inner.last_exit.lock()
+        {
+            *slot = Some(text.clone());
         }
+        let mut fields = serde_json::Map::new();
+        match &text {
+            Some(text) => {
+                fields.insert(
+                    "description".to_owned(),
+                    serde_json::json!(format!("The model process ended: {text}")),
+                );
+                fields.insert("status".to_owned(), serde_json::json!(text));
+                self.inner.log.info("sidecar.exited", fields);
+            }
+            None => {
+                fields.insert(
+                    "description".to_owned(),
+                    serde_json::json!("The model process ended without a status."),
+                );
+                self.inner.log.warn("sidecar.exited", fields);
+            }
+        }
+    }
+
+    /// Why the child would not start — the stderr tail is already
+    /// attached where it applies (`with_stderr`); the code names the gate
+    /// that closed.
+    fn emit_spawn_failed(&self, error: &DoorError, code: &str) {
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "description".to_owned(),
+            serde_json::json!(error.to_string()),
+        );
+        fields.insert("code".to_owned(), serde_json::json!(code));
+        self.inner.log.error("sidecar.spawn_failed", fields);
     }
 
     /// Attach the child's stderr tail to a spawn failure: "why won't it

@@ -91,7 +91,12 @@ async fn on_start_fires_once_for_a_forced_attempt_and_never_for_a_skip() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let log = temp_log("onstart");
-    let (door, _) = SidecarDoor::spawn(config(Some(log.clone()))).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(Some(log.clone())),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
 
     // Below the trigger with no force: the guard returns before the
     // hook — zero fires, zero calls.
@@ -151,7 +156,12 @@ async fn the_hooks_fire_around_and_during_the_main_call() {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     let log = temp_log("hooks");
-    let (door, _) = SidecarDoor::spawn(config(Some(log.clone()))).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(Some(log.clone())),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let starts = AtomicUsize::new(0);
     let texts = AtomicUsize::new(0);
     let mut forced = request("basic");
@@ -179,7 +189,12 @@ async fn the_hooks_fire_around_and_during_the_main_call() {
 #[tokio::test]
 async fn without_a_window_the_trigger_never_fires() {
     let log = temp_log("nowindow");
-    let (door, _) = SidecarDoor::spawn(config(Some(log.clone()))).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(Some(log.clone())),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("basic");
     request.context_window = None;
     let outcome = compact_conversation(&door, request, EngineHooks::default())
@@ -198,7 +213,12 @@ async fn without_a_window_the_trigger_never_fires() {
 #[tokio::test]
 async fn below_the_trigger_is_a_skip_not_a_call() {
     let log = temp_log("below");
-    let (door, _) = SidecarDoor::spawn(config(Some(log.clone()))).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(Some(log.clone())),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let outcome = compact_conversation(&door, request("basic"), EngineHooks::default())
         .await
         .unwrap();
@@ -214,7 +234,12 @@ async fn below_the_trigger_is_a_skip_not_a_call() {
 
 #[tokio::test]
 async fn force_compacts_and_builds_the_checkpoint() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("basic");
     request.force = true;
     let outcome = compact_conversation(&door, request, EngineHooks::default())
@@ -247,7 +272,12 @@ async fn force_compacts_and_builds_the_checkpoint() {
 
 #[tokio::test]
 async fn a_length_finish_is_a_named_refusal() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("length");
     request.force = true;
     request.output_limit = Some(16_384);
@@ -263,7 +293,12 @@ async fn a_length_finish_is_a_named_refusal() {
 
 #[tokio::test]
 async fn a_tool_call_finish_is_a_text_only_refusal() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("tool");
     request.force = true;
     let error = compact_conversation(&door, request, EngineHooks::default())
@@ -278,7 +313,12 @@ async fn a_tool_call_finish_is_a_text_only_refusal() {
 
 #[tokio::test]
 async fn an_empty_summary_is_a_refusal() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("empty");
     request.force = true;
     let error = compact_conversation(&door, request, EngineHooks::default())
@@ -293,7 +333,12 @@ async fn an_empty_summary_is_a_refusal() {
 
 #[tokio::test]
 async fn a_stream_error_surfaces_its_message() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("error");
     request.force = true;
     let error = compact_conversation(&door, request, EngineHooks::default())
@@ -305,7 +350,12 @@ async fn a_stream_error_surfaces_its_message() {
 
 #[tokio::test]
 async fn an_oversized_attempt_is_data_not_an_exception() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("basic");
     request.context_window = Some(6_000);
     request.previous_context = Some(50_000);
@@ -334,7 +384,12 @@ async fn an_oversized_attempt_is_data_not_an_exception() {
 
 #[tokio::test]
 async fn a_summary_that_does_not_shrink_is_not_applied() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("basic");
     // Just past the trigger: the tiny conversation's estimate is the
     // floor, so the checkpoint plus continue message cannot shrink it.
@@ -362,7 +417,12 @@ async fn a_summary_that_does_not_shrink_is_not_applied() {
 #[tokio::test]
 async fn the_sliced_chain_summarises_then_checkpoints() {
     let log = temp_log("chain");
-    let (door, _) = SidecarDoor::spawn(config(Some(log.clone()))).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(Some(log.clone())),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let big = "x".repeat(4_000);
     let messages: Vec<serde_json::Value> = (0..6)
         .map(|index| json!({ "role": "user", "content": format!("message {index}: {big}") }))
@@ -392,7 +452,12 @@ async fn the_sliced_chain_summarises_then_checkpoints() {
 
 #[tokio::test]
 async fn recovery_appends_its_documented_suffix() {
-    let (door, _) = SidecarDoor::spawn(config(None)).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(
+        config(None),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .unwrap();
     let mut request = request("echo");
     request.force = true;
     request.recovery = true;

@@ -112,6 +112,17 @@ impl DoorExecutor {
         }
     }
 
+    /// The host-wide logger: turn failures are provider evidence with a
+    /// session attached, written through the host so one file holds the
+    /// whole picture. A dead host means a discarding logger — the notice
+    /// still lands on the session record.
+    fn logger(&self) -> crate::logging::Logger {
+        self.host
+            .upgrade()
+            .map(|host| host.logger())
+            .unwrap_or_else(crate::logging::Logger::discarded)
+    }
+
     /// The session's runner, opening the door and the record on first use.
     async fn runner_for(&self, session_id: &str) -> Result<Arc<TurnRunner>, TurnError> {
         let create_lock = self
@@ -135,7 +146,8 @@ impl DoorExecutor {
             match guard.as_ref() {
                 Some(door) => door.clone(),
                 None => {
-                    let (door, _ready) = SidecarDoor::spawn(self.config.clone()).await?;
+                    let (door, _ready) =
+                        SidecarDoor::spawn(self.config.clone(), self.logger()).await?;
                     *guard = Some(door.clone());
                     door
                 }
@@ -165,7 +177,7 @@ impl TurnExecutor for DoorExecutor {
                         request.images.clear();
                     }
                     Err(error) => {
-                        report_turn_error(&self.data_dir, &session_id, &error);
+                        report_turn_error(&self.data_dir, &session_id, &error, &self.logger());
                         return;
                     }
                 }
@@ -177,7 +189,12 @@ impl TurnExecutor for DoorExecutor {
             }
             .await;
             if let Err(error) = outcome {
-                report_turn_error(&self.data_dir, &session_id, &error.to_string());
+                report_turn_error(
+                    &self.data_dir,
+                    &session_id,
+                    &error.to_string(),
+                    &self.logger(),
+                );
             }
         });
     }
@@ -275,7 +292,7 @@ impl TurnExecutor for DoorExecutor {
             }
             .await;
             if let Err(error) = outcome {
-                report_compact_error(&self.data_dir, &session_id, &error);
+                report_compact_error(&self.data_dir, &session_id, &error, &self.logger());
             }
         });
     }
@@ -335,7 +352,7 @@ impl TurnExecutor for DoorExecutor {
                         request.images.clear();
                     }
                     Err(error) => {
-                        report_turn_error(&self.data_dir, &session_id, &error);
+                        report_turn_error(&self.data_dir, &session_id, &error, &self.logger());
                         let _ = tx.send(Err(error.to_string()));
                         return;
                     }
@@ -344,7 +361,12 @@ impl TurnExecutor for DoorExecutor {
             match self.runner_for(&session_id).await {
                 Ok(runner) => runner.enqueue_for_event(request, tx),
                 Err(error) => {
-                    report_turn_error(&self.data_dir, &session_id, &error.to_string());
+                    report_turn_error(
+                        &self.data_dir,
+                        &session_id,
+                        &error.to_string(),
+                        &self.logger(),
+                    );
                     let _ = tx.send(Err(error.to_string()));
                 }
             }
@@ -383,22 +405,40 @@ fn convert_images(
 /// Best-effort `Could not send the message: …` notice (legacy wording).
 /// A record that cannot be read cannot carry the notice — the legacy
 /// controller held it in memory instead, and this build has no memory.
-pub(crate) fn report_turn_error(data_dir: &Path, session_id: &str, error: &str) {
+pub(crate) fn report_turn_error(
+    data_dir: &Path,
+    session_id: &str,
+    error: &str,
+    log: &crate::logging::Logger,
+) {
     push_session_notice(
         data_dir,
         session_id,
         format!("Could not send the message: {error}"),
     );
+    let mut fields = serde_json::Map::new();
+    fields.insert("session".to_owned(), serde_json::json!(session_id));
+    fields.insert("description".to_owned(), serde_json::json!(error));
+    log.error("provider.turn_failed", fields);
 }
 
 /// The compact path's counterpart (daemon-host L3518): setup failures
 /// that happened before the engine.
-pub(crate) fn report_compact_error(data_dir: &Path, session_id: &str, error: &str) {
+pub(crate) fn report_compact_error(
+    data_dir: &Path,
+    session_id: &str,
+    error: &str,
+    log: &crate::logging::Logger,
+) {
     push_session_notice(
         data_dir,
         session_id,
         format!("Could not compact the session: {error}"),
     );
+    let mut fields = serde_json::Map::new();
+    fields.insert("session".to_owned(), serde_json::json!(session_id));
+    fields.insert("description".to_owned(), serde_json::json!(error));
+    log.error("provider.compact_failed", fields);
 }
 
 fn push_session_notice(data_dir: &Path, session_id: &str, text: String) {

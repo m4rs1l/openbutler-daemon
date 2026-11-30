@@ -174,9 +174,10 @@ async fn drain(
 #[tokio::test]
 async fn handshake_reports_the_pinned_sdk_and_all_providers() {
     let (_addr, _mock) = mock_server().await;
-    let (door, ready) = SidecarDoor::spawn(config())
-        .await
-        .expect("real sidecar boots");
+    let (door, ready) =
+        SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+            .await
+            .expect("real sidecar boots");
     assert_eq!(ready.protocol_version, 1);
     assert_eq!(
         ready.ai_sdk_version, "7.0.173",
@@ -193,7 +194,9 @@ async fn handshake_reports_the_pinned_sdk_and_all_providers() {
 #[tokio::test]
 async fn a_real_model_call_streams_text_usage_and_finish() {
     let (addr, _mock) = mock_server().await;
-    let (door, _) = SidecarDoor::spawn(config()).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut stream = door
         .call(Lane::Interactive, mock_call("basic:1", "basic", addr))
@@ -233,7 +236,9 @@ async fn a_real_model_call_streams_text_usage_and_finish() {
 #[tokio::test]
 async fn tools_end_the_stream_at_the_tool_call_without_an_sdk_loop() {
     let (addr, mock) = mock_server().await;
-    let (door, _) = SidecarDoor::spawn(config()).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut call = mock_call("tool:1", "tool", addr);
     call.tools = vec![SidecarTool {
@@ -286,7 +291,9 @@ async fn tools_end_the_stream_at_the_tool_call_without_an_sdk_loop() {
 #[tokio::test]
 async fn a_429_maps_to_the_rate_limit_taxonomy() {
     let (addr, _mock) = mock_server().await;
-    let (door, _) = SidecarDoor::spawn(config()).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut stream = door
         .call(Lane::Interactive, mock_call("rate:1", "rate", addr))
@@ -320,7 +327,9 @@ async fn a_429_maps_to_the_rate_limit_taxonomy() {
 #[tokio::test]
 async fn cancel_aborts_a_real_stream_quickly() {
     let (addr, _mock) = mock_server().await;
-    let (door, _) = SidecarDoor::spawn(config()).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut stream = door
         .call(Lane::Interactive, mock_call("slow:1", "slow", addr))
@@ -499,7 +508,9 @@ async fn the_sidecar_refuses_unknown_keys_and_never_prints_a_secret() {
 #[tokio::test]
 async fn budget_and_provider_options_reach_the_provider_wire() {
     let (addr, mock) = mock_server().await;
-    let (door, _) = SidecarDoor::spawn(config()).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(config(), openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut call = mock_call("budget:1", "basic", addr);
     call.max_output_tokens = Some(16_384);

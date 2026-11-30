@@ -184,6 +184,11 @@ impl TurnRunner {
                     &self.data_root,
                     &self.session_id,
                     &error.to_string(),
+                    &self
+                        .host
+                        .upgrade()
+                        .map(|host| host.logger())
+                        .unwrap_or_else(crate::logging::Logger::discarded),
                 );
             }
             // The pump's awaited send settles here — after the error

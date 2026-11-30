@@ -132,10 +132,31 @@ impl SidecarDoor {
     pub(crate) async fn fail_call(&self, id: &str, error: DoorError) {
         let route = { self.inner.routes.lock().await.remove(id) };
         if let Some(route) = route {
+            self.emit_call_failure(id, &error);
             let _ = route.tx.send(Err(error)).await;
             drop(route.tx);
             self.release(&route.control).await;
         }
+    }
+
+    /// One failed call as a log record: the timeout events are named
+    /// after the window that closed; everything else lands as
+    /// `door.call_failed` with the error's own text and the call id.
+    fn emit_call_failure(&self, id: &str, error: &DoorError) {
+        let (event, code) = match error {
+            DoorError::FirstEventTimeout => ("door.first_event_timeout", "FirstEventTimeout"),
+            DoorError::InterEventTimeout => ("door.inter_event_timeout", "InterEventTimeout"),
+            DoorError::QueueTimeout(_) => ("door.queue_timeout", "QueueTimeout"),
+            _ => ("door.call_failed", ""),
+        };
+        let mut fields = serde_json::Map::new();
+        fields.insert(
+            "description".to_owned(),
+            serde_json::json!(error.to_string()),
+        );
+        fields.insert("code".to_owned(), serde_json::json!(code));
+        fields.insert("call".to_owned(), serde_json::json!(id));
+        self.inner.log.error(event, fields);
     }
 
     /// Fail every live call — process death and protocol violations both
@@ -252,12 +273,9 @@ impl SidecarDoor {
         let route = { self.inner.routes.lock().await.remove(id) };
         self.inner.queue.remove(id);
         if let Some(route) = route {
-            let _ = route
-                .tx
-                .send(Err(DoorError::QueueTimeout(
-                    self.inner.config.queue_max_wait,
-                )))
-                .await;
+            let error = DoorError::QueueTimeout(self.inner.config.queue_max_wait);
+            self.emit_call_failure(id, &error);
+            let _ = route.tx.send(Err(error)).await;
             drop(route.tx);
         }
     }

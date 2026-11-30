@@ -124,7 +124,12 @@ fn door_config() -> DoorConfig {
 }
 
 async fn spawn_door() -> SidecarDoor {
-    let (door, _ready) = SidecarDoor::spawn(door_config()).await.expect("door boots");
+    let (door, _ready) = SidecarDoor::spawn(
+        door_config(),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("door boots");
     door
 }
 

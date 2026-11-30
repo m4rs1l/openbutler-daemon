@@ -42,7 +42,11 @@ fn config(mode: &str) -> DoorConfig {
 async fn spawn(
     mode: &str,
 ) -> Result<(SidecarDoor, openbutler_protocol::sidecar::SidecarReady), DoorError> {
-    SidecarDoor::spawn(config(mode)).await
+    SidecarDoor::spawn(
+        config(mode),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
 }
 
 /// Collects until the stream ends; the last item, if any, carries the
@@ -257,7 +261,9 @@ async fn cancel_in_flight_drops_late_events_and_ends_the_call() {
 async fn a_queued_cancel_is_never_sent_to_the_sidecar() {
     let mut cfg = config("ok");
     cfg.concurrency = 1;
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
     let log = std::env::temp_dir().join(format!("ob-door-log-{}.txt", std::process::id()));
     let _ = std::fs::remove_file(&log);
     // Rebuild with the receipt log for this door.
@@ -265,7 +271,9 @@ async fn a_queued_cancel_is_never_sent_to_the_sidecar() {
     let mut cfg = config("ok");
     cfg.concurrency = 1;
     cfg.log_file = Some(log.clone());
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut occupy = door
         .call(Lane::Interactive, sidecar_call("hang:hold", "ok"))
@@ -300,7 +308,9 @@ async fn a_queued_cancel_is_never_sent_to_the_sidecar() {
 async fn interactive_calls_jump_the_queue() {
     let mut cfg = config("ok");
     cfg.concurrency = 1;
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut hold = door
         .call(Lane::Interactive, sidecar_call("hang:hold", "ok"))
@@ -331,7 +341,9 @@ async fn a_queued_call_expires_with_an_explicit_error() {
     let mut cfg = config("ok");
     cfg.concurrency = 1;
     cfg.queue_max_wait = Duration::from_millis(250);
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut hold = door
         .call(Lane::Interactive, sidecar_call("hang:hold", "ok"))
@@ -371,7 +383,9 @@ async fn the_first_event_timeout_starts_at_send_not_at_queue_entry() {
     cfg.concurrency = 1;
     cfg.queue_max_wait = Duration::from_millis(4000);
     cfg.first_event_timeout = Duration::from_millis(300);
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     let mut hold = door
         .call(Lane::Interactive, sidecar_call("chatty:hold", "ok"))
@@ -400,7 +414,9 @@ async fn the_first_event_timeout_starts_at_send_not_at_queue_entry() {
 async fn the_sidecar_idle_kills_only_with_zero_inflight_and_resets_on_a_new_call() {
     let mut cfg = config("ok");
     cfg.idle_kill = Duration::from_millis(600);
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     tokio::time::sleep(Duration::from_millis(350)).await;
     assert_eq!(door.state(), DoorState::Ready, "timer not expired yet");
@@ -429,7 +445,9 @@ async fn draining_force_kills_after_its_maximum() {
     let mut cfg = config("ok");
     cfg.idle_kill = Duration::from_millis(200);
     cfg.drain_max = Duration::from_millis(350);
-    let (door, _) = SidecarDoor::spawn(cfg).await.unwrap();
+    let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
+        .await
+        .unwrap();
 
     // A call that never ends keeps inflight above zero past the idle mark.
     let mut stuck = door

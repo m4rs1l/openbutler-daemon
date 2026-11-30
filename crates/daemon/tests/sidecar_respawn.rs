@@ -80,9 +80,12 @@ async fn drain(stream: &mut CallStream) -> (Vec<SidecarEvent>, Option<DoorError>
 #[tokio::test]
 async fn a_dead_door_brings_a_new_child_up_for_the_next_call() {
     let dir = fixture_dir("revive");
-    let (door, _) = SidecarDoor::spawn(config(&dir, Duration::from_millis(150)))
-        .await
-        .expect("healthy boot");
+    let (door, _) = SidecarDoor::spawn(
+        config(&dir, Duration::from_millis(150)),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("healthy boot");
     assert_eq!(spawn_count(&dir), 1);
     assert_eq!(
         wait_for_state(&door, DoorState::Dead, Duration::from_secs(5)).await,
@@ -111,9 +114,12 @@ async fn a_dead_door_brings_a_new_child_up_for_the_next_call() {
 #[tokio::test]
 async fn concurrent_calls_after_a_death_start_one_child() {
     let dir = fixture_dir("stampede");
-    let (door, _) = SidecarDoor::spawn(config(&dir, Duration::from_millis(150)))
-        .await
-        .expect("healthy boot");
+    let (door, _) = SidecarDoor::spawn(
+        config(&dir, Duration::from_millis(150)),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("healthy boot");
     assert_eq!(
         wait_for_state(&door, DoorState::Dead, Duration::from_secs(5)).await,
         DoorState::Dead
@@ -150,9 +156,12 @@ async fn concurrent_calls_after_a_death_start_one_child() {
 #[tokio::test]
 async fn a_child_that_cannot_start_fails_the_call_with_its_reason() {
     let dir = fixture_dir("refuses");
-    let (door, _) = SidecarDoor::spawn(config(&dir, Duration::from_millis(150)))
-        .await
-        .expect("healthy boot");
+    let (door, _) = SidecarDoor::spawn(
+        config(&dir, Duration::from_millis(150)),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("healthy boot");
     assert_eq!(
         wait_for_state(&door, DoorState::Dead, Duration::from_secs(5)).await,
         DoorState::Dead
@@ -187,9 +196,12 @@ async fn a_child_that_cannot_start_fails_the_call_with_its_reason() {
 #[tokio::test]
 async fn a_replacement_survives_the_old_childs_teardown() {
     let dir = fixture_dir("stale");
-    let (door, _) = SidecarDoor::spawn(config(&dir, Duration::from_millis(150)))
-        .await
-        .expect("healthy boot");
+    let (door, _) = SidecarDoor::spawn(
+        config(&dir, Duration::from_millis(150)),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("healthy boot");
     assert_eq!(
         wait_for_state(&door, DoorState::Dead, Duration::from_secs(5)).await,
         DoorState::Dead
@@ -222,9 +234,12 @@ async fn a_replacement_survives_the_old_childs_teardown() {
 #[tokio::test]
 async fn the_stderr_tail_is_kept_for_diagnosis() {
     let dir = fixture_dir("tail");
-    let (door, _) = SidecarDoor::spawn(config(&dir, Duration::from_secs(3600)))
-        .await
-        .expect("healthy boot");
+    let (door, _) = SidecarDoor::spawn(
+        config(&dir, Duration::from_secs(3600)),
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("healthy boot");
 
     let deadline = std::time::Instant::now() + Duration::from_secs(3);
     let mut tail = door.last_stderr();
