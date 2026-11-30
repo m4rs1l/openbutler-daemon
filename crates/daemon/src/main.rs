@@ -87,6 +87,10 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             return ExitCode::FAILURE;
         }
         let host = Arc::new(Host::new());
+        // The host-wide log: every subsystem reaches it through
+        // `host.logger()`; this process keeps its own clone for the
+        // lifecycle lines that precede the host.
+        host.set_logger(logger.clone());
         // Boot validates and loads the live settings copy; a broken store
         // refuses to start rather than running on defaults.
         if let Err(error) = host.reload_settings(&config::data_dir()) {
@@ -257,6 +261,9 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         host.drain_http(Duration::from_secs(1)).await;
         host.drain_connections(Duration::from_secs(1)).await;
         logger.info("host.stopped", serde_json::Map::new());
+        // Drain the writer queue before the process ends: the last
+        // records must be on disk, not in the channel.
+        logger.flush();
         code
     })
 }

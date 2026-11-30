@@ -179,6 +179,9 @@ pub struct Host {
     /// the `/metrics` scrape reads. Host state: both doors answer through
     /// the dispatcher, so the numbers belong beside the process.
     metrics: crate::metrics::Registry,
+    /// The host-wide logger, set once at boot. Before that the host
+    /// answers with a discarding logger, so no caller ever branches.
+    logger: std::sync::OnceLock<crate::logging::Logger>,
 }
 
 impl Host {
@@ -211,6 +214,7 @@ impl Host {
             http_task: std::sync::Mutex::new(None),
             review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
             metrics: crate::metrics::Registry::default(),
+            logger: std::sync::OnceLock::new(),
         }
     }
 
@@ -226,6 +230,21 @@ impl Host {
     }
 
     /// The live-connection roster host notifications walk.
+    /// Attaches the host-wide logger (once; the first setter wins).
+    pub fn set_logger(&self, logger: crate::logging::Logger) {
+        let _ = self.logger.set(logger);
+    }
+
+    /// The host's logger — discarding until `set_logger` runs, so events
+    /// emitted during boot are never lost to a panic and never require a
+    /// `Some` check at every call site.
+    pub fn logger(&self) -> crate::logging::Logger {
+        self.logger
+            .get()
+            .cloned()
+            .unwrap_or_else(crate::logging::Logger::discarded)
+    }
+
     pub fn clients(&self) -> &crate::dispatch::clients::Clients {
         &self.clients
     }
