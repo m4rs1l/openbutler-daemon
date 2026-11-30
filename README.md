@@ -161,6 +161,15 @@ and macOS. The suite carries the memory budget as an executable constraint: an i
 stay under 32 MiB (measured baseline 8.5 MiB against an architecture target of
 20 MiB), and a change that breaks it fails the build.
 
+## Backups
+
+`openbutler backup` asks the host for a consistent snapshot of the data
+directory under `<data-dir>/backups/<timestamp>/`. The store is copied with
+SQLite's `VACUUM INTO` and verified with `PRAGMA integrity_check`; the rest
+of the directory copies byte-for-byte, without `logs/`, sockets or the
+`-wal`/`-shm` companions. Restore is manual on purpose: stop the host, then
+replace the data directory with the snapshot's contents.
+
 ## Design rules
 
 - **The host is the authority.** A client sends requests and renders the

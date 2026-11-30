@@ -7,6 +7,7 @@ pub mod agent;
 pub mod auth;
 pub mod auto_review;
 pub mod autostart;
+pub mod backup;
 pub mod catalog;
 pub mod compaction;
 pub mod config;

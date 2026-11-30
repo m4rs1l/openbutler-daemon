@@ -86,6 +86,14 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         &host,
         &data_dir,
         &mut state,
+        &request("admin.backup"),
+    ));
+    assert_eq!(error, "The backup is written on the host machine only.");
+
+    let error = failure_text(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
         &request("admin.create"),
     ));
     assert_eq!(

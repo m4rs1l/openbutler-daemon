@@ -55,6 +55,7 @@ const PRE_ATTACH: &[&str] = &[
     "settings.reload",
     "settings.setup",
     "settings.setup.review",
+    "admin.backup",
     "admin.create",
     "mcp.manage",
     "settings.set-listen",
@@ -644,6 +645,12 @@ pub fn handle(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
+        // The snapshot writes host files, so the host writes them — the
+        // same boundary as the login entry, one directory per ask.
+        "admin.backup" => match crate::backup::run(data_dir) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -864,6 +871,7 @@ fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), St
 /// The copy lives here, not in the protocol: the host owns its answers.
 fn local_refusal(name: &str) -> String {
     match name {
+        "admin.backup" => "The backup is written on the host machine only.".to_owned(),
         "admin.create" => admin::REMOTE_REFUSAL.to_owned(),
         "logs.tail" => "Log files are read on the host machine only.".to_owned(),
         "sessions.prune" => "Session files are pruned on the host machine only.".to_owned(),
