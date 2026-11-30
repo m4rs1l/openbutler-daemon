@@ -26,6 +26,9 @@ pub struct Gauges {
     pub uptime_seconds: i64,
     /// Resident set size of this process, in bytes.
     pub resident_bytes: u64,
+    /// Records the log writer dropped because its queue was full — a
+    /// loss the log itself cannot report.
+    pub log_dropped: u64,
 }
 
 impl Registry {
@@ -81,6 +84,12 @@ impl Registry {
             "Resident set size of this process in bytes.",
             gauges.resident_bytes as i64,
         );
+        push_gauge(
+            &mut text,
+            "openbutler_log_dropped",
+            "Log records dropped because the writer queue was full.",
+            gauges.log_dropped as i64,
+        );
         text.push_str(
             "# HELP openbutler_requests_total Action answers by outcome, through either door.\n",
         );
@@ -128,12 +137,15 @@ mod tests {
             ready: true,
             uptime_seconds: 42,
             resident_bytes: 1024,
+            log_dropped: 3,
         });
 
         assert!(text.contains("# TYPE openbutler_up gauge"));
         assert!(text.contains("openbutler_up 1"));
         assert!(text.contains("openbutler_uptime_seconds 42"));
         assert!(text.contains("openbutler_process_resident_bytes 1024"));
+        assert!(text.contains("# TYPE openbutler_log_dropped gauge"));
+        assert!(text.contains("openbutler_log_dropped 3"), "{text}");
         assert!(text.contains("# TYPE openbutler_requests_total counter"));
         assert!(
             text.contains("openbutler_requests_total{action=\"status\",outcome=\"success\"} 1"),

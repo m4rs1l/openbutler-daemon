@@ -151,6 +151,7 @@ async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response 
         ready: state.host.is_ready(),
         uptime_seconds: uptime_seconds(&status.started_at),
         resident_bytes: resident_bytes(),
+        log_dropped: state.host.logger().dropped_records(),
     });
     (
         StatusCode::OK,

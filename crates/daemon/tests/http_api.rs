@@ -272,6 +272,12 @@ async fn metrics_serves_the_host_numbers_behind_a_bearer() {
         body.contains("# TYPE openbutler_process_resident_bytes gauge"),
         "{body}"
     );
+    // The log writer's loss must be visible: a dropped record is a loss
+    // the log itself cannot report.
+    assert!(
+        body.contains("# TYPE openbutler_log_dropped gauge"),
+        "{body}"
+    );
     assert!(
         body.contains("openbutler_requests_total{action=\"status\",outcome=\"success\"} 1"),
         "{body}"
