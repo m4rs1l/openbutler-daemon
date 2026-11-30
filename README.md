@@ -12,7 +12,7 @@ embedders pin a git revision of `openbutler-protocol`.
 
 ## Install
 
-Linux (x86_64 or arm64):
+Linux or macOS (x86_64 or arm64):
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler-daemon/main/install.sh | sh
@@ -64,6 +64,19 @@ exactly one request per call.
   bundle one and the host finds it beside itself (`OPENBUTLER_NODE` overrides
   both)
 - Windows, Linux or macOS
+
+### Platform support
+
+| Tier | Platform | Artefacts | Autostart | Install |
+|---|---|---|---|---|
+| 1 | Windows x86_64 | `windows-amd64` | Run key | `install.ps1` |
+| 1 | Linux x86_64 / arm64 | `linux-amd64`, `linux-arm64` | systemd user unit | `install.sh` |
+| 1 | macOS arm64 / x86_64 | `darwin-arm64`, `darwin-amd64` | launchd LaunchAgent | `install.sh` |
+
+Tier 1 means CI compiles, lints and tests the target on every push, the
+release workflow publishes an archive for it, and its platform trap doors
+(signals, path model, autostart) are covered by tests. Everything else is
+unsupported until it earns a row here.
 
 ## Build and run
 
@@ -143,8 +156,8 @@ cargo clippy --all-targets -- -D warnings
 cargo test
 ```
 
-CI runs the first two on Linux and the suite on Linux and Windows. The suite
-carries the memory budget as an executable constraint: an idle daemon must
+CI runs the first two on Linux and Windows, and the suite on Linux, Windows
+and macOS. The suite carries the memory budget as an executable constraint: an idle daemon must
 stay under 32 MiB (measured baseline 8.5 MiB against an architecture target of
 20 MiB), and a change that breaks it fails the build.
 
