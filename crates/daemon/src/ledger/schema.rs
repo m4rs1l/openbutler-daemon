@@ -14,10 +14,11 @@ use std::sync::{Mutex, OnceLock};
 use rusqlite::Connection;
 
 use super::{LedgerError, OBSERVED_EVENT_STATES, TOOL_ACTION_STATES, db_path};
+use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -51,6 +52,12 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
         return Ok(());
     }
     connection.execute_batch(&schema_sql())?;
+    ensure_column(
+        connection,
+        "device_sessions",
+        "user_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }
@@ -68,6 +75,26 @@ pub fn schema_sql() -> String {
         .map(|state| format!("'{state}'"))
         .collect::<Vec<_>>()
         .join(", ");
+    // Role data as seed rows: admin holds every declared capability key,
+    // member the approved five. Generated from the catalog, so a key added
+    // to the protocol cannot leave the admin bundle behind.
+    let mut identity_seeds: Vec<String> = Capability::ALL
+        .iter()
+        .map(|key| format!("('admin', '{}')", key.as_str()))
+        .collect();
+    identity_seeds.extend(
+        [
+            Capability::SessionsRead,
+            Capability::SessionsWrite,
+            Capability::CatalogRead,
+            Capability::StatusRead,
+            Capability::Notifications,
+        ]
+        .iter()
+        .copied()
+        .map(|key| format!("('member', '{}')", key.as_str())),
+    );
+    let identity_seeds = identity_seeds.join(", ");
     format!(
         "CREATE TABLE IF NOT EXISTS openbutler_events (
             event_id TEXT PRIMARY KEY,
@@ -138,7 +165,8 @@ pub fn schema_sql() -> String {
             hash BLOB NOT NULL,
             created_at_ms INTEGER NOT NULL,
             expires_at_ms INTEGER NOT NULL,
-            last_seen_at_ms INTEGER NOT NULL
+            last_seen_at_ms INTEGER NOT NULL,
+            user_id TEXT NOT NULL DEFAULT ''
         );
         CREATE INDEX IF NOT EXISTS device_sessions_expiry_idx
             ON device_sessions(expires_at_ms);
@@ -210,6 +238,51 @@ pub fn schema_sql() -> String {
             chunk UNINDEXED,
             tokenize = 'unicode61 remove_diacritics 2'
         );
-        CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);"
+        CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS role_capabilities (
+            role TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            PRIMARY KEY (role, capability)
+        );
+        INSERT OR IGNORE INTO role_capabilities (role, capability) VALUES {identity_seeds};
+        CREATE TABLE IF NOT EXISTS session_owners (
+            session_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_owners_user_idx ON session_owners(user_id);"
     )
+}
+
+/// Adds a column to a shipped table that predates it: CREATE IF NOT EXISTS
+/// skips an existing table, so a column added to a released schema needs
+/// this guarded step. Runs inside migrate() once per version bump; a fresh
+/// file already carries the column in its CREATE statement.
+fn ensure_column(
+    connection: &Connection,
+    table: &str,
+    column: &str,
+    definition: &str,
+) -> Result<(), LedgerError> {
+    let mut statement = connection.prepare(&format!("PRAGMA table_info({table})"))?;
+    let present = statement
+        .query_map([], |row| row.get::<_, String>(1))?
+        .filter_map(Result::ok)
+        .any(|name| name == column);
+    if !present {
+        connection.execute(
+            &format!("ALTER TABLE {table} ADD COLUMN {column} {definition}"),
+            [],
+        )?;
+    }
+    Ok(())
 }

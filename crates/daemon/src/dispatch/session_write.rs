@@ -205,7 +205,7 @@ fn current_record(data_dir: &Path, state: &DispatchState) -> Result<SessionRecor
 /// agent-runtime.ts L144): the role's usable assignment, else the explicit
 /// default, else the most-used usable model from recorded usage. Copying
 /// one half of the pair here would let the screen and a run disagree.
-pub(crate) fn create_draft(host: &Host, data_dir: &Path) -> SessionRecord {
+pub(crate) fn create_draft(host: &Host, data_dir: &Path, owner_user_id: &str) -> SessionRecord {
     let settings = host.settings();
     let (provider_id, model_id) = match settings.as_ref() {
         Some(loaded) => {
@@ -232,6 +232,17 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path) -> SessionRecord {
     };
     let now = now_iso();
     let id = crate::id::SESSION.mint();
+    if !owner_user_id.is_empty() {
+        // Ownership is fail-closed: a stamp that cannot be written leaves
+        // the chat unowned (admin-only visibility), never wrongly visible.
+        if let Ok(connection) = crate::ledger::open_writable(data_dir) {
+            let _ = connection.execute(
+                "INSERT OR IGNORE INTO session_owners (session_id, user_id, created_at_ms)
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![id, owner_user_id, crate::ledger::now_ms()],
+            );
+        }
+    }
     // A session that names no directory works in its own scratch: disposable,
     // dated, and never shared with another session.
     let workspace_root = Some(
@@ -297,7 +308,7 @@ pub fn new_chat(
     {
         return Err("Invalid project ID.".to_owned());
     }
-    let draft = create_draft(host, data_dir);
+    let draft = create_draft(host, data_dir, state.user());
     let id = draft.meta.id.clone();
     state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
     state.current_session = Some(id.clone());

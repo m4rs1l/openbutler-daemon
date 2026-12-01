@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
-use openbutler_daemon::auth::{AdminAccount, SessionStore};
+use openbutler_daemon::auth::{SessionStore, UserStore};
 use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server;
 use openbutler_protocol::{
@@ -81,7 +81,7 @@ async fn recv_eof(lines: &mut Lines) {
 async fn a_bad_token_gets_the_fixed_refusal_and_the_connection_closes() {
     let dir = scratch("gate-bad");
     let host = std::sync::Arc::new(Host::new());
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = server::http::serve_ws(
@@ -112,7 +112,7 @@ async fn a_bad_token_gets_the_fixed_refusal_and_the_connection_closes() {
 async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
     let dir = scratch("gate-first");
     let host = std::sync::Arc::new(Host::new());
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = server::http::serve_ws(
@@ -144,7 +144,7 @@ async fn a_well_formed_request_as_first_frame_is_refused_and_closed() {
 async fn admission_resource_limits_fail_closed() {
     let dir = scratch("gate-limits");
     let host = std::sync::Arc::new(Host::new());
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = server::http::serve_ws(
@@ -220,7 +220,7 @@ async fn admission_resource_limits_fail_closed() {
 async fn a_silent_remote_socket_is_closed_after_the_auth_deadline() {
     let dir = scratch("gate-silent");
     let host = std::sync::Arc::new(Host::new());
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = server::http::serve_ws(
@@ -246,7 +246,7 @@ async fn a_silent_remote_socket_is_closed_after_the_auth_deadline() {
 #[tokio::test]
 async fn presenting_a_stored_session_adds_no_audit_row() {
     let dir = scratch("audit-presentation");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
@@ -284,6 +284,28 @@ async fn presenting_a_stored_session_adds_no_audit_row() {
         audit_rows(&dir),
         1,
         "the credential login is exactly one row"
+    );
+    // The row carries the account behind the session, not just the device.
+    let account_id = UserStore::new(&dir)
+        .verify("owner", "correct horse battery")
+        .expect("verify runs")
+        .expect("the account exists");
+    let row: Value = std::fs::read_to_string(dir.join("audit").join("audit.jsonl"))
+        .expect("the chain")
+        .lines()
+        .next()
+        .map(|line| serde_json::from_str(line).expect("the record parses"))
+        .expect("one row");
+    assert_eq!(
+        row["user"].as_str(),
+        Some(account_id.as_str()),
+        "the sign-in evidence names the account"
+    );
+    assert!(
+        row["actor"]
+            .as_str()
+            .is_some_and(|actor| actor != account_id),
+        "actor stays the device session; user is the account"
     );
 
     // Two fresh connections presenting the stored session add nothing.
@@ -324,7 +346,7 @@ fn audit_rows(dir: &std::path::Path) -> usize {
 #[tokio::test]
 async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
     let dir = scratch("login-ok");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
@@ -419,7 +441,7 @@ async fn a_host_without_an_account_refuses_to_open_the_door() {
 #[tokio::test]
 async fn an_unknown_username_answers_like_a_wrong_password() {
     let dir = scratch("login-unknown-user");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
@@ -451,7 +473,7 @@ async fn an_unknown_username_answers_like_a_wrong_password() {
 #[tokio::test]
 async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it() {
     let dir = scratch("login-lock");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
@@ -503,14 +525,22 @@ async fn five_wrong_passwords_shut_the_door_and_the_right_one_does_not_open_it()
 #[tokio::test]
 async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
     let dir = scratch("login-deleted");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());
     let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
         .await
         .expect("bind");
-    std::fs::remove_file(dir.join("admin.json")).expect("remove the account");
+    // The account lives in the database now; losing that store between bind
+    // and sign-in is the same honest "no account" answer as deleting the
+    // legacy file was.
+    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+        let path = dir.join(name);
+        if path.exists() {
+            std::fs::remove_file(&path).expect("remove the account store");
+        }
+    }
 
     let (mut write, mut lines) = connect(addr).await;
     send(
@@ -536,7 +566,7 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
 #[tokio::test]
 async fn an_emit_pushes_the_frame_to_every_other_connection() {
     let dir = scratch("notif-push");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let host = std::sync::Arc::new(Host::new());

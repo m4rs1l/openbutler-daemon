@@ -293,6 +293,7 @@ where
         }
         if let Some(identity) = &remote_identity {
             dispatch_state.set_actor(identity.session.id.clone());
+            dispatch_state.set_user(identity.session.user_id.clone());
         }
         let tail = admission_decoder.pending().to_vec();
         if !tail.is_empty() && decoder.append(&tail).is_err() {
@@ -451,6 +452,7 @@ async fn admit(
                     let token = issued.token.clone();
                     let session = ClientSession {
                         id: issued.id.clone(),
+                        user_id: issued.user_id.clone(),
                         expires_at_ms: issued.expires_at_ms,
                     };
                     let expires_at = expires_at_iso(&issued);
@@ -465,12 +467,15 @@ async fn admit(
                         .ok()?;
                     crate::audit::note(
                         data_dir,
-                        "audit.login",
-                        &session.id,
-                        &device,
-                        "ok",
-                        "",
-                        "tcp",
+                        crate::audit::Evidence {
+                            event: "audit.login",
+                            actor: &session.id,
+                            user: &session.user_id,
+                            target: &device,
+                            result: "ok",
+                            code: "",
+                            source: "tcp",
+                        },
                     );
                     Some(RemoteIdentity { token, session })
                 }
@@ -478,12 +483,15 @@ async fn admit(
                     let _ = reply(outbound, dispatch::envelope_failure(id, error.message())).await;
                     crate::audit::note(
                         data_dir,
-                        "audit.login",
-                        username,
-                        &device,
-                        "denied",
-                        error.message(),
-                        "tcp",
+                        crate::audit::Evidence {
+                            event: "audit.login",
+                            actor: username,
+                            user: "",
+                            target: &device,
+                            result: "denied",
+                            code: error.message(),
+                            source: "tcp",
+                        },
                     );
                     None
                 }
@@ -498,12 +506,15 @@ async fn admit(
                 .await;
                 crate::audit::note(
                     data_dir,
-                    "audit.login",
-                    "unknown",
-                    "",
-                    "denied",
-                    auth_plane::SESSION_REFUSED,
-                    "tcp",
+                    crate::audit::Evidence {
+                        event: "audit.login",
+                        actor: "unknown",
+                        user: "",
+                        target: "",
+                        result: "denied",
+                        code: auth_plane::SESSION_REFUSED,
+                        source: "tcp",
+                    },
                 );
                 return None;
             };

@@ -160,26 +160,47 @@ pub fn seal_segment(data_dir: &Path) -> Result<(), String> {
     compress_into(&target)
 }
 
-/// Builds a record stamped now, carrying the caller's evidence fields.
-pub fn record(
-    event: &str,
-    actor: &str,
-    target: &str,
-    result: &str,
-    code: &str,
-    source: &str,
-    extra: Option<Map<String, Value>>,
-) -> AuditRecord {
+/// One event's evidence as the caller names it: what happened, who asked
+/// mechanically (`actor`), which account acted when one signed in (`user`;
+/// empty stays absent, so the pipe carries no account id), and how it
+/// ended. A bundle instead of eight positional arguments: the fields stay
+/// self-describing at every call site.
+#[derive(Debug, Clone, Copy)]
+pub struct Evidence<'a> {
+    /// The catalogued `audit.*` event name.
+    pub event: &'a str,
+    /// The mechanical requester: `local`, a device session id, or the
+    /// attempted username on a denied login.
+    pub actor: &'a str,
+    /// The `usr-` id behind the actor when a signed-in session acted.
+    pub user: &'a str,
+    /// What was acted on; empty when nothing specific names it.
+    pub target: &'a str,
+    /// `ok` | `denied` | `failed`.
+    pub result: &'a str,
+    /// The refusal or error code; empty when the action ended clean.
+    pub code: &'a str,
+    /// Which door asked: `pipe` (host identity) or `tcp` (a session).
+    pub source: &'a str,
+}
+
+/// Builds a record stamped now from one evidence bundle.
+pub fn record(evidence: Evidence, extra: Option<Map<String, Value>>) -> AuditRecord {
     AuditRecord {
         schema: AUDIT_SCHEMA,
         eventid: crate::id::LOG.mint(),
         ts: chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
-        event: event.to_owned(),
-        actor: actor.to_owned(),
-        target: target.to_owned(),
-        result: result.to_owned(),
-        code: code.to_owned(),
-        source: source.to_owned(),
+        event: evidence.event.to_owned(),
+        actor: evidence.actor.to_owned(),
+        user: if evidence.user.is_empty() {
+            None
+        } else {
+            Some(evidence.user.to_owned())
+        },
+        target: evidence.target.to_owned(),
+        result: evidence.result.to_owned(),
+        code: evidence.code.to_owned(),
+        source: evidence.source.to_owned(),
         extra: extra.map(redact_extra),
         prev: String::new(),
         hash: String::new(),
@@ -260,19 +281,8 @@ fn tail_hash(data_dir: &Path) -> Result<String, String> {
 /// Fire-and-forget evidence at points that must not fail their caller
 /// (login admission, dispatch arms): the action has already happened;
 /// a chain write problem goes to stderr instead of changing the answer.
-pub fn note(
-    data_dir: &Path,
-    event: &str,
-    actor: &str,
-    target: &str,
-    result: &str,
-    code: &str,
-    source: &str,
-) {
-    if let Err(error) = append(
-        data_dir,
-        record(event, actor, target, result, code, source, None),
-    ) {
+pub fn note(data_dir: &Path, evidence: Evidence) {
+    if let Err(error) = append(data_dir, record(evidence, None)) {
         eprintln!("openbutlerd: audit append failed: {error}");
     }
 }

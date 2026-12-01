@@ -9,9 +9,10 @@
 use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 
+use argon2::password_hash::PasswordHasher;
 use openbutler_daemon::auth::sessions::SESSION_TTL_MS;
 use openbutler_daemon::auth::throttle::{MAX_SIGN_IN_FAILURES, SIGN_IN_LOCK_MS};
-use openbutler_daemon::auth::{AdminAccount, AuthError, SessionStore, SignInGate};
+use openbutler_daemon::auth::{AuthError, SessionStore, SignInGate, UserStore};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
@@ -26,12 +27,15 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
+/// The account id pure session tests mint under (no store involved).
+const TEST_USER: &str = "usr-TEST00001";
+
 // --- Account -----------------------------------------------------------------
 
 #[test]
 fn an_account_is_created_with_a_hash_and_no_plaintext() {
     let dir = scratch("create");
-    let account = AdminAccount::new(&dir);
+    let account = UserStore::new(&dir);
 
     assert!(!account.is_configured(), "a fresh directory has no account");
     let summary = account
@@ -41,22 +45,37 @@ fn an_account_is_created_with_a_hash_and_no_plaintext() {
     assert!(summary.created_at.ends_with('Z'), "the stamp is ISO");
     assert!(account.is_configured(), "the account is usable");
 
-    let raw = std::fs::read_to_string(dir.join("admin.json")).expect("account file");
     assert!(
-        raw.contains("$argon2id$"),
-        "the record keeps a PHC string, not a bare hash"
+        !dir.join("admin.json").exists(),
+        "the store is rows now; a file is only read once, for import"
+    );
+    let connection = Connection::open(dir.join("state.db")).expect("database");
+    let hash: String = connection
+        .query_row(
+            "SELECT password_hash FROM users WHERE username = 'owner'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("the row exists");
+    drop(connection);
+    assert!(
+        hash.contains("$argon2id$"),
+        "the row keeps a PHC string, not a bare hash"
     );
     assert!(
-        !raw.contains("correct horse battery"),
+        !hash.contains("correct horse battery"),
         "the plaintext password must never be written to disk"
     );
 
     assert!(
-        account.verify("owner", "correct horse battery").unwrap(),
+        account
+            .verify("owner", "correct horse battery")
+            .unwrap()
+            .is_some(),
         "the right password verifies"
     );
     assert!(
-        !account.verify("owner", "wrong").unwrap(),
+        account.verify("owner", "wrong").unwrap().is_none(),
         "a wrong password does not"
     );
 
@@ -66,15 +85,16 @@ fn an_account_is_created_with_a_hash_and_no_plaintext() {
 #[test]
 fn the_username_is_part_of_the_credential() {
     let dir = scratch("username");
-    let account = AdminAccount::new(&dir);
+    let account = UserStore::new(&dir);
     account
         .create("owner", "correct horse battery")
         .expect("create");
 
     assert!(
-        !account
+        account
             .verify("someone-else", "correct horse battery")
-            .unwrap(),
+            .unwrap()
+            .is_none(),
         "the right password under another username is not the account"
     );
 
@@ -82,9 +102,9 @@ fn the_username_is_part_of_the_credential() {
 }
 
 #[test]
-fn a_second_create_is_refused_and_a_broken_store_stops_everything() {
+fn a_second_create_is_refused() {
     let dir = scratch("twice");
-    let account = AdminAccount::new(&dir);
+    let account = UserStore::new(&dir);
     account
         .create("owner", "correct horse battery")
         .expect("create");
@@ -96,7 +116,18 @@ fn a_second_create_is_refused_and_a_broken_store_stops_everything() {
         "the refusal says why: {error}"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_broken_legacy_account_file_stops_everything_before_the_import() {
+    // Fail closed while the file is still the source of truth: a store that
+    // cannot be read admits nobody and is never silently replaced. Once an
+    // account exists the file is not the store anymore (the import renames
+    // it away), so this shape matters only before the first row exists.
+    let dir = scratch("broken-account");
     std::fs::write(dir.join("admin.json"), "{ not json").expect("break the store");
+    let account = UserStore::new(&dir);
     assert!(!account.is_configured(), "a broken store is not an account");
     assert!(
         account.verify("owner", "correct horse battery").is_err(),
@@ -116,7 +147,7 @@ fn a_second_create_is_refused_and_a_broken_store_stops_everything() {
 #[test]
 fn a_short_password_is_refused() {
     let dir = scratch("short");
-    let account = AdminAccount::new(&dir);
+    let account = UserStore::new(&dir);
     let error = account
         .create("owner", "short")
         .expect_err("a short password must be refused");
@@ -132,7 +163,7 @@ fn a_short_password_is_refused() {
 #[test]
 fn changing_the_password_requires_the_current_one() {
     let dir = scratch("passwd");
-    let account = AdminAccount::new(&dir);
+    let account = UserStore::new(&dir);
     account
         .create("owner", "correct horse battery")
         .expect("create");
@@ -143,7 +174,13 @@ fn changing_the_password_requires_the_current_one() {
     assert_eq!(error.to_string(), "That is not the current admin password.");
 
     let now = chrono::Utc::now().timestamp_millis() as u64;
-    let session = SessionStore::new(&dir).mint("laptop", now).expect("mint");
+    let user_id = account
+        .verify("owner", "correct horse battery")
+        .unwrap()
+        .expect("the account id");
+    let session = SessionStore::new(&dir)
+        .mint(&user_id, "laptop", now)
+        .expect("mint");
     account
         .change_password("correct horse battery", "a new long password")
         .expect("change");
@@ -155,11 +192,17 @@ fn changing_the_password_requires_the_current_one() {
         "password change revokes every device session"
     );
     assert!(
-        !account.verify("owner", "correct horse battery").unwrap(),
+        account
+            .verify("owner", "correct horse battery")
+            .unwrap()
+            .is_none(),
         "the old password stops working"
     );
     assert!(
-        account.verify("owner", "a new long password").unwrap(),
+        account
+            .verify("owner", "a new long password")
+            .unwrap()
+            .is_some(),
         "the new one works"
     );
 
@@ -174,7 +217,7 @@ fn a_session_mints_verifies_and_revokes() {
     let store = SessionStore::new(&dir);
     let now = 1_700_000_000_000;
 
-    let issued = store.mint("laptop", now).expect("mint");
+    let issued = store.mint(TEST_USER, "laptop", now).expect("mint");
     assert!(
         issued.token.starts_with("obt_"),
         "the token keeps its prefix"
@@ -339,8 +382,8 @@ fn verification_details_and_revoke_all_cover_every_device() {
     let dir = scratch("session-revoke-all");
     let store = SessionStore::new(&dir);
     let now = 1_700_000_000_000;
-    let laptop = store.mint("laptop", now).expect("laptop");
-    let phone = store.mint("phone", now).expect("phone");
+    let laptop = store.mint(TEST_USER, "laptop", now).expect("laptop");
+    let phone = store.mint(TEST_USER, "phone", now).expect("phone");
 
     let details = store
         .verify_details(&laptop.token, now)
@@ -369,7 +412,7 @@ fn concurrent_store_instances_preserve_mints_verifies_and_revokes() {
         workers.push(std::thread::spawn(move || {
             let store = SessionStore::new(&dir);
             barrier.wait();
-            store.mint(&format!("device-{index}"), now)
+            store.mint(TEST_USER, &format!("device-{index}"), now)
         }));
     }
     let issued: Vec<_> = workers
@@ -429,7 +472,7 @@ fn concurrent_refresh_and_revoke_never_resurrects_a_session() {
         let dir = root.join(trial.to_string());
         std::fs::create_dir_all(&dir).unwrap();
         let store = SessionStore::new(&dir);
-        let issued = store.mint("laptop", now).expect("mint");
+        let issued = store.mint(TEST_USER, "laptop", now).expect("mint");
         let barrier = Arc::new(Barrier::new(2));
 
         let verify_dir = dir.clone();
@@ -476,7 +519,7 @@ fn an_expired_session_stops_verifying() {
     let store = SessionStore::new(&dir);
     let now = 1_700_000_000_000;
 
-    let issued = store.mint("phone", now).expect("mint");
+    let issued = store.mint(TEST_USER, "phone", now).expect("mint");
     let later = now + SESSION_TTL_MS;
     assert_eq!(
         store.verify(&issued.token, later).unwrap(),
@@ -497,10 +540,12 @@ fn the_session_store_caps_the_account() {
     let store = SessionStore::new(&dir);
     let now = 1_700_000_000_000;
     for index in 0..10 {
-        store.mint(&format!("device-{index}"), now).expect("mint");
+        store
+            .mint(TEST_USER, &format!("device-{index}"), now)
+            .expect("mint");
     }
     let error = store
-        .mint("one-too-many", now)
+        .mint(TEST_USER, "one-too-many", now)
         .expect_err("the eleventh device must be refused");
     assert!(
         error.to_string().contains("already has 10 devices"),
@@ -539,4 +584,175 @@ fn the_lock_arms_after_five_failures_and_clears_on_success() {
     assert!(!gate.is_locked(now), "four fresh failures do not lock");
     gate.record_failure(now);
     assert!(gate.is_locked(now), "the fifth does");
+}
+
+// --- The multi-account foundation ---------------------------------------
+
+/// A legacy `admin.json` with a real verifier for the test password: the
+/// import must keep the PHC record verbatim, so the same password still
+/// signs in after the migration.
+fn legacy_admin_json() -> String {
+    serde_json::json!({
+        "version": 1,
+        "username": "owner",
+        "hash": argon2::Argon2::default()
+            .hash_password(b"correct horse battery")
+            .expect("hash")
+            .to_string(),
+        "createdAt": "2026-01-01T00:00:00.000Z",
+        "updatedAt": "2026-01-01T00:00:00.000Z"
+    })
+    .to_string()
+}
+
+#[test]
+fn a_legacy_admin_json_imports_once_with_its_verifier_intact() {
+    // The upgrade path: a pre-multi-account install has admin.json and no
+    // users row. The first store operation imports the record verbatim
+    // (same PHC verifier, same password), renames the file out of the way,
+    // and a later operation can never import it twice.
+    let dir = scratch("import");
+    std::fs::write(dir.join("admin.json"), legacy_admin_json()).expect("write the legacy file");
+
+    let store = UserStore::new(&dir);
+    let id = store
+        .verify("owner", "correct horse battery")
+        .expect("verify runs")
+        .expect("the imported account admits its password");
+    assert!(id.starts_with("usr-"), "the imported account has a usr id");
+    assert!(
+        !dir.join("admin.json").exists(),
+        "the import renames the file away"
+    );
+    assert!(
+        dir.join("admin.json.migrated").exists(),
+        "the old record is kept as evidence"
+    );
+
+    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 1, "the import runs exactly once");
+    drop(connection);
+
+    // A second operation imports nothing and keeps admitting the same id.
+    assert_eq!(
+        store
+            .verify("owner", "correct horse battery")
+            .unwrap()
+            .as_deref(),
+        Some(id.as_str())
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn pre_account_device_sessions_are_tied_to_the_single_admin() {
+    // A device session minted before accounts existed carries no user; the
+    // first store operation ties it to the only account that could have
+    // minted it, so the gate can attribute it instead of denying forever.
+    let dir = scratch("backfill");
+    std::fs::write(dir.join("admin.json"), legacy_admin_json()).expect("write the legacy file");
+    SessionStore::new(&dir)
+        .mint("", "old-laptop", 1_700_000_000_000)
+        .expect("pre-account mint");
+
+    let store = UserStore::new(&dir);
+    let imported = store
+        .verify("owner", "correct horse battery")
+        .expect("verify runs")
+        .expect("the imported admin");
+
+    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let tied: String = connection
+        .query_row("SELECT user_id FROM device_sessions", [], |row| row.get(0))
+        .unwrap();
+    drop(connection);
+    assert_eq!(
+        tied, imported,
+        "the pre-account session belongs to the only account"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_role_seeds_match_the_capability_catalog() {
+    // Roles are data, so their content is pinned here: admin holds every
+    // declared key (the seed is generated from the catalog), member holds
+    // exactly the approved five — no more, no less.
+    let dir = scratch("role-seeds");
+    let store = UserStore::new(&dir);
+    store
+        .create("owner", "correct horse battery")
+        .expect("any store op opens the schema");
+
+    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let keys = |role: &str| -> Vec<String> {
+        let mut names: Vec<String> = connection
+            .prepare("SELECT capability FROM role_capabilities WHERE role = ?1 ORDER BY capability")
+            .unwrap()
+            .query_map([role], |row| row.get(0))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect();
+        names.sort();
+        names
+    };
+    let mut admin = keys("admin");
+    admin.sort();
+    let mut expected_admin: Vec<String> = openbutler_protocol::Capability::ALL
+        .iter()
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    expected_admin.sort();
+    assert_eq!(
+        admin, expected_admin,
+        "admin holds every declared capability key"
+    );
+
+    let mut expected_member: Vec<String> = [
+        "sessions.read",
+        "sessions.write",
+        "catalog.read",
+        "status.read",
+        "notifications",
+    ]
+    .iter()
+    .map(|key| (*key).to_owned())
+    .collect();
+    expected_member.sort();
+    assert_eq!(
+        keys("member"),
+        expected_member,
+        "member holds exactly the approved five"
+    );
+    drop(connection);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn no_account_is_a_named_error_but_an_unknown_username_is_not() {
+    // The wire distinguishes "this host has no account yet" from "wrong
+    // credentials"; the row store keeps both meanings intact.
+    let dir = scratch("no-account");
+    let store = UserStore::new(&dir);
+    assert!(matches!(
+        store.verify("owner", "correct horse battery"),
+        Err(AuthError::NoAccount)
+    ));
+
+    store
+        .create("owner", "correct horse battery")
+        .expect("create");
+    assert_eq!(
+        store.verify("ghost", "correct horse battery").unwrap(),
+        None,
+        "an unknown username is a mismatch, not an error"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }

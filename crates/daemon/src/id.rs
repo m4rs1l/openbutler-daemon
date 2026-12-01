@@ -132,10 +132,16 @@ pub const NOTIF: Kind = Kind {
     alphabet: CROCKFORD,
     len: 9,
 };
+/// One user account — the id audit evidence and session ownership carry.
+pub const USER: Kind = Kind {
+    prefix: "usr",
+    alphabet: CROCKFORD,
+    len: 9,
+};
 
 /// Every registered kind, for the invariants below.
-pub const ALL: [Kind; 9] = [
-    SESSION, LOG, DEVICE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT, NOTIF,
+pub const ALL: [Kind; 10] = [
+    SESSION, LOG, DEVICE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT, NOTIF, USER,
 ];
 
 #[cfg(test)]

@@ -6,7 +6,7 @@
 mod common;
 
 use common::temp_data_dir;
-use openbutler_daemon::auth::AdminAccount;
+use openbutler_daemon::auth::UserStore;
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::Value;
@@ -41,7 +41,7 @@ fn a_local_create_writes_the_account_and_answers_with_one_line() {
         "the host composes the sentence: {text}"
     );
     assert!(
-        AdminAccount::new(&dir).is_configured(),
+        UserStore::new(&dir).is_configured(),
         "the account is on disk"
     );
 }
@@ -55,7 +55,7 @@ fn a_remote_create_is_refused_and_writes_nothing() {
         "The admin account is created on the host machine only."
     );
     assert!(
-        !AdminAccount::new(&dir).is_configured(),
+        !UserStore::new(&dir).is_configured(),
         "a refused create must not touch the disk"
     );
 }

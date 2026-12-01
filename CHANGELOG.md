@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- The user accounts in `state.db` (`users` + `role_capabilities`, schema 4 → 5):
+  identity moves from `admin.json` to rows with roles as data, and the legacy
+  account imports exactly once with its argon2id verifier untouched — the same
+  password signs in after the migration (production-shape test pinned).
+- Capability seeds: admin holds every declared key (generated from the
+  protocol catalog), member the approved five; a pin test keeps the two in
+  step with `Capability::ALL`.
+- `session_owners`: `session.new` stamps the owning `usr-` id when a
+  signed-in connection creates a chat; pipe-created chats stay unowned
+  (fail-closed for the member scoping the gate slice adds).
+- Device sessions carry `user_id`: minted per verified account, backfilled
+  for pre-account rows to the single admin, and the dispatch state exposes
+  the account beside the session.
+- Audit records carry the acting account (`user`) behind the actor — absent
+  on the pipe and on old records, with old-chain hash compatibility pinned —
+  and the evidence fields moved from positional arguments to an `Evidence`
+  bundle.
+
+### Changed
+
+- Sign-in verifies against `users` with the same messages, throttle and
+  timing-oracle resistance; `auth::AdminAccount` is replaced by
+  `auth::UserStore`. The protocol pin moves to `765d8b1` (capability keys
+  and the audit user field).
+
 ## [0.0.12] - 2026-12-01
 
 ### Fixed

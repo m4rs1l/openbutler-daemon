@@ -588,3 +588,51 @@ fn flush_passes_for_an_open_chat_and_reports_a_missing_one() {
     let response = call(&host, &dir, &mut state, request("2", "session.flush", &[]));
     assert_eq!(success_result(response), json!({ "saved": true }));
 }
+
+#[test]
+fn session_new_stamps_the_owning_account_and_leaves_the_pipe_unowned() {
+    let dir = temp_data_dir("session-owner-stamp");
+    let host = Host::new();
+
+    // A signed-in connection creates a chat: the stamp ties it to the
+    // account — the row member scoping will filter on later.
+    let mut signed_in = bound_state();
+    signed_in.set_user("usr-ACCOUNT11");
+    let response = call(
+        &host,
+        &dir,
+        &mut signed_in,
+        request("1", "session.new", &[]),
+    );
+    success_result(response);
+    let owned = signed_in
+        .current_session()
+        .expect("the connection points at the chat")
+        .to_owned();
+
+    // The host pipe carries no account: that chat stays unowned — visible
+    // to admins only — never wrongly visible to a member later.
+    let mut pipe = bound_state();
+    let response = call(&host, &dir, &mut pipe, request("2", "session.new", &[]));
+    success_result(response);
+
+    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let rows: Vec<(String, String)> = {
+        let mut statement = connection
+            .prepare("SELECT session_id, user_id FROM session_owners")
+            .unwrap();
+        statement
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .unwrap()
+            .filter_map(Result::ok)
+            .collect()
+    };
+    drop(connection);
+    assert_eq!(
+        rows,
+        vec![(owned, "usr-ACCOUNT11".to_owned())],
+        "exactly the signed-in chat is owned; the pipe chat stays out"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

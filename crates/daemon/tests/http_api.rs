@@ -7,7 +7,7 @@
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use openbutler_daemon::auth::AdminAccount;
+use openbutler_daemon::auth::UserStore;
 use openbutler_daemon::dispatch::Host;
 use openbutler_daemon::server;
 use openbutler_protocol::auth::{LOGIN_FAILED, SESSION_REFUSED};
@@ -99,7 +99,7 @@ async fn login(addr: std::net::SocketAddr, password: &str) -> (u16, String) {
 #[tokio::test]
 async fn a_login_token_reaches_an_action() {
     let dir = scratch("login");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -120,7 +120,7 @@ async fn a_login_token_reaches_an_action() {
 #[tokio::test]
 async fn a_wrong_password_answers_the_fixed_sentence() {
     let dir = scratch("wrong");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -132,7 +132,7 @@ async fn a_wrong_password_answers_the_fixed_sentence() {
 #[tokio::test]
 async fn an_action_without_a_token_is_refused() {
     let dir = scratch("no-token");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -144,7 +144,7 @@ async fn an_action_without_a_token_is_refused() {
 #[tokio::test]
 async fn an_unknown_action_is_not_found_with_the_catalog_sentence() {
     let dir = scratch("unknown");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -163,7 +163,7 @@ async fn an_unknown_action_is_not_found_with_the_catalog_sentence() {
 #[tokio::test]
 async fn a_streaming_action_points_at_the_websocket() {
     let dir = scratch("stream");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -182,7 +182,7 @@ async fn a_streaming_action_points_at_the_websocket() {
 #[tokio::test]
 async fn a_local_action_is_refused_with_the_socket_sentence() {
     let dir = scratch("local");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -201,7 +201,7 @@ async fn a_local_action_is_refused_with_the_socket_sentence() {
 #[tokio::test]
 async fn a_body_for_another_action_is_rejected() {
     let dir = scratch("mismatch");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -222,7 +222,7 @@ async fn a_body_for_another_action_is_rejected() {
 #[tokio::test]
 async fn the_catalog_is_public_and_complete() {
     let dir = scratch("catalog");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve(&dir).await;
@@ -241,7 +241,7 @@ async fn the_catalog_is_public_and_complete() {
 #[tokio::test]
 async fn metrics_serves_the_host_numbers_behind_a_bearer() {
     let dir = scratch("metrics");
-    AdminAccount::new(&dir)
+    UserStore::new(&dir)
         .create("owner", "correct horse battery")
         .expect("account");
     let addr = serve_host(&dir, true).await;

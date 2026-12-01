@@ -494,7 +494,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ob-executor-{tag}-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).unwrap();
         let host = Arc::new(Host::new());
-        let draft = crate::dispatch::session_write::create_draft(&host, &dir);
+        let draft = crate::dispatch::session_write::create_draft(&host, &dir, "");
         let id = draft.meta.id.clone();
         state::save_session(&dir, &draft, true).unwrap();
         let executor = Arc::new(DoorExecutor::new(

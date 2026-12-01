@@ -1,23 +1,19 @@
-//! Remote admission state: the admin account, its sign-in throttle and the
+//! Remote admission state: the user accounts, the sign-in throttle and the
 //! device sessions it mints.
 //!
 //! The wire contract for the frames that reach these lives in
 //! `openbutler_protocol::auth`; this module is the daemon side that actually
 //! says yes or no.
 
-pub mod account;
 pub mod service;
 pub mod sessions;
 pub mod throttle;
+pub mod users;
 
-use std::fs;
-use std::path::Path;
-
-pub use account::{AccountSummary, AdminAccount, MIN_PASSWORD_LENGTH};
 pub use service::{AuthService, ClientSession, LoginFailure};
 pub use sessions::{IssuedSession, SessionStore, SessionSummary, VerifiedSession};
 pub use throttle::SignInGate;
-
+pub use users::{AccountSummary, MIN_PASSWORD_LENGTH, UserStore};
 /// Everything a credential operation can fail with. The messages are the
 /// fixed wordings, verbatim — they are part of the wire contract.
 #[derive(Debug, thiserror::Error)]
@@ -31,6 +27,9 @@ pub enum AuthError {
         "This host has no admin account yet. Create one on the host machine with: openbutler admin create"
     )]
     NoAccount,
+    /// Several accounts exist and the current-password form does not name one.
+    #[error("This host has several users; change each password from its own account.")]
+    MultiUserPasswordChange,
     /// An admin account already exists.
     #[error(
         "An admin account already exists. Change its password on the host with: openbutler admin passwd"
@@ -135,21 +134,4 @@ pub(crate) fn ct_eq(left: &[u8], right: &[u8]) -> bool {
         .zip(right.iter())
         .fold(0u8, |acc, (a, b)| acc | (a ^ b))
         == 0
-}
-
-/// Writes a credential file 0600 where the platform has the concept
-/// (Unix); Windows keeps the default ACL like the rest of the data
-/// directory.
-pub(crate) fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::Write;
-
-    let mut options = fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
-    }
-    let mut file = options.open(path)?;
-    file.write_all(bytes)
 }

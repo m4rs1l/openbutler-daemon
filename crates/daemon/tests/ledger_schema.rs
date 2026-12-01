@@ -167,3 +167,76 @@ fn a_database_stamped_at_the_previous_version_gains_the_notifications_table() {
         "a file stamped at the previous version must gain the new table"
     );
 }
+
+#[test]
+fn a_database_stamped_at_version_four_gains_the_identity_tables() {
+    // The multi-account slice's upgrade shape: a file stamped at the previous
+    // release's version, with that release's tables, must gain users,
+    // role_capabilities (seeded) and session_owners when SCHEMA_VERSION moves —
+    // and the shipped device_sessions table gains its user_id column.
+    let root = temp_data_dir("schema-identity-upgrade");
+    let path = root.join("state.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 CREATE TABLE device_sessions (
+                   id TEXT PRIMARY KEY,
+                   device TEXT NOT NULL,
+                   salt BLOB NOT NULL,
+                   hash BLOB NOT NULL,
+                   created_at_ms INTEGER NOT NULL,
+                   expires_at_ms INTEGER NOT NULL,
+                   last_seen_at_ms INTEGER NOT NULL
+                 );
+                 PRAGMA user_version = 4;",
+            )
+            .unwrap();
+        assert_eq!(user_version(&connection), 4);
+        assert!(!table_exists(&connection, "users"));
+        assert!(!has_column(&connection, "device_sessions", "user_id"));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert!(table_exists(&connection, "users"));
+    assert!(table_exists(&connection, "role_capabilities"));
+    assert!(table_exists(&connection, "session_owners"));
+    assert!(
+        has_column(&connection, "device_sessions", "user_id"),
+        "the shipped device_sessions table gains its user_id column"
+    );
+    let admin: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM role_capabilities WHERE role = 'admin'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let member: i64 = connection
+        .query_row(
+            "SELECT COUNT(*) FROM role_capabilities WHERE role = 'member'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(
+        admin as usize,
+        openbutler_protocol::Capability::ALL.len(),
+        "the admin bundle seeds every capability key"
+    );
+    assert_eq!(member, 5, "the member bundle seeds the safe five");
+}
+
+fn has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> bool {
+    let mut statement = connection
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .unwrap();
+    let names: Vec<String> = statement
+        .query_map([], |row| row.get::<_, String>(1))
+        .unwrap()
+        .filter_map(Result::ok)
+        .collect();
+    names.iter().any(|name| name == column)
+}

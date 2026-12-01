@@ -24,6 +24,7 @@ pub const SESSION_TTL_MS: u64 = 30 * 24 * 60 * 60 * 1000;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct IssuedSession {
     pub id: String,
+    pub user_id: String,
     pub token: String,
     pub expires_at_ms: u64,
 }
@@ -32,6 +33,7 @@ pub struct IssuedSession {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VerifiedSession {
     pub id: String,
+    pub user_id: String,
     pub expires_at_ms: u64,
 }
 
@@ -59,7 +61,12 @@ impl SessionStore {
     }
 
     /// Mints a session, pruning expired records inside the same transaction.
-    pub fn mint(&self, device: &str, now_ms: u64) -> Result<IssuedSession, AuthError> {
+    pub fn mint(
+        &self,
+        user_id: &str,
+        device: &str,
+        now_ms: u64,
+    ) -> Result<IssuedSession, AuthError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
@@ -89,6 +96,7 @@ impl SessionStore {
             &transaction,
             &Record {
                 id: id.clone(),
+                user_id: user_id.to_owned(),
                 device: device.to_owned(),
                 salt,
                 hash,
@@ -102,6 +110,7 @@ impl SessionStore {
             .map_err(|error| self.database_error(error))?;
         Ok(IssuedSession {
             id,
+            user_id: user_id.to_owned(),
             token,
             expires_at_ms,
         })
@@ -136,6 +145,7 @@ impl SessionStore {
             if candidate.len() == record.hash.len() && ct_eq(&candidate, &record.hash) {
                 found = Some(VerifiedSession {
                     id: record.id.clone(),
+                    user_id: record.user_id.clone(),
                     expires_at_ms: record.expires_at_ms,
                 });
                 break;
@@ -305,6 +315,7 @@ impl SessionStore {
             };
             records.push(Record {
                 id: id.to_owned(),
+                user_id: String::new(),
                 device: device.to_owned(),
                 salt: decode_hex(salt)
                     .ok_or_else(|| AuthError::SessionStoreMalformed { path: path.clone() })?,
@@ -321,7 +332,7 @@ impl SessionStore {
     fn read_records(&self, connection: &Connection) -> Result<Vec<Record>, AuthError> {
         let mut statement = connection
             .prepare(
-                "SELECT id, device, salt, hash, created_at_ms, expires_at_ms, last_seen_at_ms
+                "SELECT id, device, salt, hash, created_at_ms, expires_at_ms, last_seen_at_ms, user_id
                  FROM device_sessions",
             )
             .map_err(|error| self.database_error(error))?;
@@ -335,6 +346,7 @@ impl SessionStore {
                     created_at_ms: row.get(4)?,
                     expires_at_ms: row.get(5)?,
                     last_seen_at_ms: row.get(6)?,
+                    user_id: row.get(7)?,
                 })
             })
             .map_err(|error| self.database_error(error))?;
@@ -349,6 +361,7 @@ impl SessionStore {
                 created_at_ms: self.db_u64(row.created_at_ms)?,
                 expires_at_ms: self.db_u64(row.expires_at_ms)?,
                 last_seen_at_ms: self.db_u64(row.last_seen_at_ms)?,
+                user_id: row.user_id,
             });
         }
         Ok(records)
@@ -362,8 +375,8 @@ impl SessionStore {
         transaction
             .execute(
                 "INSERT INTO device_sessions
-                 (id, device, salt, hash, created_at_ms, expires_at_ms, last_seen_at_ms)
-                 VALUES (?, ?, ?, ?, ?, ?, ?)",
+                 (id, device, salt, hash, created_at_ms, expires_at_ms, last_seen_at_ms, user_id)
+                 VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
                 params![
                     record.id,
                     record.device,
@@ -372,6 +385,7 @@ impl SessionStore {
                     self.db_timestamp(record.created_at_ms)?,
                     self.db_timestamp(record.expires_at_ms)?,
                     self.db_timestamp(record.last_seen_at_ms)?,
+                    record.user_id,
                 ],
             )
             .map_err(|error| self.database_error(error))?;
@@ -403,6 +417,7 @@ impl SessionStore {
 #[derive(Clone)]
 struct Record {
     id: String,
+    user_id: String,
     device: String,
     salt: Vec<u8>,
     hash: Vec<u8>,
@@ -413,6 +428,7 @@ struct Record {
 
 struct DbRecord {
     id: String,
+    user_id: String,
     device: String,
     salt: Vec<u8>,
     hash: Vec<u8>,

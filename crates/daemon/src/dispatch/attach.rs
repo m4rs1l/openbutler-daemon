@@ -114,7 +114,7 @@ pub fn attach_chat(
         {
             return Err("Wait for the current run before creating a new chat.".to_owned());
         }
-        let mut draft = super::session_write::create_draft(host, data_dir);
+        let mut draft = super::session_write::create_draft(host, data_dir, state.user());
         // An explicit workspaceRoot becomes the draft's workspace (the
         // source passes it into createSession).
         if let Some(root) = request.payload.get("workspaceRoot").and_then(Value::as_str) {
@@ -272,7 +272,7 @@ fn attach_non_chat(
     // own scratch — hidden until it carries a message, then the shared
     // tail binds the connection to it.
     if isolated {
-        let mut draft = super::session_write::create_draft(host, data_dir);
+        let mut draft = super::session_write::create_draft(host, data_dir, state.user());
         draft.meta.workspace_root = scope_root.clone();
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
@@ -303,7 +303,7 @@ fn attach_non_chat(
         // (pump.rs): same helper, same workspace, same hidden shape —
         // whichever side arrives first writes the same record.
         if state::record_path(data_dir, &session_id).is_none() {
-            let mut record = super::session_write::create_draft(host, data_dir);
+            let mut record = super::session_write::create_draft(host, data_dir, state.user());
             record.meta.id = session_id.clone();
             record.meta.workspace_root =
                 Some(state::canonical_scope_root(&schedule.workspace_root)?);

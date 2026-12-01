@@ -16,7 +16,7 @@ use openbutler_protocol::constants::{MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH};
 use serde_json::{Value, json};
 
 use super::Host;
-use crate::auth::AdminAccount;
+use crate::auth::UserStore;
 use crate::shape::screen_line;
 
 /// The account is created on the host machine only.
@@ -26,7 +26,7 @@ pub const REMOTE_REFUSAL: &str = "The admin account is created on the host machi
 pub fn create(_host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
     let password = super::require(request.get("password"), "password", MAX_PASSWORD_LENGTH * 4)?;
-    let summary = AdminAccount::new(data_dir)
+    let summary = UserStore::new(data_dir)
         .create(&username, &password)
         .map_err(|error| error.to_string())?;
     let sentence = format!(

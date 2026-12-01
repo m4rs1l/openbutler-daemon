@@ -36,7 +36,18 @@ fn refusal(response: DaemonResponse) -> String {
 }
 
 fn sample(event: &str, actor: &str, result: &str) -> openbutler_protocol::AuditRecord {
-    audit::record(event, actor, "provider-a", result, "", "pipe", None)
+    audit::record(
+        audit::Evidence {
+            event,
+            actor,
+            user: "",
+            target: "provider-a",
+            result,
+            code: "",
+            source: "pipe",
+        },
+        None,
+    )
 }
 
 #[test]
@@ -274,6 +285,10 @@ fn a_failed_admin_action_leaves_pipe_evidence() {
     assert_eq!(records[0]["result"], "failed");
     assert_eq!(records[0]["actor"], "local", "the host pipe's identity");
     assert_eq!(records[0]["source"], "pipe");
+    assert!(
+        records[0].get("user").is_none(),
+        "the pipe carries no account id"
+    );
     assert_eq!(records[0]["code"], error, "the refusal is the evidence");
     assert!(records[0]["hash"].as_str().unwrap().len() == 64);
 
@@ -287,6 +302,7 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     let mut state = bound_state();
     state.set_remote(true);
     state.set_actor("dev-ABCDEF123");
+    state.set_user("usr-ACCOUNT11");
 
     // `stop` stays host-local: the gate refuses, and the refusal itself
     // is evidence with the asking session.
@@ -302,6 +318,7 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     let records = result["records"].as_array().unwrap();
     assert_eq!(records.len(), 1, "{result}");
     assert_eq!(records[0]["actor"], "dev-ABCDEF123");
+    assert_eq!(records[0]["user"], "usr-ACCOUNT11", "and its account");
     assert_eq!(records[0]["source"], "tcp");
     assert_eq!(records[0]["result"], "denied");
     assert_eq!(records[0]["target"], "stop");

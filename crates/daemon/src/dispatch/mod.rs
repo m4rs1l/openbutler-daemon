@@ -1007,12 +1007,15 @@ fn audit_event(
 ) {
     crate::audit::note(
         data_dir,
-        event,
-        state.actor(),
-        target,
-        result,
-        code,
-        if state.remote { "tcp" } else { "pipe" },
+        crate::audit::Evidence {
+            event,
+            actor: state.actor(),
+            user: state.user(),
+            target,
+            result,
+            code,
+            source: if state.remote { "tcp" } else { "pipe" },
+        },
     );
 }
 

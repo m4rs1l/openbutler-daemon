@@ -11,7 +11,7 @@ use openbutler_protocol::envelope::js_length;
 use serde_json::json;
 
 use super::{
-    AdminAccount, AuthError, IssuedSession, SessionStore, SignInGate, VerifiedSession, now_ms,
+    AuthError, IssuedSession, SessionStore, SignInGate, UserStore, VerifiedSession, now_ms,
 };
 
 /// A verified remote session carried by one connection.
@@ -72,15 +72,15 @@ impl AuthService {
         let password = password.to_owned();
         let device = device_label(&json!({ "device": device }));
         let result = tokio::task::spawn_blocking(move || {
-            match AdminAccount::new(&data_dir).verify(&username, &password) {
-                Ok(true) => SessionStore::new(&data_dir)
-                    .mint(&device, now)
+            match UserStore::new(&data_dir).verify(&username, &password) {
+                Ok(Some(user_id)) => SessionStore::new(&data_dir)
+                    .mint(&user_id, &device, now)
                     .map_err(|error| match error {
                         AuthError::TooManySessions => LoginFailure::TooMany,
                         AuthError::NoAccount => LoginFailure::NoAccount,
                         _ => LoginFailure::Internal,
                     }),
-                Ok(false) => Err(LoginFailure::Failed),
+                Ok(None) => Err(LoginFailure::Failed),
                 Err(AuthError::NoAccount) => Err(LoginFailure::NoAccount),
                 Err(_) => Err(LoginFailure::Internal),
             }

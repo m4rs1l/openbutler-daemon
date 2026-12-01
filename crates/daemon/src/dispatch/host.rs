@@ -82,6 +82,10 @@ pub struct DispatchState {
     /// pipe (reads back as `local`), the device session id once a
     /// remote door has admitted it.
     actor: String,
+    /// Which account this connection acts for: empty on the host pipe
+    /// (no account signed in), the `usr-` id once a remote door
+    /// admitted one. Audit evidence and session ownership read it.
+    user: String,
 }
 
 impl DispatchState {
@@ -128,6 +132,18 @@ impl DispatchState {
     /// Records the authenticated identity for audit evidence.
     pub fn set_actor(&mut self, actor: impl Into<String>) {
         self.actor = actor.into();
+    }
+
+    /// The account behind this connection: `""` on the host pipe, the
+    /// `usr-` id once a remote door has admitted one.
+    pub fn user(&self) -> &str {
+        &self.user
+    }
+
+    /// Records the authenticated account for audit evidence and for the
+    /// ownership stamp on sessions this connection creates.
+    pub fn set_user(&mut self, user: impl Into<String>) {
+        self.user = user.into();
     }
 
     /// Marks the connection as remote (the server, before the first frame).

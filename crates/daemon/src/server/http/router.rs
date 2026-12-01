@@ -33,7 +33,7 @@ use openbutler_protocol::{DaemonRequest, DaemonResponse, MAX_DAEMON_FRAME_BYTES}
 use serde_json::{Value, json};
 
 use crate::auth::sessions::expires_at_iso;
-use crate::auth::{AdminAccount, AuthService};
+use crate::auth::{AuthService, UserStore};
 use crate::dispatch::Host;
 use crate::dispatch::{self, DispatchState};
 use crate::server::socket::ListenError;
@@ -56,7 +56,7 @@ pub async fn serve_ws(
     data_dir: PathBuf,
     auth_timeout: Duration,
 ) -> Result<SocketAddr, ListenError> {
-    if !AdminAccount::new(&data_dir).is_configured() {
+    if !UserStore::new(&data_dir).is_configured() {
         return Err(ListenError::NoAccount);
     }
     let listener = tokio::net::TcpListener::bind(addr).await?;
@@ -286,6 +286,7 @@ async fn run_action(
         // in the dispatcher decides what it may call.
         dispatch_state.set_remote(true);
         dispatch_state.set_actor(session.id.clone());
+        dispatch_state.set_user(session.user_id.clone());
         dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
     })
     .await;
