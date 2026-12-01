@@ -60,7 +60,7 @@ fn working_set(pid: u32) -> Option<u64> {
 
 #[cfg(target_os = "macos")]
 fn parse_ps_rss(stdout: &str) -> Option<u64> {
-    let kibibytes: u64 = stdout.trim().split_whitespace().next()?.parse().ok()?;
+    let kibibytes: u64 = stdout.split_whitespace().next()?.parse().ok()?;
     Some(kibibytes * 1024)
 }
 
