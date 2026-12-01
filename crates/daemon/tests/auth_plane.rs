@@ -51,7 +51,10 @@ async fn send(writer: &mut Writer, value: &Value) {
 }
 
 async fn recv(lines: &mut Lines) -> Value {
-    let message = tokio::time::timeout(Duration::from_secs(3), lines.next())
+    // 10 s, not 3: a loaded CI runner (whole suite in parallel) can starve
+    // a test thread long enough to outlive a tight deadline - the same code
+    // passed everywhere with responses arriving in milliseconds.
+    let message = tokio::time::timeout(Duration::from_secs(10), lines.next())
         .await
         .expect("response must arrive")
         .expect("connection must not close before a response")
@@ -65,7 +68,7 @@ async fn recv(lines: &mut Lines) -> Value {
 }
 
 async fn recv_eof(lines: &mut Lines) {
-    let outcome = tokio::time::timeout(Duration::from_secs(3), lines.next())
+    let outcome = tokio::time::timeout(Duration::from_secs(10), lines.next())
         .await
         .expect("the gate must close a refused connection promptly");
     assert!(
