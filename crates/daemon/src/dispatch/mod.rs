@@ -1322,14 +1322,15 @@ fn mark_notifications_read(
         Some(_) => return Err("all must be true or false.".to_owned()),
         None => false,
     };
-    let id = match request.payload.get("id") {
+    let id = match request.payload.get("notificationId") {
         Some(value) if value.is_null() => None,
-        Some(value) => Some(require(Some(value), "id", 64)?),
+        Some(value) => Some(require(Some(value), "notificationId", 64)?),
         None => None,
     };
     if !all && id.is_none() {
         return Err(
-            "pass id to mark one notification, or all: true to mark the inbox read.".to_owned(),
+            "pass notificationId to mark one notification, or all: true to mark the inbox read."
+                .to_owned(),
         );
     }
     let marked = crate::notifications::mark_read(data_dir, if all { None } else { id.as_deref() })?;

@@ -92,7 +92,7 @@ fn emit_stores_lists_and_marks_read() {
         &host,
         &data_dir,
         &mut state,
-        &request("notifications.mark-read").with("id", id.as_str()),
+        &request("notifications.mark-read").with("notificationId", id.as_str()),
     ));
     assert_eq!(result["marked"], 1);
 
@@ -350,7 +350,7 @@ fn invalid_payloads_answer_the_host_sentences() {
     ));
     assert_eq!(
         error,
-        "pass id to mark one notification, or all: true to mark the inbox read."
+        "pass notificationId to mark one notification, or all: true to mark the inbox read."
     );
 
     // Refusals write nothing.
