@@ -38,6 +38,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   last-admin and self-removal rules are pinned at store and wire level,
   and the mutating arms record `audit.user_added`/`user_removed`/
   `user_disabled`/`user_enabled` naming the account that asked.
+- Ownership scope on the session read surface: `session.list`,
+  `session.search`, `session.load` and `attach` answer only what the
+  acting account owns — `session_owners` rows stamped with its id, so a
+  session nobody owns belongs to nobody (fail closed) — refused with
+  `That session belongs to another account.`; an admin and the host pipe
+  keep the whole machine. The member's search window is scoped before
+  paging, so its `total` counts its own rows.
 
 ### Changed
 

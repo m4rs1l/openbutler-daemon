@@ -1,0 +1,192 @@
+//! Ownership scoping on the session read surface: a member reaches only
+//! the sessions `session_owners` stamps with its own id, an unowned
+//! session belongs to nobody (fail closed), and the acting admin keeps
+//! the whole machine's list.
+//!
+//! Fail-before: with no scope filter in `route()`, every admitted remote
+//! account read the machine's full picker and could load and attach any
+//! chat by id — multi-account privacy rested on trust alone.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use std::path::Path;
+
+use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
+use openbutler_daemon::auth::UserStore;
+use openbutler_daemon::dispatch::{self, DispatchState, Host};
+use openbutler_protocol::{DaemonRequest, DaemonResponse};
+use serde_json::json;
+
+/// The refusal a member hears for a session it does not own.
+const NOT_YOURS: &str = "That session belongs to another account.";
+
+/// The fixture: the bootstrap admin, one session the member owns (a
+/// stamped `session_owners` row) and one nobody owns, both on disk.
+fn fixture(dir: &Path) -> (String, String, String) {
+    let store = UserStore::new(dir);
+    store
+        .create("owner", "correct horse battery")
+        .expect("the admin row");
+    let admin_id = store
+        .verify("owner", "correct horse battery")
+        .unwrap()
+        .expect("the admin account");
+
+    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    connection
+        .execute(
+            "INSERT INTO users
+             (id, username, password_hash, role, enabled, created_at, updated_at)
+             VALUES ('usr-MEMBER0001', 'guest', 'placeholder-not-a-verifier', 'member', 1,
+                     '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+
+    let own = session_id(1);
+    let theirs = session_id(2);
+    write_session(dir, &own, &pretty_session(&own, None, "member chat", true));
+    write_session(
+        dir,
+        &theirs,
+        &pretty_session(&theirs, None, "pipe chat", true),
+    );
+    connection
+        .execute(
+            "INSERT INTO session_owners (session_id, user_id, created_at_ms)
+             VALUES (?1, 'usr-MEMBER0001', 0)",
+            [&own],
+        )
+        .unwrap();
+    drop(connection);
+
+    (admin_id, own, theirs)
+}
+
+/// A signed-in connection carrying role and keys through the real loader,
+/// unattached — the host-wide picker is what this test puts under scope.
+fn signed_in(dir: &Path, user_id: &str) -> DispatchState {
+    let mut state = DispatchState::new();
+    state.set_remote(true);
+    state.set_user(user_id);
+    let (role, capabilities) = UserStore::new(dir)
+        .role_and_capabilities(user_id)
+        .expect("the store answers");
+    state.set_role(&role);
+    state.set_capabilities(capabilities);
+    state
+}
+
+/// The same connection, attached: `session.load` passes the binding gate
+/// before any scope rule can answer, so the load path under test must be
+/// bound like a real client that opened a workspace first.
+fn bound_signed_in(dir: &Path, user_id: &str) -> DispatchState {
+    let mut state = bound_state();
+    state.set_remote(true);
+    state.set_user(user_id);
+    let (role, capabilities) = UserStore::new(dir)
+        .role_and_capabilities(user_id)
+        .expect("the store answers");
+    state.set_role(&role);
+    state.set_capabilities(capabilities);
+    state
+}
+
+fn handle(host: &Host, dir: &Path, state: &mut DispatchState, action: &str) -> DaemonResponse {
+    dispatch::handle(host, dir, state, &DaemonRequest::new("r1", action))
+}
+
+fn listed_ids(result: &serde_json::Value) -> Vec<String> {
+    result["sessions"]
+        .as_array()
+        .expect("the answer carries rows")
+        .iter()
+        .map(|row| row["id"].as_str().expect("an id").to_owned())
+        .collect()
+}
+
+#[test]
+fn a_member_lists_only_the_sessions_it_owns() {
+    let dir = temp_data_dir("scope-list");
+    let (_admin_id, own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    let response = handle(&host, &dir, &mut state, "session.list");
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("the member lists the picker");
+    };
+    let ids = listed_ids(&result);
+    assert!(
+        ids.contains(&own),
+        "the member sees its own session: {ids:?}"
+    );
+    assert!(
+        !ids.contains(&theirs),
+        "the member must not see a session it does not own: {ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_member_cannot_load_or_attach_a_session_it_does_not_own() {
+    let dir = temp_data_dir("scope-attach");
+    let (_admin_id, own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    // load: the id is real and readable — only the scope refuses it.
+    let mut state = bound_signed_in(&dir, "usr-MEMBER0001");
+    let request = with_binding(
+        &state,
+        DaemonRequest::new("r1", "session.load").with("sessionId", json!(theirs)),
+    );
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Failure { error, .. } = response else {
+        panic!("the member must not load a foreign session");
+    };
+    assert_eq!(error, NOT_YOURS);
+
+    // attach: same rule on the chat path.
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    let request = DaemonRequest::new("r1", "attach").with("chatSessionId", json!(theirs));
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Failure { error, .. } = response else {
+        panic!("the member must not attach a foreign session");
+    };
+    assert_eq!(error, NOT_YOURS);
+
+    // The member still reaches its own session over both paths.
+    let mut state = bound_signed_in(&dir, "usr-MEMBER0001");
+    let request = with_binding(
+        &state,
+        DaemonRequest::new("r1", "session.load").with("sessionId", json!(own)),
+    );
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Success { .. } = response else {
+        panic!("the member loads its own session");
+    };
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_admin_keeps_the_whole_picker() {
+    let dir = temp_data_dir("scope-admin");
+    let (admin_id, own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    let mut state = signed_in(&dir, &admin_id);
+    let response = handle(&host, &dir, &mut state, "session.list");
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("the admin lists the picker");
+    };
+    let ids = listed_ids(&result);
+    assert!(
+        ids.contains(&own) && ids.contains(&theirs),
+        "the admin sees every session: {ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -38,6 +38,10 @@ pub use host::{DispatchState, Host, program_name};
 /// Fixed sentences (verbatim): the custodian refusal on load and the miss
 /// every read of an unopened or vanished chat reports.
 const CHAT_NOT_FOUND: &str = "Chat not found.";
+/// The refusal for a session the acting account does not own: scope is a
+/// property of the row (`session_owners`), so the sentence speaks for load,
+/// attach and every read path alike.
+const SESSION_NOT_YOURS: &str = "That session belongs to another account.";
 const CUSTODIAN_LOAD_ERROR: &str =
     "The machine custodian is the host's own conversation; it is not a chat to open.";
 /// The sentence a connection hears when it outpaces the host's pace.
@@ -274,7 +278,12 @@ fn route(
                 None => WorkspaceFilter::Any,
             };
             match state::list_sessions(data_dir, &filter) {
-                Ok(sessions) => {
+                Ok(mut sessions) => {
+                    // Ownership scope on the picker: a member sees the
+                    // rows it owns (and nobody's unowned ones).
+                    if let Some(ids) = owned_session_ids(data_dir, state) {
+                        sessions.retain(|session| ids.contains(&session.id));
+                    }
                     // The picker screen, composed here: one line per row,
                     // or the empty sentence. A client prints it.
                     let lines = session_list_lines(&sessions);
@@ -345,36 +354,59 @@ fn route(
                     }
                 },
             };
+            // Ownership scope on search: a member pulls the whole result
+            // window, scopes it against its own ids, and pages the
+            // filtered set — so its `total` and offset mean its rows. An
+            // admin pages the index directly (None = unrestricted).
+            let scope = owned_session_ids(data_dir, state);
+            let (page_limit, page_offset) = match scope {
+                Some(_) => (crate::indexing::MAX_LIMIT, 0),
+                None => (limit, offset),
+            };
             let search = crate::indexing::SearchRequest {
                 query: query.clone(),
-                limit,
-                offset,
+                limit: page_limit,
+                offset: page_offset,
                 include_outputs,
             };
             let started = std::time::Instant::now();
             match crate::indexing::search(data_dir, &search) {
                 Ok(result) => {
                     let elapsed_ms = started.elapsed().as_millis();
-                    let matches: Vec<SessionSearchMatch> = result
+                    let mut matches: Vec<SessionSearchMatch> = result
                         .matches
                         .iter()
                         .filter_map(|row| serde_json::from_value(row.clone()).ok())
                         .collect();
+                    let (total, truncated) = match &scope {
+                        None => (result.total, result.truncated),
+                        Some(ids) => {
+                            matches.retain(|row| ids.contains(&row.session_id));
+                            let total = matches.len() as i64;
+                            let truncated = result.truncated || total > offset + limit;
+                            matches = matches
+                                .into_iter()
+                                .skip(offset as usize)
+                                .take(limit as usize)
+                                .collect();
+                            (total, truncated)
+                        }
+                    };
                     let lines = session_search_lines(
                         &query,
                         &matches,
-                        result.total,
+                        total,
                         &result.terms,
                         &result.dropped,
-                        result.truncated,
+                        truncated,
                         elapsed_ms,
                     );
                     let answer = SessionSearchAnswer {
                         matches,
-                        total: result.total,
+                        total,
                         terms: result.terms,
                         dropped: result.dropped,
-                        truncated: result.truncated,
+                        truncated,
                         lines,
                     };
                     success(
@@ -390,6 +422,13 @@ fn route(
         "session.load" => match read::load_session_id(&request.payload) {
             Err(error) => failure(request, error.to_string()),
             Ok(session_id) => {
+                // Ownership scope first: the id must belong to the acting
+                // account before the record is opened at all.
+                if let Some(ids) = owned_session_ids(data_dir, state)
+                    && !ids.contains(&session_id)
+                {
+                    return failure(request, SESSION_NOT_YOURS.to_owned());
+                }
                 let entries_window = match request.payload.get("entriesWindow") {
                     None | Some(Value::Null) => DEFAULT_LOAD_WINDOW,
                     Some(value) => match value.as_i64() {
@@ -1133,6 +1172,33 @@ fn username_target(request: &DaemonRequest) -> &str {
         .get("username")
         .and_then(Value::as_str)
         .unwrap_or("")
+}
+
+/// The session ids the acting account may reach: `None` for an admin (and
+/// the host pipe, which answers admin by identity), `Some(set)` for a
+/// member — the ids `session_owners` stamps with its own row, so a session
+/// nobody owns belongs to nobody. A store failure answers an empty set:
+/// fail closed, never open.
+fn owned_session_ids(
+    data_dir: &std::path::Path,
+    state: &DispatchState,
+) -> Option<std::collections::HashSet<String>> {
+    if state.is_admin() {
+        return None;
+    }
+    let empty = std::collections::HashSet::new();
+    let Ok(connection) = rusqlite::Connection::open(data_dir.join("state.db")) else {
+        return Some(empty);
+    };
+    let Ok(mut statement) =
+        connection.prepare("SELECT session_id FROM session_owners WHERE user_id = ?1")
+    else {
+        return Some(empty);
+    };
+    let Ok(rows) = statement.query_map([state.user()], |row| row.get::<_, String>(0)) else {
+        return Some(empty);
+    };
+    Some(rows.filter_map(Result::ok).collect())
 }
 
 /// One admin action into the audit chain. Evidence is best-effort at

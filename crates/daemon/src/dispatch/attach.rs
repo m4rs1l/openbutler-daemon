@@ -131,6 +131,13 @@ pub fn attach_chat(
         };
         super::require(Some(chat_value), "chatSessionId", 64)?
     };
+    // Ownership scope on the chat path: a member attaches only what it
+    // owns; the fresh-draft branch above stamped its own row already.
+    if let Some(ids) = super::owned_session_ids(data_dir, state)
+        && !ids.contains(&chat_session_id)
+    {
+        return Err(super::SESSION_NOT_YOURS.to_owned());
+    }
     attach_session(
         host,
         data_dir,
