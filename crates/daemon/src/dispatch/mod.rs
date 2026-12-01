@@ -75,6 +75,9 @@ const PRE_ATTACH: &[&str] = &[
     "logs.query",
     "logs.set-level",
     "audit.query",
+    "notifications.emit",
+    "notifications.list",
+    "notifications.mark-read",
     "daemon.install",
     "daemon.uninstall",
     "telegram.status",
@@ -220,10 +223,18 @@ fn route(
         return failure(request, "This subagent session is view-only.".to_owned());
     }
     match action {
-        "status" => success(
-            request,
-            serde_json::to_value(host.status()).unwrap_or_else(|_| json!({})),
-        ),
+        "status" => {
+            let mut payload = serde_json::to_value(host.status()).unwrap_or_else(|_| json!({}));
+            // The inbox count belongs to the daemon's answer: the host
+            // counts, the client only renders the number.
+            if let Some(object) = payload.as_object_mut() {
+                object.insert(
+                    "notifications".to_owned(),
+                    json!({ "unread": crate::notifications::unread_count(data_dir) }),
+                );
+            }
+            success(request, payload)
+        }
         // Unattached: the whole picker (L3303). An attached
         // connection lists only the workspace it is bound to (L3584
         // lists the attachment's controller — one workspace).
@@ -805,6 +816,22 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
+        // The notification inbox: one human-facing service the host owns
+        // — it validates, redacts and stores, pushes the live frame to
+        // every other connection, and keeps the read state. View-only
+        // sessions read (list); producing is not view-only work.
+        "notifications.emit" => match emit_notification(host, data_dir, state, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "notifications.list" => match list_notifications(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "notifications.mark-read" => match mark_notifications_read(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         // The login entry: a machine change the host owns, so the host
         // writes it - the foreign-value guard, the unit text and the Run
         // command line all live beside the process that registers them.
@@ -1183,6 +1210,155 @@ fn session_list_lines(sessions: &[SessionSummary]) -> Vec<ScreenLine> {
                 session.model_id,
                 session.title
             ))
+        })
+        .collect()
+}
+
+/// `notifications.emit`: parse the payload the contract documents, let
+/// the service validate, redact and store it, then push the live frame
+/// to every connection except the requester. The record is the truth;
+/// the push is best effort — a dropped frame still leaves the inbox
+/// correct.
+fn emit_notification(
+    host: &Host,
+    data_dir: &Path,
+    state: &DispatchState,
+    request: &DaemonRequest,
+) -> Result<serde_json::Value, String> {
+    use openbutler_protocol::notifications::{BODY_MAX, DEDUPE_KEY_MAX, TITLE_MAX};
+    let kind = require(request.payload.get("kind"), "kind", 64)?;
+    let title = require(request.payload.get("title"), "title", TITLE_MAX)?;
+    let body = match request.payload.get("body") {
+        Some(value) if !value.is_null() => require(Some(value), "body", BODY_MAX)?,
+        _ => String::new(),
+    };
+    let level = match request.payload.get("level") {
+        Some(value) if !value.is_null() => require(Some(value), "level", 16)?,
+        _ => "info".to_owned(),
+    };
+    let session = match request.payload.get("session") {
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(require(Some(value), "session", 64)?),
+        None => None,
+    };
+    let dedupe_key = match request.payload.get("dedupeKey") {
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(require(Some(value), "dedupeKey", DEDUPE_KEY_MAX)?),
+        None => None,
+    };
+    let extra = match request.payload.get("extra") {
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(
+            value
+                .as_object()
+                .ok_or_else(|| "extra must be an object.".to_owned())?
+                .clone(),
+        ),
+        None => None,
+    };
+    let emit = crate::notifications::Emit {
+        kind,
+        level,
+        title,
+        body,
+        session,
+        dedupe_key,
+        extra,
+        source: state.actor().to_owned(),
+    };
+    let (view, deduped) = crate::notifications::emit(data_dir, emit)?;
+    let requester = state.sink.clone();
+    let delivered =
+        host.clients()
+            .broadcast_notification(&view.title, &view.body, requester.as_ref());
+    Ok(serde_json::json!({
+        "id": view.id,
+        "deduped": deduped,
+        "notification": view,
+        "delivered": delivered,
+    }))
+}
+
+/// `notifications.list`: the rows, the count, and the screen the host
+/// composes — marks and attention tones included, so no client decides
+/// what a row says.
+fn list_notifications(
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<serde_json::Value, String> {
+    let limit = match request.payload.get("limit") {
+        Some(value) if !value.is_null() => value
+            .as_u64()
+            .ok_or_else(|| "limit must be a whole number.".to_owned())?
+            as usize,
+        _ => 20,
+    };
+    let unread_only = match request.payload.get("unreadOnly") {
+        Some(value) if value.is_boolean() => value.as_bool().unwrap_or(false),
+        Some(_) => return Err("unreadOnly must be true or false.".to_owned()),
+        None => false,
+    };
+    let kind = match request.payload.get("kind") {
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(require(Some(value), "kind", 64)?),
+        None => None,
+    };
+    let (rows, unread) = crate::notifications::list(data_dir, limit, unread_only, kind.as_deref());
+    Ok(serde_json::json!({
+        "notifications": rows,
+        "unread": unread,
+        "lines": notification_lines(&rows),
+    }))
+}
+
+/// `notifications.mark-read`: one id or the whole inbox; the count of
+/// rows that actually changed comes back.
+fn mark_notifications_read(
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<serde_json::Value, String> {
+    let all = match request.payload.get("all") {
+        Some(serde_json::Value::Bool(flag)) => *flag,
+        Some(_) => return Err("all must be true or false.".to_owned()),
+        None => false,
+    };
+    let id = match request.payload.get("id") {
+        Some(value) if value.is_null() => None,
+        Some(value) => Some(require(Some(value), "id", 64)?),
+        None => None,
+    };
+    if !all && id.is_none() {
+        return Err(
+            "pass id to mark one notification, or all: true to mark the inbox read.".to_owned(),
+        );
+    }
+    let marked = crate::notifications::mark_read(data_dir, if all { None } else { id.as_deref() })?;
+    Ok(serde_json::json!({ "marked": marked }))
+}
+
+/// The inbox screen: one line per row — read mark, attention tag,
+/// headline, and the id (scripts select by it). Read rows fall to the
+/// plain tone; an unread error or warn carries the attention tone.
+fn notification_lines(
+    rows: &[openbutler_protocol::notifications::NotificationView],
+) -> Vec<ScreenLine> {
+    if rows.is_empty() {
+        return vec![ScreenLine::plain("No notifications.")];
+    }
+    rows.iter()
+        .map(|row| {
+            let mark = if row.read { "●" } else { "○" };
+            // if/else, not a string-literal match: the catalog test reads
+            // every line-starting arm literal in this file as an action.
+            let (tone, tag) = if row.level == "error" {
+                (Tone::Warn, "[error] ")
+            } else if row.level == "warn" {
+                (Tone::Warn, "[warn] ")
+            } else {
+                (Tone::Info, "")
+            };
+            let tone = if row.read { Tone::Plain } else { tone };
+            ScreenLine::with(tone, format!("{mark} {tag}{}  {}", row.title, row.id))
         })
         .collect()
 }

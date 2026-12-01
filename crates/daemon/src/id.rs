@@ -126,10 +126,16 @@ pub const EVENT: Kind = Kind {
     alphabet: CROCKFORD,
     len: 9,
 };
+/// One inbox notification — human-typed when a `notif-` id is read out.
+pub const NOTIF: Kind = Kind {
+    prefix: "notif",
+    alphabet: CROCKFORD,
+    len: 9,
+};
 
 /// Every registered kind, for the invariants below.
-pub const ALL: [Kind; 8] = [
-    SESSION, LOG, DEVICE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT,
+pub const ALL: [Kind; 9] = [
+    SESSION, LOG, DEVICE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT, NOTIF,
 ];
 
 #[cfg(test)]

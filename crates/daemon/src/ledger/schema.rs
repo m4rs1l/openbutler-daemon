@@ -84,6 +84,21 @@ pub fn schema_sql() -> String {
             updated_at TEXT NOT NULL
         );
         CREATE INDEX IF NOT EXISTS openbutler_events_status_received_idx ON openbutler_events(status, received_at);
+        CREATE TABLE IF NOT EXISTS openbutler_notifications (
+            notification_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            session TEXT,
+            source_client TEXT NOT NULL,
+            dedupe_key TEXT UNIQUE,
+            extra_json TEXT,
+            created_at TEXT NOT NULL,
+            read_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_notifications_created_idx
+            ON openbutler_notifications(created_at DESC);
         CREATE TABLE IF NOT EXISTS openbutler_actions (
             request_id TEXT PRIMARY KEY,
             workspace_root TEXT NOT NULL,

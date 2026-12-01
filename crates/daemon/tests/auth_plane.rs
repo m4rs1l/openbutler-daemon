@@ -529,3 +529,87 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[tokio::test]
+async fn an_emit_pushes_the_frame_to_every_other_connection() {
+    let dir = scratch("notif-push");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let host = std::sync::Arc::new(Host::new());
+    let addr = server::http::serve_ws(
+        "127.0.0.1:0",
+        host.clone(),
+        dir.clone(),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("bind");
+
+    // One credential sign-in mints the token both connections present.
+    let (mut login_write, mut login_lines) = connect(addr).await;
+    send(
+        &mut login_write,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "n0",
+            "action": "login",
+            "username": "owner",
+            "password": "correct horse battery",
+            "device": "test-laptop"
+        }),
+    )
+    .await;
+    let issued = recv(&mut login_lines).await;
+    assert_eq!(issued["ok"], true, "sign-in succeeds");
+    let token = issued["result"]["token"]
+        .as_str()
+        .expect("login carries the session token")
+        .to_owned();
+    // B stays on this very connection — the login it just completed
+    // admitted it, so its sink sits on the roster for the whole test and
+    // the delivered count below stays deterministic.
+    let lines_b = &mut login_lines;
+
+    // …A produces the notification.
+    let (mut write_a, mut lines_a) = connect(addr).await;
+    send(
+        &mut write_a,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "n2",
+            "action": "auth",
+            "token": token
+        }),
+    )
+    .await;
+    assert_eq!(recv(&mut lines_a).await["result"]["authenticated"], true);
+    send(
+        &mut write_a,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "n3",
+            "action": "notifications.emit",
+            "kind": "update.available",
+            "level": "info",
+            "title": "A new release exists",
+            "body": "v0.0.12 is out."
+        }),
+    )
+    .await;
+    let accepted = recv(&mut lines_a).await;
+    assert_eq!(accepted["ok"], true, "the emit is accepted: {accepted}");
+    assert_eq!(
+        accepted["result"]["delivered"], 1,
+        "B's sink took the frame; A's own was skipped"
+    );
+
+    // B hears the live frame without asking for it.
+    let frame = recv(lines_b).await;
+    assert_eq!(frame["event"], "notification");
+    assert_eq!(frame["title"], "A new release exists");
+    assert_eq!(frame["message"], "v0.0.12 is out.");
+
+    host.request_shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}

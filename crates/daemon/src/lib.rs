@@ -20,6 +20,7 @@ pub mod ledger;
 pub mod listen_target;
 pub mod logging;
 pub mod metrics;
+pub mod notifications;
 pub mod schedule;
 pub mod server;
 pub mod settings;

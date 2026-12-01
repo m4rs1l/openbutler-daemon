@@ -19,6 +19,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Evidence is compacted, never deleted - retention stays bounded by
   compressed history, and a seal a crash left half-done finishes on the
   next append (flate2, pure-Rust backend).
+- The notification inbox: one human-facing service the daemon owns —
+  `notifications.emit` (validated, redacted, idempotent on `dedupeKey`,
+  pushed live to every connection except the requester),
+  `notifications.list` with the host-composed screen lines and unread
+  count, `notifications.mark-read`, and the `notifications.unread`
+  counter inside `status`. The operational log, the audit chain and this
+  inbox stay three separate planes.
 
 ### Changed
 
@@ -27,6 +34,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   connection would bury both.
 - `admin.backup` answers over a remote connection: the snapshot belongs
   to the backend that holds the data, wherever that backend runs.
+
+### Security
+
+- The view-only gate answers for every action. It was conditioned on
+  the binding partition, so a view-only session reached every mutating
+  pre-attach action (`settings.setup`, `keys.add`, `admin.create`, …)
+  while the legacy gate never partitioned it (daemon-host.ts L3497).
+  The condition is now `read_only && !view_only` at the resolved
+  action, pinned by a read-only connection that cannot reach a
+  mutating pre-attach action.
 
 ## [0.0.10] - 2026-12-01
 
