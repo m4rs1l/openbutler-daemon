@@ -86,14 +86,6 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         &host,
         &data_dir,
         &mut state,
-        &request("admin.backup"),
-    ));
-    assert_eq!(error, "The backup is written on the host machine only.");
-
-    let error = failure_text(dispatch::handle(
-        &host,
-        &data_dir,
-        &mut state,
         &request("admin.create"),
     ));
     assert_eq!(
@@ -152,15 +144,17 @@ fn a_remote_action_still_answers_a_remote_connection() {
 
     // Not the local refusal: whatever the action makes of the empty payload,
     // the exposure gate let it through.
-    let response = dispatch::handle(&host, &data_dir, &mut state, &request("session.search"));
-    let text = match response {
-        DaemonResponse::Failure { error, .. } => error,
-        DaemonResponse::Success { .. } => String::new(),
-    };
-    assert!(
-        !text.contains("host machine only"),
-        "session.search is a remote action, got: {text}"
-    );
+    for action in ["session.search", "admin.backup"] {
+        let response = dispatch::handle(&host, &data_dir, &mut state, &request(action));
+        let text = match response {
+            DaemonResponse::Failure { error, .. } => error,
+            DaemonResponse::Success { .. } => String::new(),
+        };
+        assert!(
+            !text.contains("host machine only"),
+            "{action} is a remote action, got: {text}"
+        );
+    }
 }
 
 #[test]

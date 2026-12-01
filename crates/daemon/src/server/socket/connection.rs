@@ -514,7 +514,10 @@ async fn admit(
             reply(outbound, dispatch::envelope_success(id, result))
                 .await
                 .ok()?;
-            crate::audit::note(data_dir, "audit.login", &session.id, "", "ok", "", "tcp");
+            // A stored-session presentation is routine admission - a
+            // cookie, not evidence. The chain grows on the credential
+            // sign-in and on denials; one row per connection would bury
+            // both.
             Some(RemoteIdentity {
                 token: token.to_owned(),
                 session,

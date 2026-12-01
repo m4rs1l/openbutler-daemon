@@ -132,8 +132,10 @@ pub fn handle(
     // client is answered with a refusal instead of being served. The HTTP
     // door opens a fresh state per request, so its semaphore stays the
     // bulkhead there; the refusal still passes through the metrics record
-    // below like any other failure.
-    let answer = if state.rate.try_acquire() {
+    // below like any other failure. The session's budget is the second
+    // gate: one actor's short-lived connections share it, so reconnecting
+    // cannot reset the per-connection pace.
+    let answer = if state.rate.try_acquire() && host.session_admits(state.actor()) {
         route(host, data_dir, state, request)
     } else {
         failure(request, RATE_LIMITED.to_owned())
@@ -1212,7 +1214,6 @@ fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), St
 /// The copy lives here, not in the protocol: the host owns its answers.
 fn local_refusal(name: &str) -> String {
     match name {
-        "admin.backup" => "The backup is written on the host machine only.".to_owned(),
         "admin.create" => admin::REMOTE_REFUSAL.to_owned(),
         "logs.tail" => "Log files are read on the host machine only.".to_owned(),
         "sessions.prune" => "Session files are pruned on the host machine only.".to_owned(),

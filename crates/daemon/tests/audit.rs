@@ -156,14 +156,9 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     state.set_remote(true);
     state.set_actor("dev-ABCDEF123");
 
-    // `admin.backup` is local-only: the gate refuses, and the refusal
-    // itself is evidence with the asking session.
-    let error = refusal(dispatch::handle(
-        &host,
-        &dir,
-        &mut state,
-        &request("admin.backup"),
-    ));
+    // `stop` stays host-local: the gate refuses, and the refusal itself
+    // is evidence with the asking session.
+    let error = refusal(dispatch::handle(&host, &dir, &mut state, &request("stop")));
     assert!(error.contains("host machine only"), "{error}");
 
     let result = answer(dispatch::handle(
@@ -177,7 +172,7 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     assert_eq!(records[0]["actor"], "dev-ABCDEF123");
     assert_eq!(records[0]["source"], "tcp");
     assert_eq!(records[0]["result"], "denied");
-    assert_eq!(records[0]["target"], "admin.backup");
+    assert_eq!(records[0]["target"], "stop");
     assert_eq!(records[0]["code"], "exposure");
 
     let _ = std::fs::remove_dir_all(&dir);

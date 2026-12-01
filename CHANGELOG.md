@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- A session-wide pace on the action gate: one shared bucket per actor
+  across every connection it opens (100 burst, 30/s), so a flood of
+  short-lived connections cannot reset the per-connection limit by
+  reconnecting.
+
+### Changed
+
+- A stored-session presentation (`auth`) no longer writes an audit row.
+  The chain grows on the credential sign-in and on denials - one row per
+  connection would bury both.
+- `admin.backup` answers over a remote connection: the snapshot belongs
+  to the backend that holds the data, wherever that backend runs.
+
 ## [0.0.10] - 2026-12-01
 
 ### Added

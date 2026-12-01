@@ -237,6 +237,87 @@ async fn a_silent_remote_socket_is_closed_after_the_auth_deadline() {
 }
 // --- Account sign-in ---------------------------------------------------------
 
+/// A routine session presentation is not evidence. The chain grows on the
+/// credential sign-in (and on denials) - never on every connection a stored
+/// session opens, or one command per run would bury the chain in rows.
+#[tokio::test]
+async fn presenting_a_stored_session_adds_no_audit_row() {
+    let dir = scratch("audit-presentation");
+    AdminAccount::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let host = std::sync::Arc::new(Host::new());
+    let addr = server::http::serve_ws(
+        "127.0.0.1:0",
+        host.clone(),
+        dir.clone(),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("bind");
+
+    // The credential sign-in is the evidence.
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "l1",
+            "action": "login",
+            "username": "owner",
+            "password": "correct horse battery",
+            "device": "test-laptop"
+        }),
+    )
+    .await;
+    let issued = recv(&mut lines).await;
+    assert_eq!(issued["ok"], true, "sign-in succeeds");
+    let token = issued["result"]["token"]
+        .as_str()
+        .expect("login carries the session token")
+        .to_owned();
+    drop(write);
+    assert_eq!(
+        audit_rows(&dir),
+        1,
+        "the credential login is exactly one row"
+    );
+
+    // Two fresh connections presenting the stored session add nothing.
+    for round in ["a1", "a2"] {
+        let (mut write, mut lines) = connect(addr).await;
+        send(
+            &mut write,
+            &json!({
+                "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+                "id": round,
+                "action": "auth",
+                "token": token
+            }),
+        )
+        .await;
+        let admitted: Value = recv(&mut lines).await;
+        assert_eq!(admitted["result"]["authenticated"], true);
+        drop(write);
+    }
+    assert_eq!(
+        audit_rows(&dir),
+        1,
+        "a stored-session presentation is a cookie, not evidence"
+    );
+
+    host.request_shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Counts the audit rows on disk; an absent chain counts as zero.
+fn audit_rows(dir: &std::path::Path) -> usize {
+    let path = dir.join("audit").join("audit.jsonl");
+    std::fs::read_to_string(path)
+        .map(|text| text.lines().filter(|line| !line.trim().is_empty()).count())
+        .unwrap_or(0)
+}
+
 #[tokio::test]
 async fn a_login_mints_a_session_and_the_session_admits_later_connections() {
     let dir = scratch("login-ok");

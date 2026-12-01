@@ -201,6 +201,11 @@ pub struct Host {
     /// The host-wide logger, set once at boot. Before that the host
     /// answers with a discarding logger, so no caller ever branches.
     logger: std::sync::OnceLock<crate::logging::Logger>,
+    /// The session-wide pace: one shared bucket per actor across every
+    /// connection it opens (rate.rs), so reconnecting cannot reset a
+    /// per-connection limit.
+    session_rate:
+        std::sync::Mutex<std::collections::HashMap<String, crate::dispatch::rate::RateGate>>,
 }
 
 impl Host {
@@ -234,10 +239,24 @@ impl Host {
             review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
             metrics: crate::metrics::Registry::default(),
             logger: std::sync::OnceLock::new(),
+            session_rate: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
     /// Auto-review's verdict cache (one per process).
+    /// The session's shared pace: one bucket per actor across all of its
+    /// connections, spent only when the per-connection pace also admits.
+    pub(crate) fn session_admits(&self, actor: &str) -> bool {
+        let mut map = self
+            .session_rate
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let gate = map
+            .entry(actor.to_owned())
+            .or_insert_with(crate::dispatch::rate::RateGate::session);
+        gate.try_acquire()
+    }
+
     pub fn review_cache(&self) -> &std::sync::Arc<crate::auto_review::cache::Cache> {
         &self.review_cache
     }

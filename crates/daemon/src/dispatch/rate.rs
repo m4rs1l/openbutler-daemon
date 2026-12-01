@@ -14,24 +14,43 @@ use std::time::Instant;
 pub const RATE_BURST: f64 = 30.0;
 /// Tokens per second once the burst is spent.
 pub const RATE_PER_SECOND: f64 = 10.0;
+/// One session's whole budget across every connection it opens at once:
+/// one-shot commands and parallel windows share it, so a flood of short
+/// connections cannot reset the per-connection pace by reconnecting.
+pub const SESSION_RATE_BURST: f64 = 100.0;
+/// Tokens per second refilling the session budget.
+pub const SESSION_RATE_PER_SECOND: f64 = 30.0;
 
 /// A token bucket: `RATE_BURST` tokens, refilled at `RATE_PER_SECOND`.
 #[derive(Debug)]
 pub struct RateGate {
     tokens: f64,
     last_refill: Instant,
+    burst: f64,
+    per_second: f64,
 }
 
 impl Default for RateGate {
     fn default() -> Self {
-        Self {
-            tokens: RATE_BURST,
-            last_refill: Instant::now(),
-        }
+        Self::with_pace(RATE_BURST, RATE_PER_SECOND)
     }
 }
 
 impl RateGate {
+    /// A bucket with its own pace: `burst` tokens, `per_second` refills.
+    pub fn with_pace(burst: f64, per_second: f64) -> Self {
+        Self {
+            tokens: burst,
+            last_refill: Instant::now(),
+            burst,
+            per_second,
+        }
+    }
+
+    /// The session-wide bucket's shape.
+    pub fn session() -> Self {
+        Self::with_pace(SESSION_RATE_BURST, SESSION_RATE_PER_SECOND)
+    }
     /// Whether the real clock admits one more frame.
     pub fn try_acquire(&mut self) -> bool {
         self.try_acquire_at(Instant::now())
@@ -42,7 +61,7 @@ impl RateGate {
     pub fn try_acquire_at(&mut self, now: Instant) -> bool {
         let elapsed = now.saturating_duration_since(self.last_refill);
         self.last_refill = now;
-        self.tokens = (self.tokens + elapsed.as_secs_f64() * RATE_PER_SECOND).min(RATE_BURST);
+        self.tokens = (self.tokens + elapsed.as_secs_f64() * self.per_second).min(self.burst);
         if self.tokens < 1.0 {
             return false;
         }
