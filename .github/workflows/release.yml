@@ -1,9 +1,12 @@
 name: release
 
-# One tag, one release: the three platform archives this repository owns, each
-# with the daemon binary, the bundled sidecar and the Node runtime it runs on.
-# The tag must carry the crate's version; the build fails otherwise, so a
-# release can never claim a version the binary does not report.
+# One tag, one release: the Tier-1 archives this repository owns — linux
+# amd64/arm64 and windows — each with the daemon binary, the bundled
+# sidecar and the Node runtime it runs on. The darwin archives are Tier 2:
+# they are built by the darwin workflow on demand and appended to the
+# release, so macOS capacity never holds a release hostage. The tag must
+# carry the crate's version; the build fails otherwise, so a release can
+# never claim a version the binary does not report.
 
 on:
   push:
@@ -18,13 +21,14 @@ env:
 jobs:
   # A tag is a promise that the tree passes its own gates. The release refuses
   # to publish while fmt, clippy or the suite is red — a defect that ships once
-  # must not need a second release to leave.
+  # must not need a second release to leave. Tier 1 only: macOS runs in the
+  # push lane and in the darwin workflow, never as a publish gate.
   verify:
     name: verify (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -66,18 +70,6 @@ jobs:
             node_dist: win-x64
             node_member: node.exe
             runtime: node.exe
-          - asset: darwin-arm64
-            os: macos-latest
-            target: aarch64-apple-darwin
-            node_dist: node-v24.22.3-darwin-arm64
-            node_member: bin/node
-            runtime: node
-          - asset: darwin-amd64
-            os: macos-latest
-            target: x86_64-apple-darwin
-            node_dist: node-v24.22.3-darwin-x64
-            node_member: bin/node
-            runtime: node
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
