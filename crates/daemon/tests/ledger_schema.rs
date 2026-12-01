@@ -139,3 +139,31 @@ fn prune_on_a_missing_database_creates_nothing() {
         "prune must not create a ledger just to find nothing"
     );
 }
+
+#[test]
+fn a_database_stamped_at_the_previous_version_gains_the_notifications_table() {
+    // The upgrade shape the release caught in production (2026-12-01):
+    // an existing file stamped at the schema version of the previous release,
+    // without the notifications table. migrate() short-circuits on the stamp,
+    // so a new table only lands when the version moves with it.
+    let root = temp_data_dir("schema-notifications-upgrade");
+    let path = root.join("state.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 3;",
+            )
+            .unwrap();
+        assert_eq!(user_version(&connection), 3);
+        assert!(!table_exists(&connection, "openbutler_notifications"));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert!(
+        table_exists(&connection, "openbutler_notifications"),
+        "a file stamped at the previous version must gain the new table"
+    );
+}

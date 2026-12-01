@@ -17,7 +17,7 @@ use super::{LedgerError, OBSERVED_EVENT_STATES, TOOL_ACTION_STATES, db_path};
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
