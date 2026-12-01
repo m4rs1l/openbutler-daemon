@@ -36,6 +36,7 @@ jobs:
           cache-dependency-path: sidecar/package-lock.json
       - run: npm ci
         working-directory: sidecar
+      - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
@@ -83,6 +84,7 @@ jobs:
       # Installs the exact toolchain pinned by rust-toolchain.toml.
       - run: rustup show
       - run: rustup target add ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
 
       # The daemon's bundled SQLite is C: the arm64 build needs a cross gcc.
       - name: cross toolchain (linux arm64)

@@ -1,0 +1,34 @@
+name: macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# macOS is Tier 1 and gates every push, but in its own workflow: its arm64
+# runners queue on GitHub's free tier, and the main ci run must answer in
+# minutes whether or not a macOS slot is free. This job also runs clippy -
+# the old matrix compiled macOS cfg branches (the launchd writer, the ps
+# samplers) only at release time, which is how a macOS-only lint survived
+# until tag verification.
+
+jobs:
+  check:
+    name: check (macos-latest)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      # Installs the exact toolchain pinned by rust-toolchain.toml.
+      - run: rustup show
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: sidecar/package-lock.json
+      - run: npm ci
+        working-directory: sidecar
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - run: cargo test

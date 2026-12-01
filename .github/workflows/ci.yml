@@ -6,9 +6,16 @@ on:
   pull_request:
   workflow_dispatch:
 
+# The fast lane: ubuntu and windows. One job per OS walks fmt -> clippy ->
+# test so the workspace compiles once per OS instead of twice, and
+# Swatinem/rust-cache carries the compiled workspace across runs. macOS has
+# its own workflow (ci-macos.yml): its arm64 runners queue on GitHub's free
+# tier (one queued macOS job held a run for 16 minutes), so a slow runner
+# must not drag this run's wall clock.
+
 jobs:
-  lint:
-    name: format and clippy (${{ matrix.os }})
+  check:
+    name: check (${{ matrix.os }})
     strategy:
       fail-fast: false
       # Windows runs clippy too: cfg(windows) branches (the console-control
@@ -20,21 +27,6 @@ jobs:
       - uses: actions/checkout@v4
       # Installs the exact toolchain pinned by rust-toolchain.toml.
       - run: rustup show
-      - run: cargo fmt --all --check
-      - run: cargo clippy --all-targets -- -D warnings
-
-  test:
-    name: test (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      # macOS is Tier 1: the launchd autostart, the NFD path keys and the
-      # unix signal doors all ship there, so the suite runs there too.
-      matrix:
-        os: [ubuntu-latest, windows-latest, macos-latest]
-    runs-on: ${{ matrix.os }}
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup show
       # The sidecar acceptance tests spawn the real Node process, which
       # imports its dependencies from sidecar/node_modules.
       - uses: actions/setup-node@v4
@@ -44,6 +36,9 @@ jobs:
           cache-dependency-path: sidecar/package-lock.json
       - run: npm ci
         working-directory: sidecar
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --all --check
+      - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
   build:
@@ -61,6 +56,7 @@ jobs:
         working-directory: sidecar
       - run: npm run build
         working-directory: sidecar
+      - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
 
   deny:
@@ -87,5 +83,6 @@ jobs:
       - uses: taiki-e/install-action@v2
         with:
           tool: cargo-llvm-cov
+      - uses: Swatinem/rust-cache@v2
       # Report-only: the numbers land in the job summary, no threshold.
       - run: cargo llvm-cov --workspace --summary-only >> "$GITHUB_STEP_SUMMARY"
