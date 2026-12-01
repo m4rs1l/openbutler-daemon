@@ -37,6 +37,7 @@ fs2 = { workspace = true }
 argon2 = "0.6.0"
 unicode-segmentation = "1.13.3"
 unicode-normalization = "0.1.26"
+flate2 = "1.1.11"
 
 [dev-dependencies]
 tokio-tungstenite = "0.29"

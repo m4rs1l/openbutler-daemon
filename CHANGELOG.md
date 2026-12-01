@@ -13,6 +13,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   across every connection it opens (100 burst, 30/s), so a flood of
   short-lived connections cannot reset the per-connection limit by
   reconnecting.
+- Audit segments seal into a compressed archive: the active chain file
+  seals at 8 MiB into `<data>/audit/archive/audit-<UTC>.jsonl.gz`, and
+  the tail, the query and the verifier walk every file as one chain.
+  Evidence is compacted, never deleted - retention stays bounded by
+  compressed history, and a seal a crash left half-done finishes on the
+  next append (flate2, pure-Rust backend).
 
 ### Changed
 

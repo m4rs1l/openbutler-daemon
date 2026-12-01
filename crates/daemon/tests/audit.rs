@@ -65,6 +65,138 @@ fn the_chain_grows_links_and_a_tampered_line_is_caught() {
 }
 
 #[test]
+fn sealed_segments_keep_one_chain_across_files() {
+    let dir = temp_data_dir("audit-seal");
+    for index in 0..3 {
+        audit::append(&dir, sample("audit.pruned", &format!("a{index}"), "ok")).expect("appends");
+    }
+
+    audit::seal_segment(&dir).expect("the seal completes");
+
+    // The active file is gone; the archive is one compressed file.
+    assert!(
+        !audit::audit_path(&dir).exists(),
+        "the active file moved out"
+    );
+    let archives: Vec<_> = std::fs::read_dir(dir.join("audit").join("archive"))
+        .expect("archive dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(archives[0].ends_with(".jsonl.gz"), "{archives:?}");
+
+    // The chain continues into a fresh active file, and the whole history
+    // still verifies and answers as one sequence.
+    for index in 3..6 {
+        audit::append(&dir, sample("audit.pruned", &format!("a{index}"), "ok"))
+            .expect("appends after the seal");
+    }
+    audit::verify(&dir).expect("the chain verifies across the archive and the active file");
+
+    let records = audit::query(
+        &dir,
+        &audit::Filters {
+            limit: 20,
+            event: None,
+            actor: None,
+            result: None,
+            since: None,
+            until: None,
+        },
+    );
+    assert_eq!(records.len(), 6, "all six records, both files");
+    assert_eq!(records[0]["actor"], "a0", "oldest first");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_tampered_archive_line_is_still_caught() {
+    let dir = temp_data_dir("audit-tampered-archive");
+    audit::append(&dir, sample("audit.pruned", "one", "ok")).expect("append");
+    audit::append(&dir, sample("audit.pruned", "two", "ok")).expect("append");
+    audit::seal_segment(&dir).expect("seal");
+    audit::append(&dir, sample("audit.pruned", "three", "ok")).expect("append");
+
+    // Rewrite the first archived record's result inside the gzip file: the
+    // next record no longer links to it.
+    let archive = std::fs::read_dir(dir.join("audit").join("archive"))
+        .expect("archive dir")
+        .filter_map(|entry| entry.ok())
+        .find(|entry| entry.file_name().to_string_lossy().ends_with(".jsonl.gz"))
+        .expect("one archive");
+    let raw = {
+        use std::io::Read;
+        let file = std::fs::File::open(archive.path()).expect("open archive");
+        let mut decoder = flate2::read::GzDecoder::new(file);
+        let mut text = String::new();
+        decoder.read_to_string(&mut text).expect("decompress");
+        text
+    };
+    let tampered = raw.replacen("\"ok\"", "\"denied\"", 1);
+    assert_ne!(tampered, raw, "the edit landed");
+    {
+        use std::io::Write;
+        let file = std::fs::File::create(archive.path()).expect("rewrite archive");
+        let mut encoder = flate2::write::GzEncoder::new(file, flate2::Compression::default());
+        encoder.write_all(tampered.as_bytes()).expect("recompress");
+        encoder.finish().expect("finish gzip");
+    }
+
+    // The record the edit touched fails its own hash first: the chain
+    // flags the doctored line itself, at index 0 of the archive.
+    let broken = audit::verify(&dir).expect_err("the archived edit is caught");
+    assert_eq!(broken, 0, "the doctored archived record is the first fault");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_half_finished_seal_finishes_itself() {
+    let dir = temp_data_dir("audit-half-seal");
+    audit::append(&dir, sample("audit.pruned", "one", "ok")).expect("append");
+    audit::append(&dir, sample("audit.pruned", "two", "ok")).expect("append");
+
+    // The crash window: the active file was moved into the archive but the
+    // compression never ran.
+    let archive_dir = dir.join("audit").join("archive");
+    std::fs::create_dir_all(&archive_dir).expect("archive dir");
+    let pending = archive_dir.join("audit-20261201T000000Z-pending.jsonl");
+    std::fs::rename(audit::audit_path(&dir), &pending).expect("move the active file");
+
+    audit::append(&dir, sample("audit.pruned", "three", "ok"))
+        .expect("the next append survives the crash window");
+
+    // The pending raw file was compressed on the way, the chain covers it,
+    // and nothing is double-counted.
+    assert!(!pending.exists(), "the raw pending archive was finished");
+    let archives: Vec<_> = std::fs::read_dir(&archive_dir)
+        .expect("archive dir")
+        .filter_map(|entry| entry.ok())
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(archives.len(), 1, "{archives:?}");
+    assert!(archives[0].ends_with(".jsonl.gz"), "{archives:?}");
+
+    audit::verify(&dir).expect("one chain over the finished archive and the active file");
+    let records = audit::query(
+        &dir,
+        &audit::Filters {
+            limit: 20,
+            event: None,
+            actor: None,
+            result: None,
+            since: None,
+            until: None,
+        },
+    );
+    assert_eq!(records.len(), 3, "no duplication: {records:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn query_answers_the_newest_matching_records() {
     let dir = temp_data_dir("audit-query");
     for (event, result) in [
