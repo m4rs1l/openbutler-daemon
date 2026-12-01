@@ -203,8 +203,12 @@ fn route(
         );
         return failure(request, local_refusal(entry.name));
     }
-    // The view-only gate on the resolved action (L3497-3499).
-    if needs_binding && state.read_only && !entry.view_only {
+    // The view-only gate on the resolved action (L3497-3499): the flag
+    // answers for every action - the legacy gate never asked which
+    // partition the name came from, and conditioning it on the binding
+    // would let a view-only session reach every mutating pre-attach
+    // action (settings, keys, admin).
+    if state.read_only && !entry.view_only {
         audit_event(
             data_dir,
             state,

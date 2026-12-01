@@ -661,6 +661,50 @@ fn a_read_only_connection_may_read_but_not_send() {
 }
 
 #[test]
+fn a_read_only_connection_cannot_reach_mutating_pre_attach_actions() {
+    let dir = temp_data_dir("gate-readonly-preattach");
+    let session_id = seed_chat(&dir);
+    let host = Arc::new(Host::new());
+    host.reload_settings(&dir).expect("settings load");
+    let mut state = DispatchState::new();
+    let _key = attach_and_key(&host, &dir, &mut state, &session_id);
+    state.read_only = true;
+
+    // A mutating pre-attach action must still hit the view-only gate:
+    // the flag answers for every action, partition or not (the legacy
+    // gate at L3497 never asked about partitions either).
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            action_request("ro3", "settings.setup", &[]),
+        )),
+        "This subagent session is view-only."
+    );
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            action_request("ro4", "keys.add", &[]),
+        )),
+        "This subagent session is view-only."
+    );
+
+    // Reports are view-only reads: reading stays possible.
+    for action in ["status", "about.report"] {
+        let answer = call(&host, &dir, &mut state, action_request("ro5", action, &[]));
+        assert!(
+            matches!(answer, DaemonResponse::Success { .. }),
+            "{action} stays readable: {answer:?}"
+        );
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_attached_session_list_scopes_to_the_bound_workspace() {
     let dir = temp_data_dir("gate-list-scope");
     let chat_a = common::session_id(1);
