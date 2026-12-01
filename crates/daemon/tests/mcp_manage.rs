@@ -68,7 +68,7 @@ fn a_remote_connection_cannot_install_or_remove_a_server() {
     };
 
     let mut remote = dispatch::DispatchState::new();
-    remote.set_remote(true);
+    common::admit_as_admin(&mut remote);
 
     // Reads are still allowed to a remote caller.
     let mut list = DaemonRequest::new("r1", "mcp.manage");

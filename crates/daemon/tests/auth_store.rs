@@ -735,6 +735,57 @@ fn the_role_seeds_match_the_capability_catalog() {
 }
 
 #[test]
+fn the_last_admin_removal_rule_lives_below_the_wire() {
+    // Over the wire the requester is always the acting account: naming
+    // yourself is refused first (SelfRemoval), and removing another admin
+    // proves a second one exists - so LastAdminRemoval needs a requester
+    // id that is not an admin row, which no client can supply. The defense
+    // belongs in the store, where the counter answers for every caller.
+    let dir = scratch("last-admin-removal");
+    let store = UserStore::new(&dir);
+    store
+        .create("owner", "correct horse battery")
+        .expect("create");
+    assert!(matches!(
+        store.remove("usr-REQUESTER1", "owner"),
+        Err(AuthError::LastAdminRemoval)
+    ));
+    // The wire path from this same row: the requester naming itself.
+    let admin_id = store
+        .verify("owner", "correct horse battery")
+        .unwrap()
+        .expect("the admin account");
+    assert!(matches!(
+        store.remove(&admin_id, "owner"),
+        Err(AuthError::SelfRemoval)
+    ));
+    assert_eq!(store.list().unwrap().len(), 1, "the admin stands");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_last_admin_disable_rule_counts_enabled_admins() {
+    // disable() carries no requester argument: with a single enabled admin
+    // the refusal fires from every caller, wire or store.
+    let dir = scratch("last-admin-disable");
+    let store = UserStore::new(&dir);
+    store
+        .create("owner", "correct horse battery")
+        .expect("create");
+    assert!(matches!(
+        store.disable("owner"),
+        Err(AuthError::LastAdminDisable)
+    ));
+    assert!(
+        store.list().unwrap()[0].enabled,
+        "the refusal left the admin standing"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn no_account_is_a_named_error_but_an_unknown_username_is_not() {
     // The wire distinguishes "this host has no account yet" from "wrong
     // credentials"; the row store keeps both meanings intact.

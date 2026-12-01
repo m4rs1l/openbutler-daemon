@@ -31,6 +31,7 @@ pub(crate) mod session_write;
 mod sessions_prune;
 mod skills;
 mod usage_report;
+mod users;
 
 pub use host::{DispatchState, Host, program_name};
 
@@ -61,6 +62,11 @@ const PRE_ATTACH: &[&str] = &[
     "settings.setup.review",
     "admin.backup",
     "admin.create",
+    "user.list",
+    "user.add",
+    "user.remove",
+    "user.disable",
+    "user.enable",
     "mcp.manage",
     "settings.set-listen",
     "keys.list",
@@ -205,6 +211,30 @@ fn route(
             "exposure",
         );
         return failure(request, local_refusal(entry.name));
+    }
+    // The capability gate, right beside exposure: a remote connection may
+    // only run actions its account's role carries the key for. The host
+    // pipe carries the machine's own identity and never reaches this —
+    // the operating system already proved who asked there. An empty key
+    // set (unknown or disabled account, load failure) denies everything:
+    // fail closed, never open.
+    if state.remote && !state.allows(entry.capability.as_str()) {
+        audit_event(
+            data_dir,
+            state,
+            "audit.refused",
+            entry.name,
+            "denied",
+            "capability",
+        );
+        return failure(
+            request,
+            format!(
+                "Permission denied: {} requires {}.",
+                entry.name,
+                entry.capability.as_str()
+            ),
+        );
     }
     // The view-only gate on the resolved action (L3497-3499): the flag
     // answers for every action - the legacy gate never asked which
@@ -718,6 +748,108 @@ fn route(
                 failure(request, error)
             }
         },
+        // The account directory: one read that records nothing, four
+        // mutations whose ok/failed line names the account that asked.
+        "user.list" => match users::list(data_dir) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "user.add" => match users::add(data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_added",
+                    username_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_added",
+                    username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "user.remove" => match users::remove(data_dir, request, state.user()) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_removed",
+                    username_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_removed",
+                    username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "user.disable" => match users::disable(data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_disabled",
+                    username_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_disabled",
+                    username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "user.enable" => match users::enable(data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_enabled",
+                    username_target(request),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_enabled",
+                    username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
         "keys.add" => match keys::add(host, data_dir, request) {
             Ok(payload) => {
                 audit_event(
@@ -989,6 +1121,16 @@ fn key_target(request: &DaemonRequest) -> &str {
     request
         .payload
         .get("provider")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+}
+
+/// The username a user-management arm names, or empty when the payload
+/// carried none — the audit line still records the attempt.
+fn username_target(request: &DaemonRequest) -> &str {
+    request
+        .payload
+        .get("username")
         .and_then(Value::as_str)
         .unwrap_or("")
 }

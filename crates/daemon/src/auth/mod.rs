@@ -30,6 +30,24 @@ pub enum AuthError {
     /// Several accounts exist and the current-password form does not name one.
     #[error("This host has several users; change each password from its own account.")]
     MultiUserPasswordChange,
+    /// The username is already held by another account.
+    #[error("That username is already taken.")]
+    UsernameTaken,
+    /// The named account does not exist.
+    #[error("No such user.")]
+    UserNotFound,
+    /// An account asked to remove itself.
+    #[error("You cannot remove your own account.")]
+    SelfRemoval,
+    /// The removal would leave no admin standing.
+    #[error("The last admin account cannot be removed.")]
+    LastAdminRemoval,
+    /// The disable would leave no enabled admin standing.
+    #[error("The last admin account cannot be disabled.")]
+    LastAdminDisable,
+    /// The role is not one of the two the store defines.
+    #[error("Role must be admin or member.")]
+    InvalidRole,
     /// An admin account already exists.
     #[error(
         "An admin account already exists. Change its password on the host with: openbutler admin passwd"

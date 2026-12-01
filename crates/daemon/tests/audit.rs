@@ -303,6 +303,12 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     state.set_remote(true);
     state.set_actor("dev-ABCDEF123");
     state.set_user("usr-ACCOUNT11");
+    state.set_role("admin");
+    state.set_capabilities(
+        openbutler_protocol::Capability::ALL
+            .iter()
+            .map(|key| key.as_str().to_owned()),
+    );
 
     // `stop` stays host-local: the gate refuses, and the refusal itself
     // is evidence with the asking session.

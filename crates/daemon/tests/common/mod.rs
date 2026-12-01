@@ -19,6 +19,19 @@ pub const WORKSPACE_KEY: &str = "/ob/test-workspace";
 /// A connection that has already attached but has not opened a chat.
 /// Actions outside the pre-attach partition pass the binding gate; the
 /// ones that address a chat still answer the connection's own miss.
+/// What admission hands a signed-in owner: the remote door, the admin
+/// role and every declared capability key — for tests that simulate that
+/// moment directly instead of signing in.
+pub fn admit_as_admin(state: &mut DispatchState) {
+    state.set_remote(true);
+    state.set_role("admin");
+    state.set_capabilities(
+        openbutler_protocol::Capability::ALL
+            .iter()
+            .map(|key| key.as_str().to_owned()),
+    );
+}
+
 pub fn bound_state() -> DispatchState {
     let mut state = DispatchState::new();
     state.binding_key = Some(WORKSPACE_KEY.to_owned());

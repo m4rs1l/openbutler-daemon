@@ -294,6 +294,14 @@ where
         if let Some(identity) = &remote_identity {
             dispatch_state.set_actor(identity.session.id.clone());
             dispatch_state.set_user(identity.session.user_id.clone());
+            // The account's role and keys ride the connection; a store
+            // failure leaves them empty, and the gate denies by default.
+            if let Ok((role, capabilities)) = crate::auth::UserStore::new(&data_dir)
+                .role_and_capabilities(&identity.session.user_id)
+            {
+                dispatch_state.set_role(&role);
+                dispatch_state.set_capabilities(capabilities);
+            }
         }
         let tail = admission_decoder.pending().to_vec();
         if !tail.is_empty() && decoder.append(&tail).is_err() {

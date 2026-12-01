@@ -287,6 +287,14 @@ async fn run_action(
         dispatch_state.set_remote(true);
         dispatch_state.set_actor(session.id.clone());
         dispatch_state.set_user(session.user_id.clone());
+        // The account's role and keys ride the request; a store failure
+        // leaves them empty, and the gate denies by default.
+        if let Ok((role, capabilities)) =
+            crate::auth::UserStore::new(&data_dir).role_and_capabilities(&session.user_id)
+        {
+            dispatch_state.set_role(&role);
+            dispatch_state.set_capabilities(capabilities);
+        }
         dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
     })
     .await;

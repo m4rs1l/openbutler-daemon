@@ -33,8 +33,25 @@ pub const MIN_PASSWORD_LENGTH: usize = 8;
 /// The public face of an account: what the host may print about it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AccountSummary {
+    /// The account's `usr-` id.
+    pub id: String,
     /// The account's username.
     pub username: String,
+    /// When the account was created (millisecond, `Z`).
+    pub created_at: String,
+}
+
+/// One directory row of `user.list`: everything public, no verifier.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccountRow {
+    /// The account's `usr-` id.
+    pub id: String,
+    /// The account's username.
+    pub username: String,
+    /// `admin` or `member`.
+    pub role: String,
+    /// Whether the account may sign in.
+    pub enabled: bool,
     /// When the account was created (millisecond, `Z`).
     pub created_at: String,
 }
@@ -64,14 +81,21 @@ impl UserStore {
         let connection = self.open()?;
         let row = connection
             .query_row(
-                "SELECT username, created_at FROM users WHERE role = 'admin'
+                "SELECT id, username, created_at FROM users WHERE role = 'admin'
                  ORDER BY created_at, id LIMIT 1",
                 [],
-                |row| Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?)),
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()
             .map_err(db_error)?;
-        row.map(|(username, created_at)| AccountSummary {
+        row.map(|(id, username, created_at)| AccountSummary {
+            id,
             username,
             created_at,
         })
@@ -105,6 +129,7 @@ impl UserStore {
             )
             .map_err(db_error)?;
         Ok(AccountSummary {
+            id,
             username: username.to_owned(),
             created_at,
         })
@@ -277,6 +302,200 @@ impl UserStore {
             )
             .map_err(db_error)?;
         Ok(())
+    }
+
+    /// The role and capability keys behind a user id — what admission
+    /// hands the dispatch gate. An unknown or disabled account answers
+    /// empty (deny by default), and an empty id (the host pipe) answers
+    /// empty too: the pipe skips the gate by identity, never by keys.
+    pub fn role_and_capabilities(&self, user_id: &str) -> Result<(String, Vec<String>), AuthError> {
+        if user_id.is_empty() {
+            return Ok((String::new(), Vec::new()));
+        }
+        let connection = self.open()?;
+        let role: Option<String> = connection
+            .query_row(
+                "SELECT role FROM users WHERE id = ?1 AND enabled = 1",
+                [user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        let Some(role) = role else {
+            return Ok((String::new(), Vec::new()));
+        };
+        let mut statement = connection
+            .prepare("SELECT capability FROM role_capabilities WHERE role = ?1")
+            .map_err(db_error)?;
+        let capabilities: Vec<String> = statement
+            .query_map([&role], |row| row.get(0))
+            .map_err(db_error)?
+            .filter_map(Result::ok)
+            .collect();
+        Ok((role, capabilities))
+    }
+
+    /// Adds an account with a role: the admin surface beside [`Self::create`],
+    /// which stays the bootstrap (first row only).
+    pub fn add(
+        &self,
+        username: &str,
+        password: &str,
+        role: &str,
+    ) -> Result<AccountSummary, AuthError> {
+        if role != "admin" && role != "member" {
+            return Err(AuthError::InvalidRole);
+        }
+        let username = username.trim();
+        if !(1..=MAX_USERNAME_LENGTH).contains(&js_length(username)) {
+            return Err(AuthError::AccountUsernameInvalid);
+        }
+        if js_length(password) < MIN_PASSWORD_LENGTH {
+            return Err(AuthError::PasswordTooShort);
+        }
+        let connection = self.open()?;
+        let id = crate::id::USER.mint();
+        let stamp = creation_stamp();
+        connection
+            .execute(
+                "INSERT INTO users
+                 (id, username, password_hash, role, enabled, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, 1, ?5, ?5)",
+                params![id, username, hash_password(password)?, role, stamp],
+            )
+            .map_err(|error| match &error {
+                rusqlite::Error::SqliteFailure(failure, _)
+                    if failure.code == rusqlite::ErrorCode::ConstraintViolation =>
+                {
+                    AuthError::UsernameTaken
+                }
+                _ => db_error(error),
+            })?;
+        Ok(AccountSummary {
+            id,
+            username: username.to_owned(),
+            created_at: stamp,
+        })
+    }
+
+    /// The directory of accounts — verifiers never leave the store.
+    pub fn list(&self) -> Result<Vec<AccountRow>, AuthError> {
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT id, username, role, enabled, created_at
+                 FROM users ORDER BY created_at, id",
+            )
+            .map_err(db_error)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(AccountRow {
+                    id: row.get(0)?,
+                    username: row.get(1)?,
+                    role: row.get(2)?,
+                    enabled: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(db_error)?
+            .filter_map(Result::ok)
+            .collect();
+        Ok(rows)
+    }
+
+    /// Removes an account with everything that hangs from it: its device
+    /// sessions and its ownership rows (the audit chain keeps its own
+    /// evidence — append-only). The requester may not be the account, and
+    /// the last admin survives.
+    pub fn remove(&self, requester_user_id: &str, username: &str) -> Result<(), AuthError> {
+        let mut connection = self.open()?;
+        let (target, role) = self.identity(&connection, username)?;
+        if target == requester_user_id {
+            return Err(AuthError::SelfRemoval);
+        }
+        if role == "admin" {
+            let admins: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE role = 'admin'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            if admins <= 1 {
+                return Err(AuthError::LastAdminRemoval);
+            }
+        }
+        let transaction = connection.transaction().map_err(db_error)?;
+        transaction
+            .execute("DELETE FROM session_owners WHERE user_id = ?1", [&target])
+            .map_err(db_error)?;
+        transaction
+            .execute("DELETE FROM device_sessions WHERE user_id = ?1", [&target])
+            .map_err(db_error)?;
+        transaction
+            .execute("DELETE FROM users WHERE id = ?1", [&target])
+            .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Signs an account off: sign-in stops and every device session it
+    /// holds is revoked in the same call. The last enabled admin survives.
+    pub fn disable(&self, username: &str) -> Result<(), AuthError> {
+        let connection = self.open()?;
+        let (target, role) = self.identity(&connection, username)?;
+        if role == "admin" {
+            let enabled: i64 = connection
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE role = 'admin' AND enabled = 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(db_error)?;
+            if enabled <= 1 {
+                return Err(AuthError::LastAdminDisable);
+            }
+        }
+        connection
+            .execute(
+                "UPDATE users SET enabled = 0, updated_at = ?2 WHERE id = ?1",
+                params![target, creation_stamp()],
+            )
+            .map_err(db_error)?;
+        connection
+            .execute("DELETE FROM device_sessions WHERE user_id = ?1", [&target])
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// Signs a disabled account back in; the rows were kept.
+    pub fn enable(&self, username: &str) -> Result<(), AuthError> {
+        let connection = self.open()?;
+        let (target, _) = self.identity(&connection, username)?;
+        connection
+            .execute(
+                "UPDATE users SET enabled = 1, updated_at = ?2 WHERE id = ?1",
+                params![target, creation_stamp()],
+            )
+            .map_err(db_error)?;
+        Ok(())
+    }
+
+    /// The id and role behind a username.
+    fn identity(
+        &self,
+        connection: &Connection,
+        username: &str,
+    ) -> Result<(String, String), AuthError> {
+        connection
+            .query_row(
+                "SELECT id, role FROM users WHERE username = ?1",
+                [username],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_error)?
+            .ok_or(AuthError::UserNotFound)
     }
 
     fn count(&self) -> Result<i64, AuthError> {

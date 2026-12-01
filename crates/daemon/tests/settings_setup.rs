@@ -453,7 +453,7 @@ fn a_signed_in_remote_session_may_write_credentials_through_setup() {
     let dir = temp_data_dir("setup-remote");
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
-    state.set_remote(true);
+    common::admit_as_admin(&mut state);
     let mut request = DaemonRequest::new("s-remote", "settings.setup");
     request.payload.insert(
         "providers".to_owned(),

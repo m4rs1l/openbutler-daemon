@@ -26,6 +26,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   on the pipe and on old records, with old-chain hash compatibility pinned —
   and the evidence fields moved from positional arguments to an `Evidence`
   bundle.
+- The capability gate on dispatch: a remote connection runs only the
+  actions its role carries the key for (deny by default; an empty key set
+  denies everything), the host pipe keeps the machine's own authority, and
+  every refusal lands in the audit chain as `audit.refused` with the
+  account and the key that was missing.
+- The account management surface: `user.list` (the directory without
+  verifiers) and `user.add`/`remove`/`disable`/`enable` over the wire,
+  pre-attach and behind `users.manage`; every store decision arrives as
+  the host's own sentence, sessions are revoked on remove/disable, the
+  last-admin and self-removal rules are pinned at store and wire level,
+  and the mutating arms record `audit.user_added`/`user_removed`/
+  `user_disabled`/`user_enabled` naming the account that asked.
 
 ### Changed
 

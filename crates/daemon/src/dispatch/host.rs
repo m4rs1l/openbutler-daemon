@@ -6,6 +6,7 @@
 //! start time, live connection count, shutdown signal) and owns the live
 //! services (settings, fanout, executor, runtime view).
 
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, RwLock};
@@ -86,6 +87,12 @@ pub struct DispatchState {
     /// (no account signed in), the `usr-` id once a remote door
     /// admitted one. Audit evidence and session ownership read it.
     user: String,
+    /// The role behind this connection's account (`""` on the pipe or
+    /// for an unknown account).
+    role: String,
+    /// The capability keys that role carries: loaded once at admission,
+    /// empty until then — the gate denies by default.
+    capabilities: BTreeSet<String>,
 }
 
 impl DispatchState {
@@ -144,6 +151,35 @@ impl DispatchState {
     /// ownership stamp on sessions this connection creates.
     pub fn set_user(&mut self, user: impl Into<String>) {
         self.user = user.into();
+    }
+
+    /// The capability keys this connection's account holds (empty until
+    /// admission loads them; the gate denies by default).
+    pub fn allows(&self, key: &str) -> bool {
+        self.capabilities.contains(key)
+    }
+
+    /// Records the account's role at admission (empty on the pipe).
+    pub fn set_role(&mut self, role: &str) {
+        self.role = role.to_owned();
+    }
+
+    /// The capability set admission loaded; an empty set denies everything.
+    pub fn set_capabilities(&mut self, capabilities: impl IntoIterator<Item = String>) {
+        self.capabilities = capabilities.into_iter().collect();
+    }
+
+    /// Whether this connection acts with admin authority: a remote
+    /// account's role says so, and the host pipe carries the machine's own
+    /// identity (no account, full trust — the OS already proved who asked).
+    pub fn is_admin(&self) -> bool {
+        !self.remote || self.role == "admin"
+    }
+
+    /// The role behind this connection (`""` on the pipe or for an
+    /// unknown account).
+    pub fn role(&self) -> &str {
+        &self.role
     }
 
     /// Marks the connection as remote (the server, before the first frame).
