@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -259,7 +259,17 @@ pub fn schema_sql() -> String {
             user_id TEXT NOT NULL,
             created_at_ms INTEGER NOT NULL
         );
-        CREATE INDEX IF NOT EXISTS session_owners_user_idx ON session_owners(user_id);"
+        CREATE INDEX IF NOT EXISTS session_owners_user_idx ON session_owners(user_id);
+        CREATE TABLE IF NOT EXISTS openbutler_schedules (
+            schedule_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+            workspace_root TEXT NOT NULL,
+            origin_session_id TEXT NOT NULL,
+            instruction TEXT NOT NULL,
+            trigger_json TEXT NOT NULL
+        );"
     )
 }
 

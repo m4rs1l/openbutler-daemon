@@ -64,6 +64,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- The schedule store moves into `openbutler.db` (`openbutler_schedules`,
+  schema 5 → 6): `load`/`save` read and replace rows in one transaction
+  behind the host's store lock, a legacy `schedules.json` imports once on
+  read (parsed with the byte-preserved messages) and retires to
+  `schedules.json.migrated` with its bytes, and rows always win over a
+  document that reappears — so deleting every schedule never resurrects
+  the file.
 - The database file is `openbutler.db` (was `state.db`): adopted once on
   the next open - the legacy file and its write-ahead companions are
   renamed in place, rows intact, and once the new name exists the legacy

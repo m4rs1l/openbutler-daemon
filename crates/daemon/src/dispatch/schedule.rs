@@ -3,8 +3,9 @@
 //! Source: `daemon-host.ts` `schedule.manage` → `schedule-service.ts`
 //! `executeBackground` (read 2026-11-16, the runtime half re-read
 //! 2026-11-18). This slice owns every action: capabilities, the CRUD
-//! persisted in `schedules.json` (schedules left the settings file
-//! entirely — design ruling 2026-11-18), and the runtime half `run`,
+//! persisted as rows in `openbutler_schedules` (a legacy `schedules.json`
+//! imports once; schedules left the settings file entirely — design ruling
+//! 2026-11-18), and the runtime half `run`,
 //! `list`, `log`. The pump that consumes a queued `run` event is the
 //! next slice.
 

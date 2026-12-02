@@ -64,9 +64,17 @@ fn a_store_round_trips_the_full_schedule_shape() {
     let root = temp_root("roundtrip");
     save(&root, &[schedule("nightly-a"), schedule("nightly-b")]).expect("save");
 
-    let document = std::fs::read_to_string(root.join("schedules.json")).expect("file exists");
-    let parsed: Value = serde_json::from_str(&document).expect("valid JSON document");
-    assert!(parsed.is_array(), "the store is a bare schedule list");
+    assert!(
+        !root.join("schedules.json").exists(),
+        "the store writes no document"
+    );
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).expect("store open");
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM openbutler_schedules", [], |row| {
+            row.get(0)
+        })
+        .expect("rows exist");
+    assert_eq!(rows, 2, "both schedules are rows in the store");
 
     let loaded = load(&root).expect("reload");
     assert_eq!(loaded.len(), 2);
@@ -168,6 +176,69 @@ fn per_schedule_refusals_stay_verbatim() {
     refused(item, "Schedule trigger adapter is invalid.");
 }
 
+/// The store lives in `openbutler.db`: a save lands rows in
+/// `openbutler_schedules` (position carries the list order) and writes no
+/// document beside it.
+#[test]
+fn save_lands_rows_in_the_database_and_writes_no_file() {
+    let root = temp_root("db-save");
+    save(&root, &[schedule("db-a"), schedule("db-b")]).expect("save");
+
+    assert!(
+        !root.join("schedules.json").exists(),
+        "the document half is gone"
+    );
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).expect("store open");
+    let mut statement = connection
+        .prepare("SELECT schedule_id FROM openbutler_schedules ORDER BY position")
+        .expect("openbutler_schedules exists");
+    let ids = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    assert_eq!(ids, vec!["db-a", "db-b"], "rows in list order");
+}
+
+/// A legacy `schedules.json` is imported once on read: rows land in the
+/// database, the file retires to `schedules.json.migrated` with its bytes,
+/// and deleting every schedule later never resurrects the document.
+#[test]
+fn a_legacy_document_is_imported_once_and_retired() {
+    let root = temp_root("legacy-import");
+    std::fs::write(
+        root.join("schedules.json"),
+        serde_json::to_string_pretty(&[schedule("legacy-1")]).unwrap() + "\n",
+    )
+    .unwrap();
+
+    let loaded = load(&root).expect("import succeeds");
+    assert_eq!(loaded.len(), 1);
+    assert_eq!(loaded[0], schedule("legacy-1"));
+    assert!(
+        !root.join("schedules.json").exists(),
+        "the document is retired after import"
+    );
+    assert!(
+        root.join("schedules.json.migrated").exists(),
+        "the original bytes are preserved beside the store"
+    );
+
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).expect("store open");
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM openbutler_schedules", [], |row| {
+            row.get(0)
+        })
+        .expect("rows landed");
+    assert_eq!(count, 1, "the schedule lives in the database now");
+
+    save(&root, &[]).expect("delete all");
+    assert!(
+        load(&root).expect("reload").is_empty(),
+        "no resurrection: an empty store stays empty"
+    );
+}
+
 /// Save takes the store's write boundary (the host's lock file) and
 /// writes atomically — a partial document never exists.
 #[test]
@@ -180,7 +251,11 @@ fn save_writes_atomically_under_the_store_lock() {
     let ids: Vec<&str> = loaded.iter().map(|entry| entry.id.as_str()).collect();
     assert_eq!(ids, vec!["second", "third"], "the last write wins whole");
     assert!(
-        !root.join("settings.lock").exists() || root.join("schedules.json").exists(),
-        "the store lives beside the settings file, never inside it"
+        !root.join("schedules.json").exists(),
+        "the store lives in openbutler.db, never as a document beside it"
+    );
+    assert!(
+        !root.join("settings.yaml").exists(),
+        "schedules never enter the settings file"
     );
 }

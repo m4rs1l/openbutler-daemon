@@ -1,11 +1,13 @@
-//! The schedule store: `schedules.json` — schedules are user records, not
-//! daemon configuration (design ruling 2026-11-18: the settings file never
-//! carries them; a settings document that still does is refused by name).
+//! The schedule store: rows in `openbutler.db` (`openbutler_schedules`) —
+//! schedules are user records, not daemon configuration (design ruling
+//! 2026-11-18: the settings file never carries them; a settings document
+//! that still does is refused by name).
 //!
 //! Sources: the schedule half of `settings.ts` moved here byte-preserved —
 //! the per-schedule parser messages, the list shape and size refusal, the
 //! duplicate-id refusal (all read 2026-11-18). Writes take the host's
-//! store lock and go through the one atomic writer primitive.
+//! store lock and go through the one writable open. A legacy
+//! `schedules.json` imports once on read and retires beside the store.
 //!
 //! This is the store only: trigger *semantics* (adapter rules, ranges,
 //! timestamps) belong to `dispatch::schedule`.
@@ -30,7 +32,7 @@ pub struct ScheduleState {
     pub trigger: ScheduleTrigger,
 }
 
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
+#[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "camelCase")]
 /// The trigger: adapter name plus its options object.
 pub struct ScheduleTrigger {
@@ -46,6 +48,12 @@ pub enum ScheduleError {
     Refusal(String),
     #[error("{0}")]
     Io(#[from] std::io::Error),
+    /// A store failure — not a refusal, never dressed up as one.
+    #[error("{0}")]
+    Database(#[from] rusqlite::Error),
+    /// The one writable/read-only open failing (schema, path, pragmas).
+    #[error("{0}")]
+    Ledger(#[from] crate::ledger::LedgerError),
 }
 
 /// The schedule record's closed key set (`parseScheduleState`).
@@ -62,17 +70,57 @@ const SCHEDULE_KEYS: [&str; 7] = [
 /// The list limits the settings half enforced — same messages.
 const MAX_SCHEDULES: usize = 256;
 
-/// `schedules.json`: absent is an empty store (reading creates nothing);
-/// any other failure is refused by message.
+/// The store lives in `openbutler.db`. A legacy `schedules.json` imports
+/// once on read — parsed with the source's messages, landed as rows,
+/// retired to `schedules.json.migrated` with its bytes. Reading never
+/// creates the database: no file and no database is an empty store, and
+/// rows always win over a document that reappears.
 pub fn load(data_dir: &Path) -> Result<Vec<ScheduleState>, ScheduleError> {
-    let path = data_dir.join("schedules.json");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(ScheduleError::Io(error)),
+    let legacy = data_dir.join("schedules.json");
+    if legacy.is_file() {
+        let rows_before = match crate::ledger::open_readonly(data_dir)? {
+            None => 0,
+            Some(connection) => row_count(&connection)?,
+        };
+        if rows_before == 0 {
+            let text = std::fs::read_to_string(&legacy).map_err(ScheduleError::Io)?;
+            let schedules = parse_document(&text)?;
+            let connection = crate::ledger::open_writable(data_dir)?;
+            let transaction = connection.unchecked_transaction()?;
+            for (position, schedule) in schedules.iter().enumerate() {
+                insert_row(&transaction, position as i64, schedule)?;
+            }
+            transaction.commit()?;
+        }
+        retire(&legacy)?;
+    }
+    let Some(connection) = crate::ledger::open_readonly(data_dir)? else {
+        return Ok(Vec::new());
     };
+    read_rows(&connection)
+}
+
+/// Write the whole list: the host's store lock, then the one writable
+/// open — rows replace rows inside one transaction, so a partial list
+/// never exists.
+pub fn save(data_dir: &Path, schedules: &[ScheduleState]) -> Result<(), ScheduleError> {
+    let _lock = transaction::acquire(data_dir, transaction::default_wait())
+        .map_err(|error| ScheduleError::Refusal(error.to_string()))?;
+    let connection = crate::ledger::open_writable(data_dir)?;
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM openbutler_schedules", [])?;
+    for (position, schedule) in schedules.iter().enumerate() {
+        insert_row(&transaction, position as i64, schedule)?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+/// The document half: the array shape, the size refusal and the
+/// duplicate-id refusal — the messages a client shows, byte-preserved.
+fn parse_document(text: &str) -> Result<Vec<ScheduleState>, ScheduleError> {
     let document: serde_json::Value =
-        serde_json::from_str(&text).map_err(|error| ScheduleError::Refusal(error.to_string()))?;
+        serde_json::from_str(text).map_err(|error| ScheduleError::Refusal(error.to_string()))?;
     let Some(items) = document.as_array() else {
         return Err(ScheduleError::Refusal(list_refusal()));
     };
@@ -94,15 +142,92 @@ pub fn load(data_dir: &Path) -> Result<Vec<ScheduleState>, ScheduleError> {
     Ok(schedules)
 }
 
-/// Write the whole list: the host's store lock, then the one atomic
-/// writer — a partial document never exists.
-pub fn save(data_dir: &Path, schedules: &[ScheduleState]) -> Result<(), ScheduleError> {
-    let _lock = transaction::acquire(data_dir, transaction::default_wait())
+/// One row per schedule; `position` carries the list order the document
+/// had. The trigger keeps its shape as JSON — options are an open mapping.
+fn insert_row(
+    connection: &rusqlite::Connection,
+    position: i64,
+    schedule: &ScheduleState,
+) -> Result<(), ScheduleError> {
+    let trigger = serde_json::to_string(&schedule.trigger)
         .map_err(|error| ScheduleError::Refusal(error.to_string()))?;
-    let mut document = serde_json::to_string_pretty(schedules)
-        .map_err(|error| ScheduleError::Refusal(error.to_string()))?;
-    document.push('\n');
-    transaction::atomic_write(&data_dir.join("schedules.json"), document.as_bytes())?;
+    connection.execute(
+        "INSERT INTO openbutler_schedules
+         (schedule_id, position, name, enabled, workspace_root, origin_session_id, instruction, trigger_json)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        rusqlite::params![
+            schedule.id,
+            position,
+            schedule.name,
+            i32::from(schedule.enabled),
+            schedule.workspace_root,
+            schedule.origin_session_id,
+            schedule.instruction,
+            trigger,
+        ],
+    )?;
+    Ok(())
+}
+
+fn row_count(connection: &rusqlite::Connection) -> Result<usize, ScheduleError> {
+    let count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM openbutler_schedules", [], |row| {
+            row.get(0)
+        })?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// The rows in list order: the primary key guarantees the id, the list
+/// size refusal stays as a read-side guard, and a corrupt trigger row is
+/// refused by message rather than guessed at.
+fn read_rows(connection: &rusqlite::Connection) -> Result<Vec<ScheduleState>, ScheduleError> {
+    if row_count(connection)? > MAX_SCHEDULES {
+        return Err(ScheduleError::Refusal(list_refusal()));
+    }
+    let mut statement = connection.prepare(
+        "SELECT schedule_id, name, enabled, workspace_root, origin_session_id, instruction, trigger_json
+         FROM openbutler_schedules ORDER BY position",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, String>(5)?,
+            row.get::<_, String>(6)?,
+        ))
+    })?;
+    let mut schedules = Vec::new();
+    for row in rows {
+        let (id, name, enabled, workspace_root, origin_session_id, instruction, trigger_json) =
+            row?;
+        let trigger: ScheduleTrigger = serde_json::from_str(&trigger_json).map_err(|error| {
+            ScheduleError::Refusal(format!("Schedule {id} has a corrupt trigger: {error}"))
+        })?;
+        schedules.push(ScheduleState {
+            id,
+            name,
+            enabled: enabled != 0,
+            workspace_root,
+            origin_session_id,
+            instruction,
+            trigger,
+        });
+    }
+    Ok(schedules)
+}
+
+/// A retired document keeps its bytes beside the store: the import ran
+/// once, and the leftover can never import again (no resurrection when
+/// every schedule is later deleted).
+fn retire(legacy: &Path) -> Result<(), ScheduleError> {
+    let retired = legacy.with_file_name("schedules.json.migrated");
+    if retired.exists() {
+        std::fs::remove_file(&retired).map_err(ScheduleError::Io)?;
+    }
+    std::fs::rename(legacy, retired).map_err(ScheduleError::Io)?;
     Ok(())
 }
 

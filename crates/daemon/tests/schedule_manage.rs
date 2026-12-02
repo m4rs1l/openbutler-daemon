@@ -1,5 +1,6 @@
 //! `schedule.manage` pins: the capability list, the CRUD persisted in
-//! the schedule's own store (`schedules.json` — never `settings.yaml`),
+//! the schedule's own store (`openbutler_schedules` in `openbutler.db` —
+//! never `settings.yaml`),
 //! and the source's exact refusals.
 //!
 //! Source: `daemon-host.ts` `schedule.manage` → `schedule-service.ts`
@@ -20,6 +21,27 @@ fn temp_data_dir(tag: &str) -> PathBuf {
     let _ = fs::remove_dir_all(&dir);
     fs::create_dir_all(&dir).expect("temp dir");
     dir
+}
+
+/// The stored schedules as pretty JSON rows, so a `contains` assertion
+/// reads like the old document did: id plus enabled, in list order.
+fn stored_schedules(dir: &Path) -> String {
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("store open");
+    let mut statement = connection
+        .prepare("SELECT schedule_id, enabled FROM openbutler_schedules ORDER BY position")
+        .expect("rows table");
+    let rows = statement
+        .query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
+        })
+        .expect("query")
+        .collect::<Result<Vec<_>, _>>()
+        .expect("rows");
+    let items: Vec<Value> = rows
+        .into_iter()
+        .map(|(id, enabled)| json!({ "scheduleId": id, "enabled": enabled != 0 }))
+        .collect();
+    serde_json::to_string_pretty(&items).expect("json")
 }
 
 fn manage(input: Value) -> DaemonRequest {
@@ -114,8 +136,11 @@ fn add_persists_a_generated_id_and_survives_reload() {
     );
     assert_eq!(result["schedule"]["enabled"], true, "enabled defaults on");
 
-    let saved = fs::read_to_string(dir.join("schedules.json")).expect("store written");
-    assert!(saved.contains(id), "the schedule lands in schedules.json");
+    let saved = stored_schedules(&dir);
+    assert!(
+        saved.contains(id),
+        "the schedule lands in openbutler_schedules"
+    );
     assert!(
         !dir.join("settings.yaml").exists(),
         "a schedule is not configuration: the settings file never appears"
@@ -210,7 +235,7 @@ fn enable_disable_and_remove_rewrite_the_store() {
     ));
     assert_eq!(disabled["status"], "completed");
     assert_eq!(disabled["scheduleId"], "a");
-    let saved = fs::read_to_string(dir.join("schedules.json")).expect("store written");
+    let saved = stored_schedules(&dir);
     assert!(
         saved.contains("\"enabled\": false"),
         "disable persists: {saved}"
@@ -222,7 +247,7 @@ fn enable_disable_and_remove_rewrite_the_store() {
         json!({ "action": "enable", "scheduleId": "a" }),
     ));
     assert_eq!(enabled["saved"], true);
-    let saved = fs::read_to_string(dir.join("schedules.json")).expect("store written");
+    let saved = stored_schedules(&dir);
     assert!(
         saved.contains("\"enabled\": true"),
         "enable persists: {saved}"
@@ -234,7 +259,7 @@ fn enable_disable_and_remove_rewrite_the_store() {
         json!({ "action": "remove", "scheduleId": "a" }),
     ));
     assert_eq!(removed["saved"], true);
-    let saved = fs::read_to_string(dir.join("schedules.json")).expect("store written");
+    let saved = stored_schedules(&dir);
     assert!(!saved.contains("\"a\""), "the schedule is gone: {saved}");
 
     let after = failure_text(apply(
