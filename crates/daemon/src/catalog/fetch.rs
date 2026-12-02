@@ -96,7 +96,7 @@ impl CatalogStore {
                     inner.loaded.clear();
                     inner.retry_after_ms = 0;
                     inner.disk_revision =
-                        super::store::file_signature(&inner.data_dir.join(super::CATALOG_FILE));
+                        super::store::current_revision(&inner.data_dir).unwrap_or_default();
                 });
                 Ok(index)
             }

@@ -8,19 +8,22 @@
 //!
 //! ## How it is stored
 //!
-//! **One file:** `catalog.ndjson`. Every fetch overwrites it (staged beside
-//! it, synced, renamed), so the directory never holds a second copy or an
-//! old generation. Its first line is a small header — the fetch time and,
-//! per provider, the byte range of its line plus its model counts — and
-//! every following line is one provider: exactly what models.dev ships, so
-//! a field that gains a reader later is already there. What is held in
-//! memory is a *decision*, not a copy: a run reads the header once per disk
-//! revision and then only the provider lines it is asked about. Measured
-//! 2026-11-24: the payload is 6.59 MB
+//! **Rows in `openbutler.db`** (`openbutler_catalog`): one row per
+//! provider — its normalized line and the counts the index has always
+//! carried. Every fetch replaces the whole table in one transaction and
+//! stamps the freshness (`catalog.fetched_at` in `openbutler_state`), so
+//! a reader sees either the previous fetch or this one — never a
+//! mixture — and the directory never holds a copy. What is held in
+//! memory is a *decision*, not a copy: a run reads the row it is asked
+//! about, and the derived view follows the store revision
+//! (`{fetchedAt}:{count}`) it was built under. A legacy `catalog.ndjson`
+//! imports once on read (header validated exactly as the file store
+//! did) and retires to `catalog.ndjson.migrated` with its bytes; an
+//! unreadable header quarantines to `catalog.corrupt`.
+//! Measured 2026-11-24: the payload is 6.59 MB
 //! (326 providers, 10 185 models) and never lands parsed in memory —
-//! `JSON.parse` cannot do this, because a JSON document has no
-//! addressable interior; NDJSON does, which is the entire reason for the
-//! format.
+//! one row per provider is the addressable interior the NDJSON format
+//! used to provide by byte range.
 //!
 //! ## Source and divergences (ported from `provider/catalog.ts`, read
 //! ## 2026-11-24)

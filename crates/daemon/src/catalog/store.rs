@@ -137,7 +137,7 @@ impl CatalogStore {
             };
             let mut rows = Vec::with_capacity(index.entries.len());
             for (id, entry) in &index.entries {
-                let provider = provider_from_disk(inner, id);
+                let provider = provider_from_store(inner, id);
                 let name = provider
                     .as_ref()
                     .and_then(|provider| provider.name.clone())
@@ -189,15 +189,23 @@ impl CatalogStore {
         })
     }
 
-    /// Total bytes the catalog occupies on disk.
+    /// Total bytes the catalog occupies in the store.
     pub fn size_on_disk(&self) -> u64 {
         self.with_state(|inner| {
             refresh_if_changed(inner);
             if inner.index.is_none() {
                 return 0;
             }
-            fs::metadata(inner.data_dir.join(CATALOG_FILE))
-                .map(|metadata| metadata.len())
+            let Ok(Some(connection)) = crate::ledger::open_readonly(&inner.data_dir) else {
+                return 0;
+            };
+            connection
+                .query_row(
+                    "SELECT COALESCE(SUM(LENGTH(line)), 0) FROM openbutler_catalog",
+                    [],
+                    |row| row.get::<_, i64>(0),
+                )
+                .map(|bytes| u64::try_from(bytes).unwrap_or(0))
                 .unwrap_or(0)
         })
     }
@@ -218,26 +226,30 @@ pub(crate) fn ensured_provider(inner: &mut Inner, provider_id: &str) -> Option<C
     if let Some(hit) = inner.loaded.get(provider_id) {
         return hit.clone();
     }
-    let found = provider_from_disk(inner, provider_id);
+    let found = provider_from_store(inner, provider_id);
     inner.loaded.insert(provider_id.to_owned(), found.clone());
     found
 }
 
-/// A published line for `provider_id`, verified against its slot: the line
-/// must parse as an object and carry the id the header filed it under.
-fn provider_from_disk(inner: &Inner, provider_id: &str) -> Option<CatalogProvider> {
-    let index = inner.index.as_ref()?;
-    let entry = index.entries.get(provider_id)?;
-    const JS_MAX_SAFE: u64 = 9_007_199_254_740_991;
-    if entry.offset > JS_MAX_SAFE || entry.length == 0 || entry.length > MAX_PROVIDER_LINE_BYTES {
+/// A stored line for `provider_id`, verified the way the byte reader
+/// verified its slot: the line must parse as an object and carry the id
+/// it is filed under.
+fn provider_from_store(inner: &Inner, provider_id: &str) -> Option<CatalogProvider> {
+    inner.index.as_ref()?;
+    let Ok(Some(connection)) = crate::ledger::open_readonly(&inner.data_dir) else {
+        return None;
+    };
+    let line: String = connection
+        .query_row(
+            "SELECT line FROM openbutler_catalog WHERE provider_id = ?1",
+            [provider_id],
+            |row| row.get(0),
+        )
+        .ok()?;
+    if line.len() > MAX_PROVIDER_LINE_BYTES as usize {
         return None;
     }
-    let mut buffer = vec![0u8; entry.length as usize];
-    let mut file = fs::File::open(inner.data_dir.join(CATALOG_FILE)).ok()?;
-    file.seek(SeekFrom::Start(index.body_start + entry.offset))
-        .ok()?;
-    file.read_exact(&mut buffer).ok()?;
-    let parsed: Value = serde_json::from_slice(&buffer).ok()?;
+    let parsed: Value = serde_json::from_str(&line).ok()?;
     if !parsed.is_object() {
         return None;
     }
@@ -245,54 +257,197 @@ fn provider_from_disk(inner: &Inner, provider_id: &str) -> Option<CatalogProvide
     (provider.id == provider_id).then_some(provider)
 }
 
-/// Re-reads the header when another process replaced the file: the disk
-/// signature moved, so the header and the memo go with it.
+/// Re-reads the row index when another process replaced the catalog: the
+/// store revision moved, so the index and the memo go with it. A legacy
+/// `catalog.ndjson` beside an empty store imports once first.
 pub(crate) fn refresh_if_changed(inner: &mut Inner) {
-    let revision = file_signature(&inner.data_dir.join(CATALOG_FILE));
+    import_legacy_once(&inner.data_dir);
+    let Some(revision) = current_revision(&inner.data_dir) else {
+        inner.index = None;
+        inner.loaded.clear();
+        inner.disk_revision = String::new();
+        return;
+    };
     if revision == inner.disk_revision {
         return;
     }
-    inner.index = read_header(&inner.data_dir);
+    let fetched_at = db_revision(&inner.data_dir)
+        .map(|(fetched_at, _)| fetched_at)
+        .unwrap_or_default();
+    inner.index = index_from_rows(&inner.data_dir, fetched_at);
     inner.loaded.clear();
     inner.disk_revision = revision;
 }
 
-/// `{ino}:{size}:{mtimeNs}:{ctimeNs}` on unix (the source's exact
-/// signature); Windows has no stable file index in `std`, so the pair
-/// there is `{size}:{mtimeNs}:{createdNs}` — an overwrite still moves it.
-pub(crate) fn file_signature(path: &Path) -> String {
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        match fs::metadata(path) {
-            Ok(metadata) => format!(
-                "{}:{}:{}:{}",
-                metadata.ino(),
-                metadata.len(),
-                metadata.mtime_nsec(),
-                metadata.ctime_nsec()
-            ),
-            Err(_) => String::new(),
-        }
+/// `{fetchedAt}:{row count}` — the freshness stamp and the size together,
+/// so any replacement (a fetch or the one-shot legacy import) moves the
+/// revision. This is the value `Inner.disk_revision` and the derived
+/// view follow; a store without a stamp has no revision at all.
+pub(crate) fn current_revision(data_dir: &Path) -> Option<String> {
+    db_revision(data_dir).map(|(fetched_at, count)| format!("{fetched_at}:{count}"))
+}
+
+/// The two facts every catalog read agrees on: the freshness stamp and
+/// the row count. `None` when there is no store yet (reads never create).
+fn db_revision(data_dir: &Path) -> Option<(String, i64)> {
+    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
+        return None;
+    };
+    let fetched_at: String = connection
+        .query_row(
+            "SELECT value FROM openbutler_state WHERE key = 'catalog.fetched_at'",
+            [],
+            |row| row.get(0),
+        )
+        .ok()?;
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
+            row.get(0)
+        })
+        .ok()?;
+    Some((fetched_at, count))
+}
+
+/// The committed index from the rows: the summary columns become the
+/// index facts, and no read walks a byte interior anymore.
+fn index_from_rows(data_dir: &Path, fetched_at: String) -> Option<CatalogIndex> {
+    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
+        return None;
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT provider_id, LENGTH(line), model_count, tool_capable_count
+             FROM openbutler_catalog ORDER BY provider_id",
+        )
+        .ok()?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })
+        .ok()?;
+    let mut entries = BTreeMap::new();
+    for row in rows {
+        let (id, length, models, tools) = row.ok()?;
+        entries.insert(
+            id,
+            CatalogEntry {
+                offset: 0,
+                length: u64::try_from(length).unwrap_or(0),
+                model_count: u64::try_from(models).unwrap_or(0),
+                tool_capable_count: u64::try_from(tools).unwrap_or(0),
+            },
+        );
     }
-    #[cfg(not(unix))]
-    {
-        let system_ns = |time: std::io::Result<std::time::SystemTime>| {
-            time.ok()
-                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
-                .map(|since| since.as_nanos().to_string())
-                .unwrap_or_default()
+    Some(CatalogIndex {
+        fetched_at,
+        body_start: 0,
+        entries,
+    })
+}
+
+/// A legacy `catalog.ndjson` imports once on read: the header validates
+/// exactly as it always did (version, ranges against the real file), the
+/// lines that parse land as rows, and the file retires to
+/// `catalog.ndjson.migrated` with its bytes. An unparseable header
+/// quarantines to `.corrupt` instead of being trusted or retried
+/// forever; a document beside an imported store simply retires (rows
+/// win).
+fn import_legacy_once(data_dir: &Path) {
+    let path = data_dir.join(CATALOG_FILE);
+    if !path.is_file() {
+        return;
+    }
+    let Some(legacy) = read_header(data_dir) else {
+        let mut aside = path.clone();
+        aside.set_extension("corrupt");
+        let _ = std::fs::rename(&path, aside);
+        return;
+    };
+    let Ok(connection) = crate::ledger::open_writable(data_dir) else {
+        return;
+    };
+    let Ok(count) = connection.query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
+        row.get::<_, i64>(0)
+    }) else {
+        return;
+    };
+    if count == 0 {
+        let Ok(transaction) = connection.unchecked_transaction() else {
+            return;
         };
-        match fs::metadata(path) {
-            Ok(metadata) => format!(
-                "{}:{}:{}",
-                metadata.len(),
-                system_ns(metadata.modified()),
-                system_ns(metadata.created())
-            ),
-            Err(_) => String::new(),
+        for (id, entry) in &legacy.entries {
+            // A line that does not read or parse was unaskable before the
+            // import too (per-provider `None`); it stays out of the store
+            // rather than failing the whole document.
+            let Some(buffer) = legacy_line(data_dir, &legacy, entry) else {
+                continue;
+            };
+            let Ok(parsed) = serde_json::from_slice::<Value>(&buffer) else {
+                continue;
+            };
+            let Ok(provider) = serde_json::from_value::<CatalogProvider>(parsed) else {
+                continue;
+            };
+            if provider.id != *id {
+                continue;
+            }
+            let Ok(line) = serde_json::to_string(&provider) else {
+                continue;
+            };
+            if transaction
+                .execute(
+                    "INSERT INTO openbutler_catalog
+                     (provider_id, line, model_count, tool_capable_count)
+                     VALUES (?1, ?2, ?3, ?4)",
+                    rusqlite::params![
+                        id,
+                        line,
+                        i64::try_from(entry.model_count).unwrap_or(0),
+                        i64::try_from(entry.tool_capable_count).unwrap_or(0),
+                    ],
+                )
+                .is_err()
+            {
+                return;
+            }
+        }
+        if transaction
+            .execute(
+                "INSERT INTO openbutler_state (key, value) VALUES ('catalog.fetched_at', ?1)
+                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                [&legacy.fetched_at],
+            )
+            .is_err()
+        {
+            return;
+        }
+        if transaction.commit().is_err() {
+            return;
         }
     }
+    let retired = path.with_file_name("catalog.ndjson.migrated");
+    let _ = std::fs::remove_file(&retired);
+    let _ = std::fs::rename(&path, retired);
+}
+
+/// One legacy line by its index slot — the byte reader the import
+/// replaces, kept for the one-shot read.
+fn legacy_line(data_dir: &Path, index: &CatalogIndex, entry: &CatalogEntry) -> Option<Vec<u8>> {
+    const JS_MAX_SAFE: u64 = 9_007_199_254_740_991;
+    if entry.offset > JS_MAX_SAFE || entry.length == 0 || entry.length > MAX_PROVIDER_LINE_BYTES {
+        return None;
+    }
+    let mut buffer = vec![0u8; entry.length as usize];
+    let mut file = fs::File::open(data_dir.join(CATALOG_FILE)).ok()?;
+    file.seek(SeekFrom::Start(index.body_start + entry.offset))
+        .ok()?;
+    file.read_exact(&mut buffer).ok()?;
+    Some(buffer)
 }
 
 /// Reads the header line and validates it against the file: a range that

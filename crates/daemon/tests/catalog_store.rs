@@ -94,12 +94,6 @@ fn payload_bytes() -> Vec<u8> {
     serde_json::to_vec(&payload()).unwrap()
 }
 
-/// The file's first line: the header, which is the index.
-fn header_json(dir: &Path) -> Value {
-    let text = std::fs::read_to_string(dir.join("catalog.ndjson")).unwrap();
-    serde_json::from_str(text.lines().next().unwrap()).unwrap()
-}
-
 /// The catalog-named files in a directory, sorted.
 fn names(dir: &Path) -> Vec<String> {
     let mut names: Vec<String> = std::fs::read_dir(dir)
@@ -119,21 +113,29 @@ fn snapshot_round_trip_keeps_every_shipped_field() {
     let entry = &index.entries["mock"];
     assert_eq!(entry.model_count, 2);
     assert_eq!(entry.tool_capable_count, 1);
-    assert!(
-        index.body_start > 0,
-        "the header ends where the provider lines begin"
+    assert_eq!(
+        index.body_start, 0,
+        "the store has no byte interior to address"
     );
-    let header = header_json(&dir);
-    assert_eq!(header["version"], 1, "the header names its layout");
-    assert_eq!(header["providers"]["mock"]["modelCount"], 2);
-    assert_eq!(header["providers"]["mock"]["toolCapableCount"], 1);
-    assert_eq!(names(&dir), ["catalog.ndjson"], "one file, nothing else");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("store open");
+    let stamp: String = connection
+        .query_row(
+            "SELECT value FROM openbutler_state WHERE key = 'catalog.fetched_at'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("freshness stamp");
+    assert_eq!(
+        stamp, index.fetched_at,
+        "the index carries the store's stamp"
+    );
+    assert!(names(&dir).is_empty(), "no catalog file at all");
 
     let (transport, calls) = failing();
     let store = CatalogStore::with_transport(&dir, transport);
-    assert!(store.is_loaded(), "the freshly written index is in hand");
+    assert!(store.is_loaded(), "the freshly published rows are in hand");
 
-    let provider = store.get_provider("mock").expect("byte-range read");
+    let provider = store.get_provider("mock").expect("stored line read");
     assert_eq!(provider.name.as_deref(), Some("Mock Provider"));
     assert_eq!(provider.npm.as_deref(), Some("@ai-sdk/mock"));
     assert_eq!(provider.api.as_deref(), Some("https://api.mock.dev/v1"));
@@ -190,10 +192,16 @@ fn snapshot_round_trip_keeps_every_shipped_field() {
 #[test]
 fn a_truncated_catalog_answers_unknown_not_absent() {
     let dir = temp_data_dir("catalog-truncated");
-    write_catalog_snapshot(&dir, &payload(), 1_700_000_000_000).unwrap();
-    // Keep the header, drop the body: its ranges now point past the end.
-    let text = std::fs::read_to_string(dir.join("catalog.ndjson")).unwrap();
-    let header = text.lines().next().unwrap().to_owned();
+    // A legacy header whose ranges point past the end of a missing body:
+    // the import validates the document exactly as the file store did
+    // and refuses it instead of trusting a catalog it cannot read.
+    let header = json!({
+        "version": 1,
+        "fetchedAt": "2026-11-24T00:00:00.000Z",
+        "providers": {
+            "mock": { "offset": 0, "length": 4096, "modelCount": 2, "toolCapableCount": 1 }
+        },
+    });
     std::fs::write(dir.join("catalog.ndjson"), format!("{header}\n")).unwrap();
 
     let (transport, _) = failing();
@@ -203,6 +211,10 @@ fn a_truncated_catalog_answers_unknown_not_absent() {
         "a header whose ranges overrun the file is not a catalog"
     );
     assert!(store.get_provider("mock").is_none());
+    assert!(
+        dir.join("catalog.corrupt").exists(),
+        "the unusable document quarantines instead of retrying forever"
+    );
 }
 
 #[test]
@@ -229,16 +241,15 @@ fn an_id_that_does_not_match_its_slot_is_unknown() {
 fn a_damaged_body_line_answers_unknown_but_the_listing_stands() {
     let dir = temp_data_dir("catalog-damaged-line");
     write_catalog_snapshot(&dir, &payload(), 1_700_000_000_000).unwrap();
-    // Keep the header and the line's length; make the line unparseable.
-    let header = header_json(&dir);
-    let length = header["providers"]["mock"]["length"].as_u64().unwrap() as usize;
-    let text = std::fs::read_to_string(dir.join("catalog.ndjson")).unwrap();
-    let first = text.lines().next().unwrap().to_owned();
-    std::fs::write(
-        dir.join("catalog.ndjson"),
-        format!("{first}\n{}", "x".repeat(length)),
-    )
-    .unwrap();
+    // Keep the row and its counts; make the line unparseable.
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    connection
+        .execute(
+            "UPDATE openbutler_catalog SET line = ?1 WHERE provider_id = 'mock'",
+            ["x".repeat(4096).as_str()],
+        )
+        .unwrap();
+    drop(connection);
 
     let (transport, _) = failing();
     let store = CatalogStore::with_transport(&dir, transport);
@@ -246,11 +257,14 @@ fn a_damaged_body_line_answers_unknown_but_the_listing_stands() {
         store.get_provider("mock").is_none(),
         "an unparseable line is unknown, not a crash"
     );
-    assert!(store.is_loaded(), "the header still describes a catalog");
+    assert!(
+        store.is_loaded(),
+        "the row's counts still describe a catalog"
+    );
     assert_eq!(
         store.list_provider_summaries().len(),
         1,
-        "the listing reads the header"
+        "the listing reads the count columns"
     );
 }
 
@@ -373,21 +387,73 @@ async fn a_fetch_overwrites_the_single_file_and_sweeps_the_old_layout() {
     assert_eq!(calls.load(Ordering::SeqCst), 1);
     assert!(store.is_loaded());
     assert_eq!(index.entries.len(), 1);
-    assert_eq!(
-        names(&dir),
-        ["catalog.ndjson"],
-        "one file, the old layout swept"
+    assert!(
+        names(&dir).is_empty(),
+        "no catalog file at all; layout swept"
     );
     assert!(store.get_provider("mock").is_some());
 
-    // The next fetch overwrites that same file.
+    // The next fetch replaces the rows wholesale.
     let (transport, _) = fake(Ok(payload_bytes()));
     let again = CatalogStore::with_transport(&dir, transport);
     again
         .get_index(&IndexOptions::at(now_ms() + 13 * 3_600_000))
         .await
         .expect("second fetch");
-    assert_eq!(names(&dir), ["catalog.ndjson"], "still one file");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1, "one row per provider, never a mixture");
+    assert!(names(&dir).is_empty(), "still no catalog file");
+}
+
+/// A legacy `catalog.ndjson` imports once on read: the header validates,
+/// the lines land as rows, the file retires with its bytes, and the next
+/// store reads from the rows without touching a file.
+#[test]
+fn a_legacy_document_imports_once_and_retires() {
+    let dir = temp_data_dir("catalog-legacy");
+    let body = "{\"id\":\"ghost\",\"name\":\"Ghost\",\"models\":{}}";
+    let header = json!({
+        "version": 1,
+        "fetchedAt": "2026-11-24T00:00:00.000Z",
+        "providers": {
+            "ghost": { "offset": 0, "length": body.len(), "modelCount": 0, "toolCapableCount": 0 }
+        },
+    });
+    std::fs::write(dir.join("catalog.ndjson"), format!("{header}\n{body}")).unwrap();
+
+    let (transport, _) = failing();
+    let store = CatalogStore::with_transport(&dir, transport);
+    assert!(store.is_loaded(), "the legacy document imports on read");
+    let provider = store.get_provider("ghost").expect("imported line");
+    assert_eq!(provider.name.as_deref(), Some("Ghost"));
+    assert!(
+        !dir.join("catalog.ndjson").exists(),
+        "the document is retired after import"
+    );
+    assert!(
+        dir.join("catalog.ndjson.migrated").exists(),
+        "the original bytes are preserved beside the store"
+    );
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    let count: i64 = connection
+        .query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(count, 1, "the provider lives in the store now");
+    drop(connection);
+
+    let (transport, _) = failing();
+    let fresh = CatalogStore::with_transport(&dir, transport);
+    assert!(
+        fresh.get_provider("ghost").is_some(),
+        "the next reader answers from the rows alone"
+    );
 }
 
 #[test]
@@ -472,4 +538,37 @@ fn get_model_and_price_follow_the_candidates() {
             .get_token_price("missing-provider", "mock-large")
             .is_none()
     );
+}
+
+/// The catalog lives in `openbutler.db`: a published snapshot lands as
+/// rows in `openbutler_catalog` and leaves no document beside it.
+#[test]
+fn a_published_catalog_lands_as_rows_and_leaves_no_document() {
+    let dir = temp_data_dir("catalog-rows");
+    write_catalog_snapshot(&dir, &payload(), now_ms()).expect("publish");
+
+    assert!(
+        !dir.join("catalog.ndjson").exists(),
+        "the ndjson document is gone"
+    );
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("store open");
+    let (models, tools): (i64, i64) = connection
+        .query_row(
+            "SELECT model_count, tool_capable_count FROM openbutler_catalog WHERE provider_id = 'mock'",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .expect("the provider is a row");
+    assert!(models >= 1, "mock carries models: {models}");
+    assert!(tools >= 1, "mock-large is tool capable: {tools}");
+
+    let line: String = connection
+        .query_row(
+            "SELECT line FROM openbutler_catalog WHERE provider_id = 'mock'",
+            [],
+            |row| row.get(0),
+        )
+        .expect("line");
+    let parsed: Value = serde_json::from_str(&line).expect("line parses");
+    assert_eq!(parsed["id"], "mock", "the id rides inside the line");
 }

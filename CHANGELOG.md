@@ -64,6 +64,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- The catalog moves into `openbutler.db` (`openbutler_catalog`, schema
+  7 → 8): one row per provider carries its normalized line and the index
+  counts, every fetch replaces the table in one transaction beside the
+  `catalog.fetched_at` freshness stamp (the staged rename's guarantee,
+  kept), reads address a row instead of a byte range, and the store
+  revision the memo and the derived view follow is `{fetchedAt}:{count}`
+  from the rows. A legacy `catalog.ndjson` imports once on read with its
+  header validated exactly as before and retires to
+  `catalog.ndjson.migrated`; an unreadable header quarantines to
+  `catalog.corrupt`. No catalog file is written anymore, and the
+  sweep still retires the old layout's leftovers.
 - The auto-review stores move into `openbutler.db` (`openbutler_denials`
   with the 50-cap keeping the newest, `openbutler_approvals` one-shot
   markers, schema 6 → 7): a recorded denial and an approval marker are

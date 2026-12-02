@@ -1,17 +1,17 @@
-//! Publishing the catalog: one file, overwritten by every fetch.
+//! Publishing the catalog: one transaction over `openbutler_catalog`.
 //!
-//! The file is staged beside itself and renamed into place, so a reader sees
-//! either the previous fetch or this one — never a mixture — and the
-//! directory never holds a second copy.
+//! Every fetch replaces the whole table in one transaction, so a reader
+//! sees either the previous fetch or this one — never a mixture — and the
+//! directory never holds a second copy. Legacy `catalog.*` files are swept
+//! after a successful publish.
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::io::Write;
 use std::path::Path;
 
 use serde_json::Value;
 
-use super::{CATALOG_FILE, CATALOG_FORMAT_VERSION, CatalogEntry, CatalogIndex};
+use super::{CATALOG_FILE, CatalogEntry, CatalogIndex};
 
 /// Writes the catalog as one file and returns the index a reader builds from
 /// its header line. The returned value is the same one the next read
@@ -32,18 +32,16 @@ pub fn write_catalog_snapshot(
     fs::create_dir_all(data_dir)
         .map_err(|error| format!("cannot create the catalog directory: {error}"))?;
 
-    // Bodies first: their offsets are relative to the first line after the
-    // header, so the header can be written once, without a second pass.
-    let mut body: Vec<u8> = Vec::new();
+    // Normalize first: one row per provider, with the counts the index
+    // (and its summaries) have always carried.
+    let mut rows: Vec<(String, String, i64, i64)> = Vec::new();
     let mut entries: BTreeMap<String, CatalogEntry> = BTreeMap::new();
     for (id, raw) in source {
         let Some(provider) = super::store::normalize_provider(id, raw) else {
             continue;
         };
-        let mut line = serde_json::to_string(&provider)
+        let line = serde_json::to_string(&provider)
             .map_err(|error| format!("cannot serialize provider {id}: {error}"))?;
-        line.push('\n');
-        let bytes = line.as_bytes();
         let models = provider.get("models").and_then(Value::as_object);
         let model_ids: Vec<&String> = models.map(|map| map.keys().collect()).unwrap_or_default();
         let tool_capable_count = model_ids
@@ -55,51 +53,61 @@ pub fn write_catalog_snapshot(
                     .and_then(Value::as_bool)
                     == Some(true)
             })
-            .count() as u64;
-        let offset = body.len() as u64;
-        body.extend_from_slice(bytes);
+            .count();
         entries.insert(
             id.to_owned(),
             CatalogEntry {
-                offset,
-                length: (bytes.len() - 1) as u64,
+                offset: 0,
+                length: line.len() as u64,
                 model_count: model_ids.len() as u64,
-                tool_capable_count,
+                tool_capable_count: tool_capable_count as u64,
             },
         );
+        rows.push((
+            id.to_owned(),
+            line,
+            model_ids.len() as i64,
+            tool_capable_count as i64,
+        ));
     }
 
     let fetched_at = iso_from_millis(fetched_at_ms);
-    let header = serde_json::json!({
-        "version": CATALOG_FORMAT_VERSION,
-        "fetchedAt": fetched_at,
-        "providers": entries,
-    });
-    let mut encoded = serde_json::to_string(&header)
-        .map_err(|error| format!("cannot serialize the catalog header: {error}"))?
-        .into_bytes();
-    encoded.push(b'\n');
 
-    let data_path = data_dir.join(CATALOG_FILE);
-    let staging = data_dir.join(format!("{CATALOG_FILE}.{}.tmp", uuid::Uuid::new_v4()));
-    let written = (|| -> std::io::Result<()> {
-        let mut handle = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&staging)?;
-        handle.write_all(&encoded)?;
-        handle.write_all(&body)?;
-        handle.sync_all()?;
-        drop(handle);
-        fs::rename(&staging, &data_path)
-    })();
-    let _ = fs::remove_file(&staging);
-    written.map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    // The staged rename's guarantee, kept: rows replace rows inside one
+    // transaction, and the freshness stamp lands with them.
+    let connection = crate::ledger::open_writable(data_dir)
+        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    transaction
+        .execute("DELETE FROM openbutler_catalog", [])
+        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    for (id, line, models, tools) in &rows {
+        transaction
+            .execute(
+                "INSERT INTO openbutler_catalog
+                 (provider_id, line, model_count, tool_capable_count)
+                 VALUES (?1, ?2, ?3, ?4)",
+                rusqlite::params![id, line, models, tools],
+            )
+            .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    }
+    transaction
+        .execute(
+            "INSERT INTO openbutler_state (key, value) VALUES ('catalog.fetched_at', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [&fetched_at],
+        )
+        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    transaction
+        .commit()
+        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
 
     sweep_leftovers(data_dir);
     Ok(CatalogIndex {
         fetched_at,
-        body_start: encoded.len() as u64,
+        body_start: 0,
         entries,
     })
 }
