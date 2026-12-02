@@ -77,6 +77,24 @@ async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
     base
 }
 
+/// A one-file bundle the production release ships: gzipped tar holding
+/// `openbutlerd` with the given bytes.
+fn daemon_bundle(content: &[u8]) -> Vec<u8> {
+    let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    {
+        let mut builder = tar::Builder::new(&mut encoder);
+        let mut header = tar::Header::new_gnu();
+        header.set_size(content.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, "openbutlerd", content)
+            .unwrap();
+        builder.finish().unwrap();
+    }
+    encoder.finish().unwrap()
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use sha2::{Digest, Sha256};
     let mut hasher = Sha256::new();
@@ -91,10 +109,10 @@ fn sha256_hex(bytes: &[u8]) -> String {
 #[tokio::test]
 async fn a_patch_release_is_downloaded_verified_and_staged() {
     let dir = temp_data_dir("update-patch");
-    let bundle = b"the new daemon bytes";
+    let bundle = daemon_bundle(b"the new daemon bytes");
     let wanted = asset_name("0.0.13");
-    let sums = format!("{}  {wanted}\n", sha256_hex(bundle));
-    let base = serve_release("v0.0.13", bundle, sums).await;
+    let sums = format!("{}  {wanted}\n", sha256_hex(&bundle));
+    let base = serve_release("v0.0.13", &bundle, sums).await;
 
     let outcome = check_once(&dir, "0.0.12", &base).await;
     let Outcome::Staged { version, staged } = outcome else {
@@ -102,8 +120,19 @@ async fn a_patch_release_is_downloaded_verified_and_staged() {
     };
     assert_eq!(version, "0.0.13");
     assert!(staged.is_file(), "the staged bundle exists");
+    let directory = staged.parent().unwrap();
+    let binary = directory.join("openbutlerd");
     assert!(
-        staged.parent().unwrap().join("manifest.json").is_file(),
+        binary.is_file(),
+        "the bundle is already extracted for `daemon update`"
+    );
+    assert_eq!(
+        std::fs::read(&binary).unwrap(),
+        b"the new daemon bytes",
+        "the extracted binary carries the new bytes"
+    );
+    assert!(
+        directory.join("manifest.json").is_file(),
         "the manifest names the digest and source"
     );
     // The inbox heard it exactly once, through the producer API.
@@ -199,6 +228,33 @@ async fn a_checksum_mismatch_stages_nothing() {
         openbutler_daemon::notifications::unread_count(&dir),
         0,
         "a bad download is not news"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_bundle_without_a_binary_stages_nothing() {
+    // The digest is right, but the archive carries no daemon binary:
+    // nothing extractable can ever be applied, so it never sits staged.
+    let dir = temp_data_dir("update-noexe");
+    let bundle = b"gzipped but not a bundle of this daemon";
+    let wanted = asset_name("0.0.13");
+    let sums = format!("{}  {wanted}\n", sha256_hex(bundle));
+    let base = serve_release("v0.0.13", bundle, sums).await;
+
+    let outcome = check_once(&dir, "0.0.12", &base).await;
+    assert!(
+        matches!(outcome, Outcome::Skipped(_)),
+        "an unextractable bundle is a quiet skip: {outcome:?}"
+    );
+    assert!(
+        !dir.join("updates").join("0.0.13").exists(),
+        "the staging directory is rolled back"
+    );
+    assert_eq!(
+        openbutler_daemon::notifications::unread_count(&dir),
+        0,
+        "a broken bundle is not news"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

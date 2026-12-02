@@ -14,6 +14,7 @@
 //! notification of a staged update dedupes per version, so the inbox
 //! says it once.
 
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -162,6 +163,41 @@ pub fn spawn(data_dir: PathBuf) {
     });
 }
 
+/// Extract the bundle's daemon binary beside the manifest: one file,
+/// `openbutlerd` (or `.exe`), the same ceiling as the download. An
+/// archive without it cannot be applied, so staging refuses.
+fn extract_binary(bundle: &[u8], directory: &Path) -> Result<PathBuf, String> {
+    let decoder = flate2::read::GzDecoder::new(bundle);
+    let mut archive = tar::Archive::new(decoder);
+    for entry in archive
+        .entries()
+        .map_err(|error| format!("archive entries: {error}"))?
+    {
+        let mut entry = entry.map_err(|error| format!("archive entry: {error}"))?;
+        let path = entry
+            .path()
+            .map_err(|error| format!("entry path: {error}"))?
+            .into_owned();
+        let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+            continue;
+        };
+        if name != "openbutlerd" && name != "openbutlerd.exe" {
+            continue;
+        }
+        let mut bytes = Vec::new();
+        entry
+            .read_to_end(&mut bytes)
+            .map_err(|error| format!("entry read: {error}"))?;
+        if bytes.len() as u64 > MAX_ASSET_BYTES {
+            return Err("extracted binary over the ceiling".to_owned());
+        }
+        let target = directory.join(name);
+        std::fs::write(&target, &bytes).map_err(|error| format!("extract write: {error}"))?;
+        return Ok(target);
+    }
+    Err("bundle carries no daemon binary".to_owned())
+}
+
 /// The staging home for a version: `<data>/updates/<version>/`.
 fn staging_dir(data_dir: &Path, version: &str) -> PathBuf {
     data_dir.join("updates").join(version)
@@ -255,12 +291,23 @@ pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outco
         let _ = std::fs::remove_file(&partial);
         return Outcome::Skipped("staged bytes failed re-verification".to_owned());
     }
-    if let Err(error) = std::fs::rename(&partial, &bundle_path) {
-        return Outcome::Skipped(format!("staging commit: {error}"));
-    }
+    let _ = std::fs::rename(&partial, &bundle_path);
+    // The bundle must open: an archive without a daemon binary cannot be
+    // applied, so it never sits staged.
+    let binary = match extract_binary(&bundle, &directory) {
+        Ok(binary) => binary,
+        Err(error) => {
+            let _ = std::fs::remove_dir_all(&directory);
+            return Outcome::Skipped(format!("extract {wanted}: {error}"));
+        }
+    };
     let manifest = serde_json::json!({
         "version": version,
         "asset": asset.name,
+        "binary": binary
+            .file_name()
+            .map(|name| name.to_string_lossy().into_owned())
+            .unwrap_or_default(),
         "sha256": expected,
         "source": asset.browser_download_url,
         "staged_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
