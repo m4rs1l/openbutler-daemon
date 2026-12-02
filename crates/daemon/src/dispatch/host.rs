@@ -164,6 +164,13 @@ impl DispatchState {
         self.role = role.to_owned();
     }
 
+    /// The capability keys this connection holds, sorted — the list the
+    /// status answer carries, so a client renders what it may see from the
+    /// host instead of guessing from the catalog.
+    pub fn capabilities(&self) -> Vec<String> {
+        self.capabilities.iter().cloned().collect()
+    }
+
     /// The capability set admission loaded; an empty set denies everything.
     pub fn set_capabilities(&mut self, capabilities: impl IntoIterator<Item = String>) {
         self.capabilities = capabilities.into_iter().collect();
@@ -645,6 +652,9 @@ impl Host {
             // its own, and compatibility is decided by the protocol version on
             // the wire, never by comparing these strings.
             build_id: Some(Some(version.to_owned())),
+            // Host is machine-wide and cannot know a connection's capability
+            // keys; the dispatch status arm injects them (connection-scoped).
+            capabilities: Vec::new(),
             lines,
         }
     }

@@ -259,6 +259,10 @@ fn route(
                     "notifications".to_owned(),
                     json!({ "unread": crate::notifications::unread_count(data_dir) }),
                 );
+                // The acting account's keys travel in the host's own
+                // answer: a client renders what it may see from here,
+                // never from a guess (an absent list = nothing visible).
+                object.insert("capabilities".to_owned(), json!(state.capabilities()));
             }
             success(request, payload)
         }

@@ -45,9 +45,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `That session belongs to another account.`; an admin and the host pipe
   keep the whole machine. The member's search window is scoped before
   paging, so its `total` counts its own rows.
+- The status answer carries the acting connection's capability keys
+  (`capabilities`), so a client knows what to hide: an action its account
+  may not run is not rendered at all (the Discord-style visibility rule),
+  while the gate itself stays the authority.
 
 ### Fixed
 
+- The capability refusal now reads `Permission denied.` — a short, neutral
+  line with no implementation vocabulary; which action was refused and
+  which key was missing stay in the audit record (`audit.refused`), the
+  diagnostic channel, never in the sentence shown to the user.
+- The provider refusal now reads as an action, not a mechanism: a session
+  with no model configured points at the setup wizard, a configured one
+  says this host cannot serve that provider — both sentences pinned.
 - The workspace sidecar fallback resolved one directory too low
   (`crates/sidecar`), so a boot without the packaged layout - a local
   build, a test run - spawned nothing and every one-shot run ended at

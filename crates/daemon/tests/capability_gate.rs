@@ -174,3 +174,41 @@ fn the_host_pipe_keeps_machine_authority() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn status_carries_the_acting_accounts_capability_keys() {
+    // The visibility contract: the host tells a client what its surface
+    // may show, so "the option is not there" starts with this list.
+    let dir = temp_data_dir("gate-status-caps");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("the admin row");
+    insert_member(&dir, "usr-MEMBER0001", "guest");
+    let host = Host::new();
+
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    let response = dispatch::handle(&host, &dir, &mut state, &request("status"));
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status answers for the member");
+    };
+    let mut caps: Vec<String> = result["capabilities"]
+        .as_array()
+        .expect("the key list rides along")
+        .iter()
+        .map(|value| value.as_str().expect("a key").to_owned())
+        .collect();
+    caps.sort();
+    assert_eq!(
+        caps,
+        [
+            "catalog.read",
+            "notifications",
+            "sessions.read",
+            "sessions.write",
+            "status.read"
+        ],
+        "the member's approved five, sorted"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
