@@ -93,6 +93,12 @@ pub fn asset_name(version: &str) -> String {
 async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
     let mut response = client
         .get(url)
+        // GitHub's API rejects a request without a non-empty User-Agent
+        // with 403; reqwest sends none by default, so state ours.
+        .header(
+            reqwest::header::USER_AGENT,
+            format!("openbutlerd/{}", env!("CARGO_PKG_VERSION")),
+        )
         .send()
         .await
         .map_err(|error| error.to_string())?;
@@ -293,6 +299,14 @@ fn staging_dir(data_dir: &Path, version: &str) -> PathBuf {
 /// One full check. `api_base` is the release index root - the test
 /// suite points it at a loopback server, production at GitHub.
 pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outcome {
+    // The switch short-circuits before any dial: retrieval off means the
+    // network is never touched, whatever the caller (background loop or
+    // the synchronized `daemon update`).
+    if let Ok(loaded) = crate::settings::load_settings(data_dir)
+        && !enabled(&loaded.store)
+    {
+        return Outcome::Disabled;
+    }
     let current_version = match parse_version(current) {
         Some(version) => version,
         None => return Outcome::Skipped(format!("running version {current:?} is not semver")),

@@ -45,6 +45,17 @@ async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
                 }
             }
             let request = String::from_utf8_lossy(&head);
+            // The real index enforces this: a request without a non-empty
+            // User-Agent gets 403 (measured against GitHub, 2026-12-03).
+            // The fake server enforces it too, so a client that forgets
+            // the header fails here instead of in production.
+            let has_user_agent = request.lines().any(|line| {
+                line.to_ascii_lowercase()
+                    .split_once(':')
+                    .is_some_and(|(name, value)| {
+                        name.trim() == "user-agent" && !value.trim().is_empty()
+                    })
+            });
             let path = request
                 .lines()
                 .next()
@@ -60,7 +71,9 @@ async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
                 "/sums" => ("text/plain", digest.clone().into_bytes()),
                 _ => ("text/plain", b"not found".to_vec()),
             };
-            let status = if path == "/" {
+            let status = if !has_user_agent {
+                "403 Forbidden"
+            } else if path == "/" {
                 "404 Not Found"
             } else {
                 "200 OK"
@@ -255,6 +268,29 @@ async fn a_bundle_without_a_binary_stages_nothing() {
         openbutler_daemon::notifications::unread_count(&dir),
         0,
         "a broken bundle is not news"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn the_switch_off_never_touches_the_network() {
+    // `config update off` must short-circuit before any request: the
+    // endpoint here is unreachable on purpose, so an outcome of
+    // `Disabled` proves no connection was ever attempted (a request
+    // would surface as Skipped - connection refused).
+    let dir = temp_data_dir("update-disabled");
+    std::fs::write(dir.join("settings.yaml"), "updateEnabled: false\n").unwrap();
+
+    let outcome = check_once(&dir, "0.0.12", "http://127.0.0.1:9").await;
+    assert_eq!(
+        outcome,
+        Outcome::Disabled,
+        "the switch off answers without dialing"
+    );
+    assert_eq!(
+        openbutler_daemon::notifications::unread_count(&dir),
+        0,
+        "a disabled retrieval is not news"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

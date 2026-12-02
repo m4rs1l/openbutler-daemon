@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The update check against the real release index: requests now carry a
+  `User-Agent` (GitHub's API answers 403 to one that is missing -
+  measured), and the retrieval switch short-circuits before any dial, so
+  `daemon update` with `updateEnabled: false` answers "Update retrieval is
+  off." without touching the network. The loopback test server now
+  enforces the same User-Agent rule, and the disabled path is pinned by
+  an unreachable endpoint (a dial would surface as connection refused).
+
 ## [0.0.14] - 2026-12-03
 
 ### Added
