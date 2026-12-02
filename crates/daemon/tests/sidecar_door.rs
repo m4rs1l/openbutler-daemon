@@ -472,3 +472,20 @@ async fn dropping_the_door_closes_stdin_and_the_child_exits() {
     // A clean shutdown that returns is the assertion: the EOF rule is the
     // portable orphan guard on every platform.
 }
+
+#[test]
+fn the_provider_refusal_reads_as_an_action_not_a_mechanism() {
+    // The door's own rule: the message names what happened, never how.
+    // An empty provider means nothing was chosen yet; a named one means
+    // this host cannot serve it - both point at the wizard.
+    let empty = openbutler_daemon::sidecar::DoorError::ProviderNotAllowed(String::new());
+    assert_eq!(
+        empty.to_string(),
+        "No model is configured for this session yet - run the setup wizard to choose one."
+    );
+    let named = openbutler_daemon::sidecar::DoorError::ProviderNotAllowed("mock".to_owned());
+    assert_eq!(
+        named.to_string(),
+        "This host cannot serve the `mock` provider - check the setup wizard."
+    );
+}

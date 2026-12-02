@@ -339,7 +339,7 @@ fn a_member_is_refused_the_account_surface() {
     member.set_capabilities(capabilities);
 
     let error = error_of(call(&host, &dir, &mut member, "user.list", json!({})));
-    assert_eq!(error, "Permission denied: user.list requires users.manage.");
+    assert_eq!(error, "Permission denied.");
 
     let _ = std::fs::remove_dir_all(&dir);
 }

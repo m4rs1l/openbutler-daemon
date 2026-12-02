@@ -82,10 +82,7 @@ fn a_member_runs_the_read_surface_and_is_refused_the_manage_surface() {
         &mut state,
         &request("settings.setup"),
     ));
-    assert_eq!(
-        error,
-        "Permission denied: settings.setup requires settings.manage."
-    );
+    assert_eq!(error, "Permission denied.");
 
     // The member may not read the audit chain either (logs.read is not
     // in its five) — its own matrix line:
@@ -96,7 +93,7 @@ fn a_member_runs_the_read_surface_and_is_refused_the_manage_surface() {
         &mut state,
         &request("audit.query"),
     ));
-    assert_eq!(error, "Permission denied: audit.query requires logs.read.");
+    assert_eq!(error, "Permission denied.");
 
     // The refusal itself is evidence, keyed to the account that asked —
     // read back through an admin connection (the owner's own surface).
@@ -137,7 +134,7 @@ fn an_unknown_remote_account_is_denied_everything() {
         &request("status"),
     ));
     assert_eq!(
-        error, "Permission denied: status requires status.read.",
+        error, "Permission denied.",
         "no role, no keys: every remote action denies"
     );
 

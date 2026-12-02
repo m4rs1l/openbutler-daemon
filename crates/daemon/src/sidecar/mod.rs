@@ -104,6 +104,19 @@ fn stderr_suffix(detail: &Option<String>) -> String {
     }
 }
 
+/// The refusal a caller reads for a provider the door will not run: an
+/// empty name means nothing was chosen yet, a named one that this host
+/// cannot serve it - both point at the wizard. The door's own contract is
+/// the rule: name what happened, never the internal mechanism.
+fn provider_error(provider: &str) -> String {
+    if provider.is_empty() {
+        "No model is configured for this session yet - run the setup wizard to choose one."
+            .to_owned()
+    } else {
+        format!("This host cannot serve the `{provider}` provider - check the setup wizard.")
+    }
+}
+
 /// Door-level refusals. The message is the contract where it surfaces
 /// to callers: it names what actually happened — never an internal
 /// mechanism ("queue", "handshake") that the reader cannot act on.
@@ -117,7 +130,7 @@ pub enum DoorError {
     },
     #[error("the model process speaks sidecar contract {got}, but this host needs {expected}")]
     ProtocolVersionMismatch { expected: u32, got: u32 },
-    #[error("the model process does not offer provider `{0}`")]
+    #[error("{}", provider_error(.0))]
     ProviderNotAllowed(String),
     #[error("the model process broke the wire contract: {0}")]
     ProtocolViolation(String),

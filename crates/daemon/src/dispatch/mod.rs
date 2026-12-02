@@ -231,14 +231,7 @@ fn route(
             "denied",
             "capability",
         );
-        return failure(
-            request,
-            format!(
-                "Permission denied: {} requires {}.",
-                entry.name,
-                entry.capability.as_str()
-            ),
-        );
+        return failure(request, "Permission denied.".to_owned());
     }
     // The view-only gate on the resolved action (L3497-3499): the flag
     // answers for every action - the legacy gate never asked which
