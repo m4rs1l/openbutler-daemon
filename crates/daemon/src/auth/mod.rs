@@ -6,14 +6,14 @@
 //! says yes or no.
 
 pub mod service;
-pub mod sessions;
 pub mod throttle;
-pub mod users;
 
+pub use crate::store::device_sessions::{
+    IssuedSession, SESSION_TTL_MS, SessionStore, SessionSummary, VerifiedSession,
+};
+pub use crate::store::users::{AccountSummary, MIN_PASSWORD_LENGTH, UserStore};
 pub use service::{AuthService, ClientSession, LoginFailure};
-pub use sessions::{IssuedSession, SessionStore, SessionSummary, VerifiedSession};
 pub use throttle::SignInGate;
-pub use users::{AccountSummary, MIN_PASSWORD_LENGTH, UserStore};
 /// Everything a credential operation can fail with. The messages are the
 /// fixed wordings, verbatim — they are part of the wire contract.
 #[derive(Debug, thiserror::Error)]

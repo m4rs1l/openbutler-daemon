@@ -24,7 +24,8 @@ use openbutler_protocol::envelope::js_length;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde_json::Value;
 
-use super::{AuthError, SessionStore, creation_stamp, now_ms};
+use super::device_sessions::SessionStore;
+use crate::auth::{AuthError, creation_stamp, now_ms};
 use crate::ledger;
 
 /// The shortest password the host accepts, in JS string length units.

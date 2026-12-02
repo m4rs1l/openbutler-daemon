@@ -11,7 +11,7 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use super::{AuthError, ct_eq, hex_encode, iso_from_ms};
+use crate::auth::{AuthError, ct_eq, hex_encode, iso_from_ms};
 use crate::ledger;
 
 const MIGRATION_KEY: &str = "device_sessions_migrated";

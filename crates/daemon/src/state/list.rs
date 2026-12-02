@@ -40,42 +40,27 @@ pub fn list_sessions(
             let _ = load_session(data_root, &id);
         }
     }
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_root) else {
-        return Ok(Vec::new());
-    };
-    let mut statement = connection
-        .prepare(
-            "SELECT session_id, project_json, title, preview, updated_at_ms,
-                    last_activity_at_ms, provider_id, model_id, workspace_root, has_user_message
-             FROM openbutler_sessions",
-        )
-        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok(SessionSummary {
-                running: None,
-                project: row
-                    .get::<_, Option<String>>(1)?
-                    .and_then(|json| serde_json::from_str(&json).ok()),
-                id: row.get(0)?,
-                title: row.get(2)?,
-                preview: row.get(3)?,
-                updated_at: iso_ms(row.get::<_, i64>(4)?),
-                last_activity_at: row.get::<_, Option<i64>>(5)?.map(iso_ms),
-                provider_id: row.get(6)?,
-                model_id: row.get(7)?,
-                workspace_root: row.get(8)?,
-            })
-            .map(|summary| (summary, row.get::<_, i64>(9).unwrap_or(0)))
-        })
+    let rows = crate::store::sessions::list_rows(data_root)
         .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
     let mut sessions = Vec::new();
     for row in rows {
-        let (summary, has_user) =
-            row.map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-        if summary.id == CUSTODIAN_SESSION_ID || has_user == 0 {
+        if row.id == CUSTODIAN_SESSION_ID || !row.has_user {
             continue;
         }
+        let summary = SessionSummary {
+            running: None,
+            project: row
+                .project_json
+                .and_then(|json| serde_json::from_str(&json).ok()),
+            id: row.id,
+            title: row.title,
+            preview: row.preview,
+            updated_at: iso_ms(row.updated_at_ms),
+            last_activity_at: row.last_activity_at_ms.map(iso_ms),
+            provider_id: row.provider_id,
+            model_id: row.model_id,
+            workspace_root: row.workspace_root,
+        };
         if !matches_filter(&summary, filter) {
             continue;
         }

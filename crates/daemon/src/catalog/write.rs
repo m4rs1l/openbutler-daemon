@@ -34,7 +34,7 @@ pub fn write_catalog_snapshot(
 
     // Normalize first: one row per provider, with the counts the index
     // (and its summaries) have always carried.
-    let mut rows: Vec<(String, String, i64, i64)> = Vec::new();
+    let mut rows: Vec<crate::store::catalog::CatalogRow> = Vec::new();
     let mut entries: BTreeMap<String, CatalogEntry> = BTreeMap::new();
     for (id, raw) in source {
         let Some(provider) = super::store::normalize_provider(id, raw) else {
@@ -63,46 +63,19 @@ pub fn write_catalog_snapshot(
                 tool_capable_count: tool_capable_count as u64,
             },
         );
-        rows.push((
-            id.to_owned(),
+        rows.push(crate::store::catalog::CatalogRow {
+            provider_id: id.to_owned(),
             line,
-            model_ids.len() as i64,
-            tool_capable_count as i64,
-        ));
+            model_count: model_ids.len() as i64,
+            tool_capable_count: tool_capable_count as i64,
+        });
     }
 
     let fetched_at = iso_from_millis(fetched_at_ms);
 
     // The staged rename's guarantee, kept: rows replace rows inside one
     // transaction, and the freshness stamp lands with them.
-    let connection = crate::ledger::open_writable(data_dir)
-        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
-    transaction
-        .execute("DELETE FROM openbutler_catalog", [])
-        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
-    for (id, line, models, tools) in &rows {
-        transaction
-            .execute(
-                "INSERT INTO openbutler_catalog
-                 (provider_id, line, model_count, tool_capable_count)
-                 VALUES (?1, ?2, ?3, ?4)",
-                rusqlite::params![id, line, models, tools],
-            )
-            .map_err(|error| format!("cannot publish the catalog: {error}"))?;
-    }
-    transaction
-        .execute(
-            "INSERT INTO openbutler_state (key, value) VALUES ('catalog.fetched_at', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            [&fetched_at],
-        )
-        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
-    transaction
-        .commit()
-        .map_err(|error| format!("cannot publish the catalog: {error}"))?;
+    crate::store::catalog::publish(data_dir, &rows, &fetched_at)?;
 
     sweep_leftovers(data_dir);
     Ok(CatalogIndex {

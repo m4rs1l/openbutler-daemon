@@ -26,9 +26,9 @@ use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, watch};
 
-use crate::auth::sessions::expires_at_iso;
 use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, Host};
+use crate::store::device_sessions::expires_at_iso;
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
 const MAX_QUEUED_OUTPUT_BYTES: usize = 32 * 1024 * 1024;

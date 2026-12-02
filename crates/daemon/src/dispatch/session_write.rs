@@ -233,15 +233,9 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path, owner_user_id: &str) ->
     let now = now_iso();
     let id = crate::id::SESSION.mint();
     if !owner_user_id.is_empty() {
-        // Ownership is fail-closed: a stamp that cannot be written leaves
-        // the chat unowned (admin-only visibility), never wrongly visible.
-        if let Ok(connection) = crate::ledger::open_writable(data_dir) {
-            let _ = connection.execute(
-                "INSERT OR IGNORE INTO session_owners (session_id, user_id, created_at_ms)
-                 VALUES (?1, ?2, ?3)",
-                rusqlite::params![id, owner_user_id, crate::ledger::now_ms()],
-            );
-        }
+        // Ownership is fail-closed (the repository swallows a failed
+        // stamp): the chat stays unowned, never wrongly visible.
+        crate::store::sessions::stamp_owner(data_dir, &id, owner_user_id);
     }
     // A session that names no directory works in its own scratch: disposable,
     // dated, and never shared with another session.

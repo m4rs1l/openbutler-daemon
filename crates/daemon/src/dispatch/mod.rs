@@ -1208,19 +1208,11 @@ fn owned_session_ids(
     if state.is_admin() {
         return None;
     }
-    let empty = std::collections::HashSet::new();
-    let Ok(connection) = rusqlite::Connection::open(crate::ledger::db_path(data_dir)) else {
-        return Some(empty);
-    };
-    let Ok(mut statement) =
-        connection.prepare("SELECT session_id FROM session_owners WHERE user_id = ?1")
-    else {
-        return Some(empty);
-    };
-    let Ok(rows) = statement.query_map([state.user()], |row| row.get::<_, String>(0)) else {
-        return Some(empty);
-    };
-    Some(rows.filter_map(Result::ok).collect())
+    Some(
+        crate::store::sessions::owned_session_ids(data_dir, state.user())
+            .into_iter()
+            .collect(),
+    )
 }
 
 /// One admin action into the audit chain. Evidence is best-effort at

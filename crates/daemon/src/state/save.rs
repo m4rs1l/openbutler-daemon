@@ -157,15 +157,7 @@ fn save_session_unlocked(
 
     // Rows replace rows inside one transaction: entries delete + insert
     // can never land half a transcript.
-    let connection = crate::ledger::open_writable(data_root)
-        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-    super::record::insert_session_rows(&transaction, &recomputed)
-        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-    transaction
-        .commit()
+    crate::store::sessions::replace(data_root, &recomputed)
         .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
     Ok(SaveOutcome::Written(recomputed.meta.id))
 }

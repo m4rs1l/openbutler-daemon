@@ -395,106 +395,11 @@ fn data_root_of(path: &Path) -> Option<&Path> {
     path.parent()?.parent()?.parent()
 }
 
-/// RFC3339 stamp → epoch millis; `0` when absent or unparseable (an
-/// ordering value, not a claim about the moment).
-fn stamp_ms(iso: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|moment| moment.timestamp_millis())
-        .unwrap_or(0)
-}
-
 /// Epoch millis → the legacy stamp shape (`2026-01-02T00:00:00.000Z`).
 pub(crate) fn iso_ms(millis: i64) -> String {
     chrono::DateTime::from_timestamp_millis(millis)
         .map(|moment| moment.to_rfc3339_opts(chrono::SecondsFormat::Millis, true))
         .unwrap_or_default()
-}
-
-/// One record's rows: the meta columns the picker reads, the full meta as
-/// JSON (the round-trip carrier), the conversation arrays, and the entry
-/// rows in order. Used by the save path and the legacy import alike —
-/// the recompute contract stays with the save path, an import carries the
-/// fields the old writer already recomputed.
-pub(crate) fn insert_session_rows(
-    connection: &rusqlite::Connection,
-    record: &SessionRecord,
-) -> Result<(), String> {
-    // The denormalised contract lives in one place: `derive_meta` trusts
-    // the record's own fields and derives only what the record predates
-    // — the header read and the rows alike. A header that says "draft"
-    // stays a draft even when its entries carry a user turn.
-    let meta = &derive_meta(record.meta.clone(), &record.entries);
-    let has_user = meta.has_user_message.unwrap_or_default();
-    let preview = meta.preview.clone().unwrap_or_default();
-    let meta_json = serde_json::to_string(meta).map_err(|error| error.to_string())?;
-    let conversation =
-        serde_json::to_string(&record.conversation).map_err(|error| error.to_string())?;
-    let archive = record
-        .conversation_archive
-        .as_ref()
-        .map(|archive| serde_json::to_string(archive).map_err(|error| error.to_string()))
-        .transpose()?;
-    let project = meta
-        .project
-        .as_ref()
-        .map(|project| serde_json::to_string(project).map_err(|error| error.to_string()))
-        .transpose()?;
-    connection
-        .execute(
-            "INSERT INTO openbutler_sessions
-             (session_id, workspace_root, project_json, title, preview, provider_id, model_id,
-              has_user_message, created_at_ms, updated_at_ms, last_activity_at_ms,
-              meta_json, conversation_json, conversation_archive_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
-             ON CONFLICT(session_id) DO UPDATE SET
-                workspace_root = excluded.workspace_root,
-                project_json = excluded.project_json,
-                title = excluded.title,
-                preview = excluded.preview,
-                provider_id = excluded.provider_id,
-                model_id = excluded.model_id,
-                has_user_message = excluded.has_user_message,
-                created_at_ms = excluded.created_at_ms,
-                updated_at_ms = excluded.updated_at_ms,
-                last_activity_at_ms = excluded.last_activity_at_ms,
-                meta_json = excluded.meta_json,
-                conversation_json = excluded.conversation_json,
-                conversation_archive_json = excluded.conversation_archive_json",
-            rusqlite::params![
-                meta.id,
-                meta.workspace_root,
-                project,
-                meta.title,
-                preview,
-                meta.provider_id,
-                meta.model_id,
-                i32::from(has_user),
-                stamp_ms(&meta.created_at),
-                stamp_ms(&meta.updated_at),
-                meta.last_activity_at.as_deref().map(stamp_ms),
-                meta_json,
-                conversation,
-                archive,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    connection
-        .execute(
-            "DELETE FROM openbutler_session_entries WHERE session_id = ?1",
-            [&meta.id],
-        )
-        .map_err(|error| error.to_string())?;
-    for (position, entry) in record.entries.iter().enumerate() {
-        let json = serde_json::to_string(entry).map_err(|error| error.to_string())?;
-        connection
-            .execute(
-                "INSERT INTO openbutler_session_entries (session_id, position, entry_json)
-                 VALUES (?1, ?2, ?3)",
-                rusqlite::params![meta.id, position as i64, json],
-            )
-            .map_err(|error| error.to_string())?;
-    }
-    Ok(())
 }
 
 /// A record by id: a legacy file beside the store imports once first
@@ -505,76 +410,22 @@ pub fn load_session(data_root: &Path, id: &str) -> Option<SessionRecord> {
         .ok()?
         .join(format!("{id}.json"));
     import_legacy_session(data_root, id, &file);
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_root) else {
-        return None;
-    };
-    let (meta_json, conversation_json, archive_json): (String, String, Option<String>) =
-        match connection.query_row(
-            "SELECT meta_json, conversation_json, conversation_archive_json
-             FROM openbutler_sessions WHERE session_id = ?1",
-            [id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        ) {
-            Ok(row) => row,
-            Err(_) => {
-                return None;
-            }
-        };
-    let meta: SessionMeta = match serde_json::from_str(&meta_json) {
-        Ok(meta) => meta,
-        Err(_) => {
-            return None;
-        }
-    };
+    let stored = crate::store::sessions::fetch(data_root, id)?;
+    let meta: SessionMeta = serde_json::from_str(&stored.meta_json).ok()?;
     if meta.id != id {
         return None;
     }
-    // The file-era bound, measured across the transcript rows.
-    match connection.query_row(
-        "SELECT COALESCE(SUM(LENGTH(entry_json)), 0) FROM openbutler_session_entries
-         WHERE session_id = ?1",
-        [id],
-        |row| row.get::<_, i64>(0),
-    ) {
-        Ok(bytes) => {
-            if u64::try_from(bytes).unwrap_or(u64::MAX) > FULL_READ_LIMIT_BYTES {
-                return None;
-            }
-        }
-        Err(_) => {
-            return None;
-        }
-    }
-    let conversation: Vec<Value> = match serde_json::from_str(&conversation_json) {
-        Ok(conversation) => conversation,
-        Err(_) => {
-            return None;
-        }
-    };
-    let conversation_archive = match archive_json
+    let conversation: Vec<Value> = serde_json::from_str(&stored.conversation_json).ok()?;
+    let conversation_archive = stored
+        .conversation_archive_json
         .map(|text| serde_json::from_str::<Vec<Value>>(&text))
         .transpose()
-    {
-        Ok(archive) => archive,
-        Err(_) => {
-            return None;
-        }
-    };
-    let mut statement = connection
-        .prepare(
-            "SELECT entry_json FROM openbutler_session_entries
-             WHERE session_id = ?1 ORDER BY position",
-        )
-        .ok()?;
-    let rows = statement
-        .query_map([id], |row| row.get::<_, String>(0))
         .ok()?;
     let mut entries = Vec::new();
-    for row in rows {
-        let json = row.ok()?;
+    for json in stored.entry_jsons {
         entries.push(serde_json::from_str(&json).ok()?);
     }
-    (meta.id == id).then_some(SessionRecord {
+    Some(SessionRecord {
         meta,
         entries,
         conversation,
@@ -591,20 +442,9 @@ fn import_legacy_session(data_root: &Path, id: &str, file: &Path) {
     if !is_regular_file(file) {
         return;
     }
-    // Writable first: a store that does not exist yet is created here,
-    // exactly as the schedules import creates its own (one-shot, only
-    // because a legacy document is present).
-    let Ok(connection) = crate::ledger::open_writable(data_root) else {
-        return;
-    };
-    let already: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM openbutler_sessions WHERE session_id = ?1",
-            [id],
-            |row| row.get(0),
-        )
-        .unwrap_or(0);
-    if already > 0 {
+    // The count answers zero without a store; the import below creates
+    // it (one-shot, only because a legacy document is present).
+    if crate::store::sessions::count_rows(data_root, id) > 0 {
         let _ = std::fs::rename(file, file.with_file_name(format!("{id}.json.migrated")));
         return;
     }
@@ -632,16 +472,7 @@ fn import_legacy_session(data_root: &Path, id: &str, file: &Path) {
         let _ = fs::rename(file, aside);
         return;
     }
-    let Ok(connection) = crate::ledger::open_writable(data_root) else {
-        return;
-    };
-    let Ok(transaction) = connection.unchecked_transaction() else {
-        return;
-    };
-    if insert_session_rows(&transaction, &record).is_err() {
-        return;
-    }
-    if transaction.commit().is_err() {
+    if !crate::store::sessions::import_tx(data_root, &record) {
         return;
     }
     let retired = file.with_file_name(format!("{id}.json.migrated"));
@@ -657,18 +488,7 @@ pub fn session_exists(data_root: &Path, id: &str) -> bool {
     {
         return true;
     }
-    crate::ledger::open_readonly(data_root)
-        .ok()
-        .flatten()
-        .is_some_and(|connection| {
-            connection
-                .query_row(
-                    "SELECT 1 FROM openbutler_sessions WHERE session_id = ?1",
-                    [id],
-                    |row| row.get::<_, i64>(0),
-                )
-                .is_ok()
-        })
+    crate::store::sessions::row_exists(data_root, id)
 }
 
 // --- Denormalised-field derivation (the preview helpers) ---------------------

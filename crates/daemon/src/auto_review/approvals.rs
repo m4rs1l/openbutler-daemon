@@ -21,7 +21,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 /// How many denials are kept; the oldest fall off the end.
-const MAX_DENIALS: usize = 50;
+pub(crate) const MAX_DENIALS: usize = 50;
 /// The version both files carry.
 const VERSION: u32 = 1;
 
@@ -102,82 +102,27 @@ fn approvals_path(data_dir: &Path) -> PathBuf {
 /// overflow falling off the end share one transaction.
 pub fn record_denial(data_dir: &Path, denial: Denial) -> Result<(), String> {
     import_denials_once(data_dir);
-    let connection = crate::ledger::open_writable(data_dir).map_err(|error| error.to_string())?;
-    let transaction = connection
-        .unchecked_transaction()
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            "INSERT INTO openbutler_denials
-             (fingerprint, tool, input_preview, workspace, reason, denied_at_ms)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            rusqlite::params![
-                denial.fingerprint,
-                denial.tool,
-                denial.input_preview,
-                denial.workspace,
-                denial.reason,
-                denial.denied_at_ms,
-            ],
-        )
-        .map_err(|error| error.to_string())?;
-    transaction
-        .execute(
-            "DELETE FROM openbutler_denials
-             WHERE id NOT IN (SELECT id FROM openbutler_denials ORDER BY id DESC LIMIT ?1)",
-            [MAX_DENIALS as i64],
-        )
-        .map_err(|error| error.to_string())?;
-    transaction.commit().map_err(|error| error.to_string())
+    crate::store::review::record_denial(data_dir, &denial)
 }
 
 /// The remembered denials, oldest first.
 pub fn list_denials(data_dir: &Path) -> Vec<Denial> {
     import_denials_once(data_dir);
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
-        return Vec::new();
-    };
-    let Ok(mut statement) = connection.prepare(
-        "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms
-         FROM openbutler_denials ORDER BY id",
-    ) else {
-        return Vec::new();
-    };
-    let Ok(rows) = statement.query_map([], denial_row) else {
-        return Vec::new();
-    };
-    rows.filter_map(Result::ok).collect()
+    crate::store::review::list_denials(data_dir)
 }
 
 /// Marks the denial at `index` (1-based, as the list prints it) approved once.
 /// Returns the denial so the caller can say what was approved.
 pub fn approve_denial(data_dir: &Path, index: usize) -> Result<Denial, String> {
     import_denials_once(data_dir);
-    let connection = crate::ledger::open_writable(data_dir).map_err(|error| error.to_string())?;
     let offset = i64::try_from(index.saturating_sub(1)).unwrap_or(i64::MAX);
-    let denial = match connection.query_row(
-        "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms
-         FROM openbutler_denials ORDER BY id LIMIT 1 OFFSET ?1",
-        [offset],
-        denial_row,
-    ) {
-        Ok(denial) => denial,
-        Err(rusqlite::Error::QueryReturnedNoRows) => {
-            return Err(format!(
-                "There is no denial {index}. List them with `openbutler approve`."
-            ));
-        }
-        Err(error) => return Err(error.to_string()),
+    let Some(denial) = crate::store::review::denial_at(data_dir, offset)? else {
+        return Err(format!(
+            "There is no denial {index}. List them with `openbutler approve`."
+        ));
     };
     import_approvals_once(data_dir);
-    // One statement, one marker: `INSERT OR IGNORE` keeps an idempotent
-    // approval beside a denial list that may repeat a fingerprint.
-    connection
-        .execute(
-            "INSERT OR IGNORE INTO openbutler_approvals (fingerprint) VALUES (?1)",
-            [&denial.fingerprint],
-        )
-        .map_err(|error| error.to_string())?;
+    crate::store::review::mark_approval(data_dir, &denial.fingerprint)?;
     Ok(denial)
 }
 
@@ -185,53 +130,14 @@ pub fn approve_denial(data_dir: &Path, index: usize) -> Result<Denial, String> {
 /// this once, and the next attempt needs a fresh approval.
 pub fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
     import_approvals_once(data_dir);
-    let Ok(connection) = crate::ledger::open_writable(data_dir) else {
-        return false;
-    };
-    let Ok(transaction) = connection.unchecked_transaction() else {
-        return false;
-    };
-    let removed = match transaction.execute(
-        "DELETE FROM openbutler_approvals WHERE fingerprint = ?1",
-        [fingerprint],
-    ) {
-        Ok(removed) => removed,
-        Err(_) => return false,
-    };
-    if removed == 0 {
-        return false;
-    }
-    // The marker stays consumed only if the store says so: a failed
-    // commit rolls back, so a store error answers "no approval".
-    transaction.commit().is_ok()
+    crate::store::review::consume_approval(data_dir, fingerprint)
 }
 
 /// Whether a marker is waiting for this fingerprint, without taking it: the
 /// step review skips a call whose marker the loop will lift exactly once.
 pub fn has_approval(data_dir: &Path, fingerprint: &str) -> bool {
     import_approvals_once(data_dir);
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
-        return false;
-    };
-    connection
-        .query_row(
-            "SELECT 1 FROM openbutler_approvals WHERE fingerprint = ?1",
-            [fingerprint],
-            |row| row.get::<_, i64>(0),
-        )
-        .is_ok()
-}
-
-/// One row, one denial.
-fn denial_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Denial> {
-    Ok(Denial {
-        fingerprint: row.get(0)?,
-        tool: row.get(1)?,
-        input_preview: row.get(2)?,
-        workspace: row.get(3)?,
-        reason: row.get(4)?,
-        denied_at_ms: row.get(5)?,
-    })
+    crate::store::review::has_approval(data_dir, fingerprint)
 }
 
 /// One legacy document per store: parsed with the version check, landed
@@ -254,45 +160,9 @@ fn import_denials_once(data_dir: &Path) {
         quarantine(&path);
         return;
     }
-    let Ok(connection) = crate::ledger::open_writable(data_dir) else {
-        return;
-    };
-    let Ok(count) = connection.query_row("SELECT COUNT(*) FROM openbutler_denials", [], |row| {
-        row.get::<_, i64>(0)
-    }) else {
-        return;
-    };
-    if count == 0 {
-        let Ok(transaction) = connection.unchecked_transaction() else {
-            return;
-        };
-        for denial in &file.denials {
-            if insert_denial(&transaction, denial).is_err() {
-                return;
-            }
-        }
-        if transaction.commit().is_err() {
-            return;
-        }
+    if crate::store::review::ensure_denials(data_dir, &file.denials) {
+        retire(&path);
     }
-    retire(&path);
-}
-
-fn insert_denial(connection: &rusqlite::Connection, denial: &Denial) -> rusqlite::Result<()> {
-    connection.execute(
-        "INSERT INTO openbutler_denials
-         (fingerprint, tool, input_preview, workspace, reason, denied_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        rusqlite::params![
-            denial.fingerprint,
-            denial.tool,
-            denial.input_preview,
-            denial.workspace,
-            denial.reason,
-            denial.denied_at_ms,
-        ],
-    )?;
-    Ok(())
 }
 
 /// The approvals twin of the denials import (same rules, marker rows).
@@ -312,34 +182,9 @@ fn import_approvals_once(data_dir: &Path) {
         quarantine(&path);
         return;
     }
-    let Ok(connection) = crate::ledger::open_writable(data_dir) else {
-        return;
-    };
-    let Ok(count) = connection.query_row("SELECT COUNT(*) FROM openbutler_approvals", [], |row| {
-        row.get::<_, i64>(0)
-    }) else {
-        return;
-    };
-    if count == 0 {
-        let Ok(transaction) = connection.unchecked_transaction() else {
-            return;
-        };
-        for fingerprint in &file.approved {
-            if transaction
-                .execute(
-                    "INSERT OR IGNORE INTO openbutler_approvals (fingerprint) VALUES (?1)",
-                    [fingerprint],
-                )
-                .is_err()
-            {
-                return;
-            }
-        }
-        if transaction.commit().is_err() {
-            return;
-        }
+    if crate::store::review::ensure_approvals(data_dir, &file.approved) {
+        retire(&path);
     }
-    retire(&path);
 }
 
 fn quarantine(path: &Path) {
@@ -426,14 +271,7 @@ mod tests {
         let dir = dir("db-denials");
         record_denial(&dir, denial("execute_command", "echo x")).unwrap();
         assert!(!dir.join("auto-review-denials.json").exists());
-
-        let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
-        let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM openbutler_denials", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 1, "the denial is a row now");
+        assert_eq!(list_denials(&dir).len(), 1, "the denial is a row now");
     }
 
     /// A legacy denials document imports once on read: rows land, the file
@@ -452,14 +290,6 @@ mod tests {
         assert_eq!(list_denials(&dir), vec![entry.clone()]);
         assert!(!dir.join("auto-review-denials.json").exists());
         assert!(dir.join("auto-review-denials.migrated").exists());
-
-        let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
-        let count: i64 = connection
-            .query_row("SELECT COUNT(*) FROM openbutler_denials", [], |row| {
-                row.get(0)
-            })
-            .unwrap();
-        assert_eq!(count, 1);
     }
 
     /// A corrupt legacy document is quarantined on import, never trusted:

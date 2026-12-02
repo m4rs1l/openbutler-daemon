@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Barrier};
 
 use argon2::password_hash::PasswordHasher;
-use openbutler_daemon::auth::sessions::SESSION_TTL_MS;
+use openbutler_daemon::auth::SESSION_TTL_MS;
 use openbutler_daemon::auth::throttle::{MAX_SIGN_IN_FAILURES, SIGN_IN_LOCK_MS};
 use openbutler_daemon::auth::{AuthError, SessionStore, SignInGate, UserStore};
 use rusqlite::Connection;

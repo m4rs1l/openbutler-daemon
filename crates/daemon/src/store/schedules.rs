@@ -1,0 +1,72 @@
+//! The schedule repository: every statement against `openbutler_schedules`.
+//! The domain owns the document rules, the trigger semantics and the
+//! refusal messages; this module turns `ScheduleRow`s into rows and back.
+
+use std::path::Path;
+
+use crate::state::schedules::{ScheduleError, ScheduleRow};
+
+/// How many rows the store carries — zero when no store exists yet, so
+/// the import can ask before one has been created.
+pub(crate) fn count(data_dir: &Path) -> Result<usize, ScheduleError> {
+    let Some(connection) = crate::ledger::open_readonly(data_dir)? else {
+        return Ok(0);
+    };
+    let count: i64 =
+        connection.query_row("SELECT COUNT(*) FROM openbutler_schedules", [], |row| {
+            row.get(0)
+        })?;
+    Ok(usize::try_from(count).unwrap_or(0))
+}
+
+/// Write the whole list: rows replace rows inside one transaction, so a
+/// partial list never exists. A missing store is created here.
+pub(crate) fn replace(data_dir: &Path, schedules: &[ScheduleRow]) -> Result<(), ScheduleError> {
+    let connection = crate::ledger::open_writable(data_dir)?;
+    let transaction = connection.unchecked_transaction()?;
+    transaction.execute("DELETE FROM openbutler_schedules", [])?;
+    for row in schedules {
+        transaction.execute(
+            "INSERT INTO openbutler_schedules
+             (schedule_id, position, name, enabled, workspace_root, origin_session_id, instruction, trigger_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            rusqlite::params![
+                row.id,
+                row.position,
+                row.name,
+                i32::from(row.enabled),
+                row.workspace_root,
+                row.origin_session_id,
+                row.instruction,
+                row.trigger_json,
+            ],
+        )?;
+    }
+    transaction.commit()?;
+    Ok(())
+}
+
+/// Every stored row in list order — raw columns, no interpretation. A
+/// missing store answers an empty list.
+pub(crate) fn read_all(data_dir: &Path) -> Result<Vec<ScheduleRow>, ScheduleError> {
+    let Some(connection) = crate::ledger::open_readonly(data_dir)? else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection.prepare(
+        "SELECT position, schedule_id, name, enabled, workspace_root, origin_session_id, instruction, trigger_json
+         FROM openbutler_schedules ORDER BY position",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(ScheduleRow {
+            position: row.get(0)?,
+            id: row.get(1)?,
+            name: row.get(2)?,
+            enabled: row.get::<_, i64>(3)? != 0,
+            workspace_root: row.get(4)?,
+            origin_session_id: row.get(5)?,
+            instruction: row.get(6)?,
+            trigger_json: row.get(7)?,
+        })
+    })?;
+    Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)
+}

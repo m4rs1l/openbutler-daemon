@@ -196,17 +196,7 @@ impl CatalogStore {
             if inner.index.is_none() {
                 return 0;
             }
-            let Ok(Some(connection)) = crate::ledger::open_readonly(&inner.data_dir) else {
-                return 0;
-            };
-            connection
-                .query_row(
-                    "SELECT COALESCE(SUM(LENGTH(line)), 0) FROM openbutler_catalog",
-                    [],
-                    |row| row.get::<_, i64>(0),
-                )
-                .map(|bytes| u64::try_from(bytes).unwrap_or(0))
-                .unwrap_or(0)
+            crate::store::catalog::total_bytes(&inner.data_dir)
         })
     }
 
@@ -236,16 +226,7 @@ pub(crate) fn ensured_provider(inner: &mut Inner, provider_id: &str) -> Option<C
 /// it is filed under.
 fn provider_from_store(inner: &Inner, provider_id: &str) -> Option<CatalogProvider> {
     inner.index.as_ref()?;
-    let Ok(Some(connection)) = crate::ledger::open_readonly(&inner.data_dir) else {
-        return None;
-    };
-    let line: String = connection
-        .query_row(
-            "SELECT line FROM openbutler_catalog WHERE provider_id = ?1",
-            [provider_id],
-            |row| row.get(0),
-        )
-        .ok()?;
+    let line = crate::store::catalog::provider_line(&inner.data_dir, provider_id)?;
     if line.len() > MAX_PROVIDER_LINE_BYTES as usize {
         return None;
     }
@@ -290,56 +271,22 @@ pub(crate) fn current_revision(data_dir: &Path) -> Option<String> {
 /// The two facts every catalog read agrees on: the freshness stamp and
 /// the row count. `None` when there is no store yet (reads never create).
 fn db_revision(data_dir: &Path) -> Option<(String, i64)> {
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
-        return None;
-    };
-    let fetched_at: String = connection
-        .query_row(
-            "SELECT value FROM openbutler_state WHERE key = 'catalog.fetched_at'",
-            [],
-            |row| row.get(0),
-        )
-        .ok()?;
-    let count: i64 = connection
-        .query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
-            row.get(0)
-        })
-        .ok()?;
-    Some((fetched_at, count))
+    crate::store::catalog::revision_parts(data_dir)
 }
 
 /// The committed index from the rows: the summary columns become the
 /// index facts, and no read walks a byte interior anymore.
 fn index_from_rows(data_dir: &Path, fetched_at: String) -> Option<CatalogIndex> {
-    let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
-        return None;
-    };
-    let mut statement = connection
-        .prepare(
-            "SELECT provider_id, LENGTH(line), model_count, tool_capable_count
-             FROM openbutler_catalog ORDER BY provider_id",
-        )
-        .ok()?;
-    let rows = statement
-        .query_map([], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-            ))
-        })
-        .ok()?;
+    let rows = crate::store::catalog::summary_rows(data_dir)?;
     let mut entries = BTreeMap::new();
     for row in rows {
-        let (id, length, models, tools) = row.ok()?;
         entries.insert(
-            id,
+            row.provider_id,
             CatalogEntry {
                 offset: 0,
-                length: u64::try_from(length).unwrap_or(0),
-                model_count: u64::try_from(models).unwrap_or(0),
-                tool_capable_count: u64::try_from(tools).unwrap_or(0),
+                length: u64::try_from(row.length).unwrap_or(0),
+                model_count: u64::try_from(row.model_count).unwrap_or(0),
+                tool_capable_count: u64::try_from(row.tool_capable_count).unwrap_or(0),
             },
         );
     }
@@ -368,18 +315,8 @@ fn import_legacy_once(data_dir: &Path) {
         let _ = std::fs::rename(&path, aside);
         return;
     };
-    let Ok(connection) = crate::ledger::open_writable(data_dir) else {
-        return;
-    };
-    let Ok(count) = connection.query_row("SELECT COUNT(*) FROM openbutler_catalog", [], |row| {
-        row.get::<_, i64>(0)
-    }) else {
-        return;
-    };
-    if count == 0 {
-        let Ok(transaction) = connection.unchecked_transaction() else {
-            return;
-        };
+    if !crate::store::catalog::rows_present(data_dir) {
+        let mut rows: Vec<crate::store::catalog::CatalogRow> = Vec::new();
         for (id, entry) in &legacy.entries {
             // A line that does not read or parse was unaskable before the
             // import too (per-provider `None`); it stays out of the store
@@ -399,34 +336,14 @@ fn import_legacy_once(data_dir: &Path) {
             let Ok(line) = serde_json::to_string(&provider) else {
                 continue;
             };
-            if transaction
-                .execute(
-                    "INSERT INTO openbutler_catalog
-                     (provider_id, line, model_count, tool_capable_count)
-                     VALUES (?1, ?2, ?3, ?4)",
-                    rusqlite::params![
-                        id,
-                        line,
-                        i64::try_from(entry.model_count).unwrap_or(0),
-                        i64::try_from(entry.tool_capable_count).unwrap_or(0),
-                    ],
-                )
-                .is_err()
-            {
-                return;
-            }
+            rows.push(crate::store::catalog::CatalogRow {
+                provider_id: id.to_owned(),
+                line,
+                model_count: i64::try_from(entry.model_count).unwrap_or(0),
+                tool_capable_count: i64::try_from(entry.tool_capable_count).unwrap_or(0),
+            });
         }
-        if transaction
-            .execute(
-                "INSERT INTO openbutler_state (key, value) VALUES ('catalog.fetched_at', ?1)
-                 ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-                [&legacy.fetched_at],
-            )
-            .is_err()
-        {
-            return;
-        }
-        if transaction.commit().is_err() {
+        if !crate::store::catalog::ensure_import(data_dir, &rows, &legacy.fetched_at) {
             return;
         }
     }

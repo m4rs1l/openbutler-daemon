@@ -64,6 +64,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- The data layer stands behind one boundary: `store/` holds every
+  repository (sessions, schedules, notifications, review, catalog,
+  users, device sessions, the search index, backup) and the ledger
+  keeps the connection, schema and event log. A confinement test walks
+  the source and fails on any SQL — or any connection open — outside
+  those roots (the legacy `team` store keeps its own while it waits for
+  its port decision). Feature modules orchestrate and hold the
+  refusals; they never touch SQLite. `auth::users`/`auth::sessions`
+  live as `store::users`/`store::device_sessions` behind the same
+  public re-exports, and `indexing` re-exports from `store::index`.
 - Session transcripts move into `openbutler.db` (`openbutler_sessions`,
   one row per position in `openbutler_session_entries`, schema 8 → 9):
   save writes meta, conversation and entry rows in one transaction
