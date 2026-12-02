@@ -1185,7 +1185,7 @@ dependencies = [
 [[package]]
 name = "openbutler-protocol"
 version = "0.0.3"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=1004bb917615594577743b06cc912051d2ad301f#1004bb917615594577743b06cc912051d2ad301f"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=ee8e1f7d832125f8376ca0072ec6824668fcd811#ee8e1f7d832125f8376ca0072ec6824668fcd811"
 dependencies = [
  "serde",
  "serde_json",

@@ -3,8 +3,7 @@
 //! One authority per concern: `paths` validates ids and builds locations,
 //! `record` locates and parses one saved record whole, `save` is the only
 //! writer (recompute + header order + atomic rename), `header` reads display
-//! fields without materialising transcripts, `list` runs the picker query,
-//! `projects` owns `projects.json` and folder canonicalisation.
+//! fields without materialising transcripts, `list` runs the picker query.
 //! The on-disk contract itself is stated on each module below.
 
 mod attachments;
@@ -12,7 +11,6 @@ pub(crate) mod durable;
 mod header;
 mod list;
 mod paths;
-mod projects;
 pub(crate) use record::last_assistant_text;
 mod record;
 mod save;
@@ -34,7 +32,6 @@ pub use list::{WorkspaceFilter, list_sessions};
 pub use paths::{
     CUSTODIAN_SESSION_ID, is_session_id, same_path, session_directory, sessions_directory,
 };
-pub use projects::session_project;
 pub use record::{
     FULL_READ_LIMIT_BYTES, SessionRecord, load_session, parse_record, read_session_record,
     read_session_view, record_path, session_exists, stream_session_record,

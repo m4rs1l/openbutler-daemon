@@ -242,6 +242,31 @@ fn new_rejects_a_non_string_project_id() {
     assert_eq!(success_result(response), json!({ "accepted": true }));
 }
 
+/// The project registry was removed with its feature: the action itself
+/// is gone from the catalog, so the router's fixed unknown-action answer
+/// is what a caller now sees (pin of the removal, not an open door).
+#[test]
+fn select_project_is_no_longer_an_action() {
+    let dir = temp_data_dir("sw-no-proj");
+    let host = Host::new();
+    let mut state = bound_state();
+
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "1",
+            "session.select-project",
+            &[("sessionId", json!("ses-000000001"))],
+        ),
+    );
+    assert_eq!(
+        failure_text(response),
+        "Unknown IPC action: session.select-project"
+    );
+}
+
 #[test]
 fn add_entry_needs_an_open_chat() {
     let dir = temp_data_dir("sw-entry-open");

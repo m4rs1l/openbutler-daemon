@@ -119,6 +119,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   name is never touched again. One path names the file for every reader
   and writer.
 
+### Removed
+
+- The `projects.json` registry and its `session.select-project` action:
+  the feature was never designed end to end, so the action left the
+  protocol catalog (docs row and capability pin went with it), the
+  dispatch arm and `state::projects` are gone, and the removal is pinned
+  by the router's own unknown-action answer. `session.new`/`attach` keep
+  their `projectId` shape checks (wire shape, no registry read), and the
+  `SessionProject` record field stays for records that carry it.
+
 ### Fixed
 
 - The search index reads the store, not the directory: the sync

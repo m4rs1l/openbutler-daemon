@@ -16,7 +16,7 @@ use serde_json::{Map, Value};
 use super::{CHAT_NOT_FOUND, DispatchState, Host};
 use crate::settings::schema::ApprovalMode;
 use crate::settings::{load_settings, save_settings};
-use crate::state::{self, SessionRecord, StateError};
+use crate::state::{self, SessionRecord};
 
 /// The entry parser (`parseSessionEntry`, L4127) — the whitelist is the
 /// contract: fields the source does not copy never enter the record, and
@@ -542,90 +542,4 @@ pub(super) fn queue_attach_event(
             state.pending_events.push(bytes);
         }
     }
-}
-
-/// `session.select-project` (`daemon-host.ts` L3636 + `agent-session.ts`
-/// `selectProject` L927): bind a chat that has not started to a project.
-///
-/// Adaptations, both documented: the source keeps the binding in memory
-/// until the first message, this build persists it here (a draft stays
-/// list-invisible either way, so the reader sees the same chat); the
-/// source's queued-turn clause has no equivalent without a runtime and
-/// arrives with it. The `!attachment.interactive` gate has no wire shape
-/// yet either - every chat path in this build is interactive until
-/// worker attachments arrive.
-pub fn select_project(
-    host: &Host,
-    data_dir: &Path,
-    state: &mut DispatchState,
-    request: &openbutler_protocol::DaemonRequest,
-) -> Result<(), String> {
-    // The arm's shape gate: an absent key (`undefined`) throws too -
-    // only a literal null or a string passes to the controller.
-    let project_id = match request.get("projectId") {
-        None => return Err("Invalid project ID.".to_owned()),
-        Some(Value::Null) => None,
-        Some(value) => match value.as_str() {
-            Some(text) => Some(text.to_owned()),
-            None => return Err("Invalid project ID.".to_owned()),
-        },
-    };
-    let session_id = require_variant(request, "sessionId", 64)?;
-    if state.current_session.as_deref() != Some(session_id.as_str()) {
-        return Err("The active chat changed. Try again.".to_owned());
-    }
-    let mut rejection = None;
-    let outcome = state::update_session(data_dir, &session_id, true, |record| {
-        // `sessionHasUserMessage` is derived from entries in the source
-        // (agent-session.ts L909), not from the stamped flag.
-        let started = record
-            .entries
-            .iter()
-            .any(|entry| matches!(entry, SessionEntry::User { .. }));
-        if started
-            || record
-                .meta
-                .project
-                .as_ref()
-                .is_some_and(|project| project.locked)
-        {
-            rejection =
-                Some("This chat's project was fixed by its first message. Start a new chat.");
-            return Ok(false);
-        }
-        if host
-            .executor()
-            .is_some_and(|executor| executor.is_busy(&session_id))
-        {
-            rejection = Some("Wait for the running task to finish before choosing a project.");
-            return Ok(false);
-        }
-        // "No project" means no project: the binding is cleared, and no directory
-        // is invented for it.
-        match project_id.as_deref() {
-            None => record.meta.project = None,
-            Some(id) => {
-                record.meta.project = Some(
-                    state::session_project(id, data_dir)
-                        .map_err(|error| StateError::Io(std::io::Error::other(error)))?,
-                );
-            }
-        }
-        Ok(true)
-    })
-    .map_err(|error| error.to_string())?;
-    if let Some(error) = rejection {
-        return Err(error.to_owned());
-    }
-    if outcome.is_none() {
-        return Err(CHAT_NOT_FOUND.to_owned());
-    }
-    // The source's `publish(false)`: the connection sees the re-bound
-    // chat after its response, through the same pending queue the
-    // attach flow uses.
-    let path = state::record_path(data_dir, &session_id).ok_or(CHAT_NOT_FOUND)?;
-    let view = state::read_session_view(&path, &session_id).ok_or(CHAT_NOT_FOUND)?;
-    let (snapshot, runtime, _workspace_root) = chat_snapshot(host, view, None);
-    queue_attach_event(state, snapshot, runtime);
-    Ok(())
 }
