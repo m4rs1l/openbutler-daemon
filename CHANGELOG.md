@@ -49,6 +49,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`capabilities`), so a client knows what to hide: an action its account
   may not run is not rendered at all (the Discord-style visibility rule),
   while the gate itself stays the authority.
+- `about.report` carries `actions` - every catalogued action beside the
+  capability key its role must hold - so third-party clients compute
+  their whole surface from the wire and never hardcode a permission
+  table (pinned against the protocol catalog).
 
 ### Fixed
 

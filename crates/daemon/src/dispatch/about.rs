@@ -18,6 +18,7 @@
 
 use std::path::Path;
 
+use openbutler_protocol::ACTIONS;
 use serde_json::{Value, json};
 
 use super::Host;
@@ -67,6 +68,16 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
         "settingsPath": settings_path,
         "secretsPath": secrets_path,
         "packages": packages,
+        // The visibility contract, read by third-party clients: every
+        // action beside the capability key its role must hold. Clients
+        // render from this table and never hardcode one.
+        "actions": ACTIONS
+            .iter()
+            .map(|entry| json!({
+                "action": entry.name,
+                "capability": entry.capability.as_str(),
+            }))
+            .collect::<Vec<_>>(),
         "lines": lines,
     }))
 }

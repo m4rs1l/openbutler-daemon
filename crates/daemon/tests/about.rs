@@ -45,6 +45,40 @@ fn about_names_the_program_the_shell_and_the_paths() {
     assert!(shell.contains('('), "{shell}");
 }
 
+#[test]
+fn about_carries_the_action_capability_contract() {
+    // Third-party clients render their whole surface from the wire: the
+    // host publishes every action beside the capability key it requires,
+    // so a client never hardcodes a permission table (visibility contract).
+    let dir = temp_data_dir("about-actions");
+    let result = call(&dir);
+    let actions = result["actions"]
+        .as_array()
+        .expect("about.report carries the action contract");
+    assert_eq!(actions.len(), openbutler_protocol::ACTIONS.len());
+    for (entry, item) in openbutler_protocol::ACTIONS.iter().zip(actions) {
+        assert_eq!(item["action"], entry.name, "action order and names");
+        assert_eq!(
+            item["capability"],
+            entry.capability.as_str(),
+            "capability of {}",
+            entry.name
+        );
+    }
+    // A pin on both ends of the map: the manage surface needs its key,
+    // a read surface keeps its own.
+    let users = actions
+        .iter()
+        .find(|item| item["action"] == "user.add")
+        .expect("user.add is catalogued");
+    assert_eq!(users["capability"], "users.manage");
+    let status = actions
+        .iter()
+        .find(|item| item["action"] == "status")
+        .expect("status is catalogued");
+    assert_eq!(status["capability"], "status.read");
+}
+
 #[cfg(windows)]
 #[test]
 fn about_reports_the_configured_shell() {
