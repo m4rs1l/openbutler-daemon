@@ -1150,7 +1150,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openbutler-daemon"
-version = "0.0.13"
+version = "0.0.14"
 dependencies = [
  "argon2",
  "axum",
@@ -1184,8 +1184,8 @@ dependencies = [
 
 [[package]]
 name = "openbutler-protocol"
-version = "0.0.4"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=e77fc70f491c5d743741bac005a2a6a481d836d3#e77fc70f491c5d743741bac005a2a6a481d836d3"
+version = "0.0.5"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=4cca272b50c602bcb12824bc857a20d5d579b12d#4cca272b50c602bcb12824bc857a20d5d579b12d"
 dependencies = [
  "serde",
  "serde_json",
