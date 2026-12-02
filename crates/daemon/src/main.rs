@@ -284,11 +284,7 @@ fn production_door_config() -> DoorConfig {
             });
             match beside {
                 Some(path) if path.exists() => path,
-                _ => std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-                    .join("..")
-                    .join("sidecar")
-                    .join("src")
-                    .join("entry.mjs"),
+                _ => workspace_sidecar_script(),
             }
         });
     DoorConfig {
@@ -308,5 +304,38 @@ fn production_door_config() -> DoorConfig {
         inter_event_timeout: Duration::from_secs(30),
         concurrency: 4,
         line_cap: 64 * 1024,
+    }
+}
+
+/// The workspace copy of the sidecar entry, for a boot without a packaged
+/// layout beside the binary (a local build, a test run). The daemon manifest
+/// lives in `crates/daemon`, so the workspace crate root is two levels up -
+/// the previous single `..` resolved to `crates/sidecar`, which does not
+/// exist, and every boot without the packaged layout died at spawn with
+/// `MODULE_NOT_FOUND`.
+fn workspace_sidecar_script() -> std::path::PathBuf {
+    std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("sidecar")
+        .join("src")
+        .join("entry.mjs")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Fail-before: with the single `..` the answer was
+    /// `<manifest>/../sidecar/src/entry.mjs` (`crates/sidecar`), which does
+    /// not exist, so a boot without the packaged layout spawned nothing.
+    #[test]
+    fn the_workspace_sidecar_fallback_reaches_the_script() {
+        let script = workspace_sidecar_script();
+        assert!(
+            script.exists(),
+            "the workspace sidecar entry must exist: {}",
+            script.display()
+        );
     }
 }

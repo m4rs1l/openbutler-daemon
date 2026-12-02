@@ -46,6 +46,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   keep the whole machine. The member's search window is scoped before
   paging, so its `total` counts its own rows.
 
+### Fixed
+
+- The workspace sidecar fallback resolved one directory too low
+  (`crates/sidecar`), so a boot without the packaged layout - a local
+  build, a test run - spawned nothing and every one-shot run ended at
+  `MODULE_NOT_FOUND` behind "The background host did not start the
+  one-shot run." The pinned test reaches the script that exists; a
+  live run now reports the turn's own result instead. The packaged
+  release layout (sidecar beside the binary) was always correct.
+
 ### Changed
 
 - Sign-in verifies against `users` with the same messages, throttle and
