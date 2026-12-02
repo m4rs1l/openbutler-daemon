@@ -60,7 +60,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   swap waits for `openbutler daemon update`. A minor/major release is
   news only (never fetched), a digest mismatch stages nothing, and the
   inbox announces each version once. The `updateEnabled` setting (on by
-  default) switches retrieval off without a restart.
+  default) switches retrieval off without a restart, and the admin flips
+  it over the wire with `settings.set-update` (`{enabled}`) - saved
+  through the settings pair, reloaded into the live copy, audited as
+  `audit.settings_changed`.
 
 ### Fixed
 

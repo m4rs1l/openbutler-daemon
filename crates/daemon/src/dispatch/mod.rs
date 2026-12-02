@@ -73,6 +73,7 @@ const PRE_ATTACH: &[&str] = &[
     "user.enable",
     "mcp.manage",
     "settings.set-listen",
+    "settings.set-update",
     "keys.list",
     "keys.add",
     "keys.remove",
@@ -713,6 +714,30 @@ fn route(
                     state,
                     "audit.settings_changed",
                     "listen",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "settings.set-update" => match crate::settings::update::handle(host, data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.settings_changed",
+                    "update",
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.settings_changed",
+                    "update",
                     "failed",
                     &error,
                 );
