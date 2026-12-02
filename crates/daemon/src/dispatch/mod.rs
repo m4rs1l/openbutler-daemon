@@ -265,7 +265,38 @@ fn route(
                 // The acting account's keys travel in the host's own
                 // answer: a client renders what it may see from here,
                 // never from a guess (an absent list = nothing visible).
-                object.insert("capabilities".to_owned(), json!(state.capabilities()));
+                let keys: Vec<String> = state
+                    .capabilities()
+                    .iter()
+                    .map(|key| (*key).to_owned())
+                    .collect();
+                object.insert("capabilities".to_owned(), json!(keys));
+                if let Some(lines) = object
+                    .get_mut("lines")
+                    .and_then(|value| value.as_array_mut())
+                {
+                    lines.push(json!({
+                        "tone": "plain",
+                        "text": format!("capabilities: {}", keys.join(", ")),
+                    }));
+                    // The version skew is the host's calculation too: it
+                    // states its own build against the version the client
+                    // reports, so every client hears the same sentence.
+                    let current = env!("CARGO_PKG_VERSION");
+                    if let Some(client) = request
+                        .payload
+                        .get("clientVersion")
+                        .and_then(|value| value.as_str())
+                        && client != current
+                    {
+                        lines.push(json!({
+                            "tone": "warn",
+                            "text": format!(
+                                "daemon {current} / client {client} - update your client."
+                            ),
+                        }));
+                    }
+                }
             }
             success(request, payload)
         }

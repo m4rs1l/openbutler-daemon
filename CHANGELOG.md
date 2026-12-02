@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The status screen carries the acting account's keys (`capabilities: ...`)
+  and the version skew the host computes from its own build against the
+  `clientVersion` the client states - one sentence for every client
+  (`daemon 0.0.13 / client 0.0.12 - update your client.`), pinned at the
+  wire for current, older and versionless clients.
+
 - `daemon.update` at the dispatch surface: the synchronized check
   (`check_once` on demand), the staged swap applied to the running host
   (`apply` keeps the previous build as `.old` and holds the replacement
