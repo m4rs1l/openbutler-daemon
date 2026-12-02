@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -31,6 +31,14 @@ pub fn open_writable(data_dir: &Path) -> Result<Connection, LedgerError> {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let connection = Connection::open(db_path(data_dir))?;
+    // The store now carries the transcripts the session files used to
+    // carry: they keep their file's contract — private to the owner on
+    // unix (applied on every open so a pre-existing store corrects too).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(db_path(data_dir), std::fs::Permissions::from_mode(0o600));
+    }
     // Set the timeout before any pragma that can contend with another process.
     connection.busy_timeout(std::time::Duration::from_millis(5_000))?;
     let journal_mode: String =
@@ -285,7 +293,31 @@ pub fn schema_sql() -> String {
             line TEXT NOT NULL,
             model_count INTEGER NOT NULL,
             tool_capable_count INTEGER NOT NULL
-        );"
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_sessions (
+            session_id TEXT PRIMARY KEY,
+            workspace_root TEXT,
+            project_json TEXT,
+            title TEXT NOT NULL DEFAULT '',
+            preview TEXT NOT NULL DEFAULT '',
+            provider_id TEXT NOT NULL DEFAULT '',
+            model_id TEXT NOT NULL DEFAULT '',
+            has_user_message INTEGER NOT NULL DEFAULT 0 CHECK (has_user_message IN (0, 1)),
+            created_at_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            last_activity_at_ms INTEGER,
+            meta_json TEXT NOT NULL,
+            conversation_json TEXT NOT NULL DEFAULT '[]',
+            conversation_archive_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_sessions_updated_idx
+            ON openbutler_sessions(updated_at_ms DESC);
+        CREATE TABLE IF NOT EXISTS openbutler_session_entries (
+            session_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            entry_json TEXT NOT NULL,
+            PRIMARY KEY (session_id, position)
+        ) WITHOUT ROWID;"
     )
 }
 

@@ -164,9 +164,12 @@ fn a_member_cannot_load_or_attach_a_session_it_does_not_own() {
         DaemonRequest::new("r1", "session.load").with("sessionId", json!(own)),
     );
     let response = dispatch::handle(&host, &dir, &mut state, &request);
-    let DaemonResponse::Success { .. } = response else {
-        panic!("the member loads its own session");
-    };
+    match response {
+        DaemonResponse::Success { .. } => {}
+        DaemonResponse::Failure { error, .. } => {
+            panic!("the member must load its own session: {error}")
+        }
+    }
 
     let _ = std::fs::remove_dir_all(&dir);
 }

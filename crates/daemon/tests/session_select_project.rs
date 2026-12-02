@@ -105,9 +105,25 @@ fn open_draft(host: &Host, dir: &Path, state: &mut DispatchState) -> String {
 }
 
 fn read_record(dir: &Path, id: &str) -> Value {
-    let path = dir.join("sessions").join(id).join(format!("{id}.json"));
-    let text = std::fs::read_to_string(&path).expect("record readable");
-    serde_json::from_str(&text).expect("record is valid JSON")
+    let record = openbutler_daemon::state::load_session(dir, id)
+        .unwrap_or_else(|| panic!("record {id} is missing from the store"));
+    let mut document = serde_json::to_value(&record.meta).expect("meta serialises");
+    let object = document.as_object_mut().expect("meta is an object");
+    object.insert(
+        "entries".to_owned(),
+        serde_json::to_value(&record.entries).expect("entries serialise"),
+    );
+    object.insert(
+        "conversation".to_owned(),
+        serde_json::to_value(&record.conversation).expect("conversation serialises"),
+    );
+    if let Some(archive) = &record.conversation_archive {
+        object.insert(
+            "conversationArchive".to_owned(),
+            serde_json::to_value(archive).expect("archive serialises"),
+        );
+    }
+    document
 }
 
 /// The source's `realpathSync` never carries Windows' extended prefix,

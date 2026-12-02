@@ -20,7 +20,7 @@ use axum::routing::post;
 use openbutler_daemon::agent::{TurnRequest, TurnRunner};
 use openbutler_daemon::settings::ApprovalMode;
 use openbutler_daemon::sidecar::{DoorConfig, SidecarDoor};
-use openbutler_daemon::state::{SaveOutcome, parse_record, save_session};
+use openbutler_daemon::state::{SaveOutcome, load_session, parse_record, save_session};
 use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{SessionEntry, TurnOutcome, UserEntrySource};
 use serde_json::{Value, json};
@@ -66,12 +66,7 @@ fn seed_session(root: &Path) {
 }
 
 fn saved(root: &Path) -> openbutler_daemon::state::SessionRecord {
-    let path = root
-        .join("sessions")
-        .join(SESSION_ID)
-        .join(format!("{SESSION_ID}.json"));
-    let text = std::fs::read_to_string(&path).expect("session file exists");
-    parse_record(&text).expect("session file parses")
+    load_session(root, SESSION_ID).expect("the saved record lives in the store")
 }
 
 fn request(scenario: &str, addr: SocketAddr, source: UserEntrySource) -> TurnRequest {
@@ -2896,12 +2891,11 @@ async fn a_failed_admission_save_does_not_leave_the_runner_busy() {
         .await
         .expect("open");
 
-    let record = root
-        .join("sessions")
-        .join(SESSION_ID)
-        .join(format!("{SESSION_ID}.json"));
-    std::fs::remove_file(&record).expect("remove the seeded record");
-    std::fs::create_dir(&record).expect("a directory where the record must be");
+    // The store's own path is what admission writes to: a directory in
+    // its place makes the save fail exactly like the blocked file did.
+    let database = root.join("openbutler.db");
+    std::fs::remove_file(&database).expect("remove the seeded store");
+    std::fs::create_dir(&database).expect("a directory where the store must be");
 
     let addr: SocketAddr = "127.0.0.1:9".parse().expect("addr");
     let error = runner

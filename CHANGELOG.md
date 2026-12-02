@@ -64,6 +64,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- Session transcripts move into `openbutler.db` (`openbutler_sessions`,
+  one row per position in `openbutler_session_entries`, schema 8 → 9):
+  save writes meta, conversation and entry rows in one transaction
+  behind the session's lock, reads take rows first (a legacy
+  `sessions/<id>/<id>.json` document imports once on read and retires to
+  `.migrated`, an unreadable one quarantines to `.corrupt` first), and
+  the listing answers from rows - a legacy document is found and
+  imported on the way, never read as the source of truth. The
+  denormalised columns follow the `derive_meta` contract, so a header
+  that says "draft" stays a draft even when its entries carry a user
+  turn. `SaveOutcome::Written` carries the session id, and the read
+  tool fingerprints the transcript document (live file bytes, the
+  retired copy, or the serialized rows) instead of requiring a file.
 - The catalog moves into `openbutler.db` (`openbutler_catalog`, schema
   7 → 8): one row per provider carries its normalized line and the index
   counts, every fetch replaces the table in one transaction beside the

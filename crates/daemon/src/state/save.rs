@@ -20,35 +20,19 @@ use openbutler_protocol::session::SessionMeta;
 use serde_json::{Map, Value};
 
 use super::StateError;
-use super::durable::{atomic_write_private, with_file_lock};
+use super::durable::with_file_lock;
 use super::paths::{is_session_id, session_directory};
 use super::record::{
     SessionRecord, entry_preview, first_user_text, last_assistant_text, read_session_record,
     record_path,
 };
 
-/// What a save did: written to this path, or skipped (no user message).
+/// What a save did: written under this session id, or skipped (no user
+/// message).
 #[derive(Debug)]
 pub enum SaveOutcome {
-    Written(PathBuf),
+    Written(String),
     Skipped,
-}
-
-/// The on-disk shape: the record's meta flattened at the front (display
-/// fields included), then `entries`, then the AI-SDK conversation arrays.
-/// Field order inside the meta follows the protocol type — JSON objects   are unordered and every reader addresses keys, but the meta-before-   `entries` boundary is structural and enforced by the flatten position.
-#[derive(serde::Serialize)]
-struct SavedSession<'a> {
-    #[serde(flatten)]
-    meta: &'a SessionMeta,
-    entries: &'a [openbutler_protocol::entry::SessionEntry],
-    conversation: &'a [serde_json::Value],
-    #[serde(
-        default,
-        skip_serializing_if = "Option::is_none",
-        rename = "conversationArchive"
-    )]
-    conversation_archive: Option<&'a [serde_json::Value]>,
 }
 
 /// Writes `sessions/<id>/<id>.json` atomically under the session's lock.
@@ -153,22 +137,37 @@ fn save_session_unlocked(
     meta.preview = Some(entry_preview(&record.entries));
     meta.first_user_message = Some(first_user_text(&record.entries));
     meta.last_assistant_message = Some(last_assistant_text(&record.entries));
-
-    let payload = SavedSession {
-        meta: &meta,
-        entries: &record.entries,
-        conversation: &record.conversation,
-        conversation_archive: record.conversation_archive.as_deref(),
+    let recomputed = SessionRecord {
+        meta,
+        entries: record.entries.clone(),
+        conversation: record.conversation.clone(),
+        conversation_archive: record.conversation_archive.clone(),
     };
-    let mut body = serde_json::to_string_pretty(&payload)
-        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
-    body.push('\n');
 
-    let directory = session_directory(data_root, &meta.id)?;
-    fs::create_dir_all(&directory)?;
-    let path = directory.join(format!("{}.json", meta.id));
-    atomic_write_private(&path, body.as_bytes())?;
-    Ok(SaveOutcome::Written(path))
+    // An unimported legacy document beside this id is superseded by this
+    // write: retire it first so no later read re-imports stale data.
+    if let Ok(directory) = session_directory(data_root, &recomputed.meta.id) {
+        let stale = directory.join(format!("{}.json", recomputed.meta.id));
+        if stale.is_file() {
+            let retired = stale.with_file_name(format!("{}.json.migrated", recomputed.meta.id));
+            let _ = fs::remove_file(&retired);
+            let _ = fs::rename(&stale, retired);
+        }
+    }
+
+    // Rows replace rows inside one transaction: entries delete + insert
+    // can never land half a transcript.
+    let connection = crate::ledger::open_writable(data_root)
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    super::record::insert_session_rows(&transaction, &recomputed)
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    transaction
+        .commit()
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    Ok(SaveOutcome::Written(recomputed.meta.id))
 }
 
 fn merge_record(

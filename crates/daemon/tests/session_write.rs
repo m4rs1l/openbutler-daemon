@@ -117,12 +117,28 @@ fn failure_text(response: DaemonResponse) -> String {
     error
 }
 
-/// The saved record as raw JSON (the record on disk is the whole truth).
+/// The saved record as raw JSON (the store is the whole truth): the meta
+/// flattened at the front, exactly the shape the file carried.
 fn read_record(dir: &Path, id: &str) -> Value {
-    let path = dir.join("sessions").join(id).join(format!("{id}.json"));
-    let text = std::fs::read_to_string(&path)
-        .unwrap_or_else(|error| panic!("record {id} unreadable at {}: {error}", path.display()));
-    serde_json::from_str(&text).expect("record is valid JSON")
+    let record = openbutler_daemon::state::load_session(dir, id)
+        .unwrap_or_else(|| panic!("record {id} is missing from the store"));
+    let mut document = serde_json::to_value(&record.meta).expect("meta serialises");
+    let object = document.as_object_mut().expect("meta is an object");
+    object.insert(
+        "entries".to_owned(),
+        serde_json::to_value(&record.entries).expect("entries serialise"),
+    );
+    object.insert(
+        "conversation".to_owned(),
+        serde_json::to_value(&record.conversation).expect("conversation serialises"),
+    );
+    if let Some(archive) = &record.conversation_archive {
+        object.insert(
+            "conversationArchive".to_owned(),
+            serde_json::to_value(archive).expect("archive serialises"),
+        );
+    }
+    document
 }
 
 /// Loads an existing chat so the connection has a current session.

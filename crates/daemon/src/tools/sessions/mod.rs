@@ -261,23 +261,41 @@ fn read_session(context: &ToolCallContext) -> Value {
     let Some(record) = state::read_session_record(&path, &id) else {
         return json!({ "status": "error", "error": "The session file could not be loaded." });
     };
-    let sha256 = match fs::read(&path) {
-        Ok(bytes) => {
-            let mut hasher = Sha256::new();
-            hasher.update(&bytes);
-            hasher
-                .finalize()
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>()
-        }
-        Err(error) => {
-            return json!({
-                "status": "error",
-                "error": format!("The session transcript could not be read: {error}"),
-            });
-        }
-    };
+    // The fingerprint covers the transcript document: the legacy file's
+    // own bytes while one sits beside the store, the retired `.migrated`
+    // copy after import, and otherwise the rows serialized in the legacy
+    // document shape. The record is already loaded above, so no read here
+    // can fail — the rows era simply carries its own bytes.
+    let document_bytes = fs::read(&path)
+        .ok()
+        .or_else(|| fs::read(path.with_file_name(format!("{id}.json.migrated"))).ok())
+        .unwrap_or_else(|| {
+            let mut document = serde_json::to_value(&record.meta).unwrap_or(json!({}));
+            if let Some(object) = document.as_object_mut() {
+                object.insert(
+                    "entries".to_owned(),
+                    serde_json::to_value(&record.entries).unwrap_or(json!([])),
+                );
+                object.insert(
+                    "conversation".to_owned(),
+                    serde_json::to_value(&record.conversation).unwrap_or(json!([])),
+                );
+                if let Some(archive) = &record.conversation_archive {
+                    object.insert(
+                        "conversationArchive".to_owned(),
+                        serde_json::to_value(archive).unwrap_or(json!(null)),
+                    );
+                }
+            }
+            serde_json::to_vec(&document).unwrap_or_default()
+        });
+    let mut hasher = Sha256::new();
+    hasher.update(&document_bytes);
+    let sha256 = hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect::<String>();
 
     let transcript: Vec<&SessionEntry> = record
         .entries

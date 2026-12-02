@@ -1,14 +1,13 @@
 //! The picker query: which sessions exist, in which order, for which scope.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use openbutler_protocol::SessionSummary;
 
 use super::StateError;
-use super::header::{SessionHeader, read_session_header};
 use super::paths::{CUSTODIAN_SESSION_ID, is_session_id, same_path, sessions_directory};
-use super::record::record_path;
+use super::record::{iso_ms, load_session};
 
 /// Workspace scoping of the list, the argument triple:
 /// no filter / only sessions without a workspace / exact path match.
@@ -24,26 +23,63 @@ pub enum WorkspaceFilter {
     Exactly(String),
 }
 
-/// Chats the owner can open: the custodian is excluded, drafts without a user
-/// message are excluded, unreadable or identity-mismatched files are skipped
-/// one by one so a single damaged record never blocks the picker.
+/// Chats the owner can open: the custodian is excluded, drafts without a
+/// user message are excluded, unreadable or identity-mismatched records
+/// are skipped one by one so a single damaged session never blocks the
+/// picker. Every legacy document still in the directory imports on the
+/// way in (one-shot); the listing itself reads the store's own columns.
 pub fn list_sessions(
     data_root: &Path,
     filter: &WorkspaceFilter,
 ) -> Result<Vec<SessionSummary>, StateError> {
+    for id in directory_ids(data_root)? {
+        let legacy = super::paths::session_directory(data_root, &id)?.join(format!("{id}.json"));
+        if legacy.is_file() {
+            // One-shot: a document beside an imported store retires, a
+            // malformed one quarantines — both leave the listing on rows.
+            let _ = load_session(data_root, &id);
+        }
+    }
+    let Ok(Some(connection)) = crate::ledger::open_readonly(data_root) else {
+        return Ok(Vec::new());
+    };
+    let mut statement = connection
+        .prepare(
+            "SELECT session_id, project_json, title, preview, updated_at_ms,
+                    last_activity_at_ms, provider_id, model_id, workspace_root, has_user_message
+             FROM openbutler_sessions",
+        )
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    let rows = statement
+        .query_map([], |row| {
+            Ok(SessionSummary {
+                running: None,
+                project: row
+                    .get::<_, Option<String>>(1)?
+                    .and_then(|json| serde_json::from_str(&json).ok()),
+                id: row.get(0)?,
+                title: row.get(2)?,
+                preview: row.get(3)?,
+                updated_at: iso_ms(row.get::<_, i64>(4)?),
+                last_activity_at: row.get::<_, Option<i64>>(5)?.map(iso_ms),
+                provider_id: row.get(6)?,
+                model_id: row.get(7)?,
+                workspace_root: row.get(8)?,
+            })
+            .map(|summary| (summary, row.get::<_, i64>(9).unwrap_or(0)))
+        })
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
     let mut sessions = Vec::new();
-    for candidate in session_file_candidates(data_root)? {
-        let id = candidate.id;
-        let Some(header) = read_session_header(&candidate.path, &id) else {
-            continue;
-        };
-        if header.id != id || id == CUSTODIAN_SESSION_ID || !header.has_user_message {
+    for row in rows {
+        let (summary, has_user) =
+            row.map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+        if summary.id == CUSTODIAN_SESSION_ID || has_user == 0 {
             continue;
         }
-        if !matches_filter(&header, filter) {
+        if !matches_filter(&summary, filter) {
             continue;
         }
-        sessions.push(summary_from_header(header));
+        sessions.push(summary);
     }
     // Newest activity first; ties broken by id ascending.
     sessions.sort_by(|left, right| {
@@ -57,41 +93,21 @@ pub fn list_sessions(
     Ok(sessions)
 }
 
-fn matches_filter(header: &SessionHeader, filter: &WorkspaceFilter) -> bool {
+fn matches_filter(summary: &SessionSummary, filter: &WorkspaceFilter) -> bool {
     match filter {
         WorkspaceFilter::Any => true,
-        WorkspaceFilter::Rootless => header.workspace_root.is_none(),
-        WorkspaceFilter::Exactly(target) => header
+        WorkspaceFilter::Rootless => summary.workspace_root.is_none(),
+        WorkspaceFilter::Exactly(target) => summary
             .workspace_root
             .as_deref()
             .is_some_and(|root| same_path(root, target)),
     }
 }
 
-fn summary_from_header(header: SessionHeader) -> SessionSummary {
-    SessionSummary {
-        running: None,
-        project: header.project,
-        id: header.id,
-        title: header.title,
-        preview: header.preview,
-        updated_at: header.updated_at,
-        last_activity_at: header.last_activity_at,
-        provider_id: header.provider_id,
-        model_id: header.model_id,
-        workspace_root: header.workspace_root,
-    }
-}
-
-struct SessionCandidate {
-    id: String,
-    path: PathBuf,
-}
-
-/// Session records on disk: `sessions/<id>/<id>.json`, one layout. Directory
-/// entries are accepted only as real, non-symlink files inside the sessions
-/// root; anything else in the directory is not a session.
-fn session_file_candidates(data_root: &Path) -> Result<Vec<SessionCandidate>, StateError> {
+/// Session ids under `sessions/`: directory names on the one layout, so a
+/// legacy document can find its way into the store. Anything else in the
+/// directory is not a session.
+fn directory_ids(data_root: &Path) -> Result<Vec<String>, StateError> {
     let sessions_root = sessions_directory(data_root);
     let entries = match fs::read_dir(&sessions_root) {
         Ok(entries) => entries,
@@ -100,21 +116,12 @@ fn session_file_candidates(data_root: &Path) -> Result<Vec<SessionCandidate>, St
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(StateError::Io(error)),
     };
-    let mut ids = Vec::new();
-    for entry in entries.flatten() {
-        let name = entry.file_name().to_string_lossy().into_owned();
-        if is_session_id(&name) {
-            ids.push(name);
-        }
-    }
+    let mut ids: Vec<String> = entries
+        .flatten()
+        .map(|entry| entry.file_name().to_string_lossy().into_owned())
+        .filter(|name| is_session_id(name))
+        .collect();
     ids.sort();
     ids.dedup();
-    let candidates: Vec<SessionCandidate> = ids
-        .into_iter()
-        .filter_map(|id| {
-            let path = record_path(data_root, &id)?;
-            Some(SessionCandidate { id, path })
-        })
-        .collect();
-    Ok(candidates)
+    Ok(ids)
 }

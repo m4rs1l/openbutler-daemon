@@ -129,9 +129,25 @@ fn seed_chat(dir: &Path) -> String {
 }
 
 fn read_record(dir: &Path, id: &str) -> Value {
-    let path = dir.join("sessions").join(id).join(format!("{id}.json"));
-    let text = std::fs::read_to_string(&path).expect("record readable");
-    serde_json::from_str(&text).expect("record is valid JSON")
+    let record = openbutler_daemon::state::load_session(dir, id)
+        .unwrap_or_else(|| panic!("record {id} is missing from the store"));
+    let mut document = serde_json::to_value(&record.meta).expect("meta serialises");
+    let object = document.as_object_mut().expect("meta is an object");
+    object.insert(
+        "entries".to_owned(),
+        serde_json::to_value(&record.entries).expect("entries serialise"),
+    );
+    object.insert(
+        "conversation".to_owned(),
+        serde_json::to_value(&record.conversation).expect("conversation serialises"),
+    );
+    if let Some(archive) = &record.conversation_archive {
+        object.insert(
+            "conversationArchive".to_owned(),
+            serde_json::to_value(archive).expect("archive serialises"),
+        );
+    }
+    document
 }
 
 fn compact_request(recovery: Option<Value>) -> DaemonRequest {
@@ -394,11 +410,13 @@ async fn a_standalone_compaction_swaps_the_conversation_and_lands_the_row() {
 async fn an_empty_conversation_notices_and_calls_nothing() {
     let dir = temp_data_dir("compact-empty");
     let id = seed_chat(&dir);
-    // Empty the conversation, keep the entries.
-    let mut record = read_record(&dir, &id);
-    record["conversation"] = json!([]);
-    let path = dir.join("sessions").join(&id).join(format!("{id}.json"));
-    std::fs::write(&path, serde_json::to_vec_pretty(&record).unwrap()).unwrap();
+    // Empty the conversation, keep the entries — through the store, the
+    // only place the conversation lives.
+    let mut record = openbutler_daemon::state::load_session(&dir, &id)
+        .expect("the seeded record lives in the store");
+    record.conversation.clear();
+    openbutler_daemon::state::save_session(&dir, &record, true)
+        .expect("the empty-conversation save lands");
 
     let log = dir.join("calls.log");
     let host = Arc::new(Host::new());
