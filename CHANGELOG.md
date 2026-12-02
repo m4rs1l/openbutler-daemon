@@ -9,6 +9,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [0.0.13] - 2026-12-02
 
+### Fixed
+
+- The `pinsync` CI job: the CLI's protocol pin may never trail this
+  daemon's (the 2026-12-02 `config update` incident — the daemon
+  supported an action its client's frozen catalog refused). The job
+  fetches the other repo's pin and fails on drift, in both directions.
+
 ### Added
 
 - The user accounts in `openbutler.db` (`users` + `role_capabilities`, schema 4 → 5):
