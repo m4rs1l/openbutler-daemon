@@ -45,7 +45,8 @@ fn seed(dir: &Path, rows: &[Seed]) {
     // The writer's schema is the table's definition; open once (dropped
     // immediately), then write rows with exact values.
     drop(LedgerWriter::open(dir).expect("schema"));
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open state.db");
+    let connection =
+        rusqlite::Connection::open(dir.join("openbutler.db")).expect("open openbutler.db");
     for row in rows {
         connection
             .execute(

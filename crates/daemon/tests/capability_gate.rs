@@ -43,7 +43,7 @@ fn signed_in(dir: &std::path::Path, user_id: &str) -> DispatchState {
 /// A member row straight into the store (the gate tests care about the
 /// role, not about signing in; `user.add` covers the real path).
 fn insert_member(dir: &std::path::Path, id: &str, username: &str) {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .execute(
             "INSERT INTO users

@@ -1,7 +1,7 @@
 //! `admin.backup`: a consistent snapshot of the host's data directory.
 //!
 //! The snapshot is the host's own work — backend-owned: a client asks over
-//! the local pipe and prints the lines composed here. `state.db` is copied
+//! the local pipe and prints the lines composed here. `openbutler.db` is copied
 //! through SQLite's `VACUUM INTO`, one consistent transaction out of a
 //! database the daemon is actively writing, and the image answers
 //! `PRAGMA integrity_check` before it counts as written. Every other
@@ -40,13 +40,13 @@ pub fn run(data_dir: &Path) -> Result<Value, String> {
     // The store first: `VACUUM INTO` reads one consistent transaction from
     // the live database (WAL included) and writes one self-contained file
     // that needs no companions.
-    let source_db = data_dir.join("state.db");
+    let source_db = crate::ledger::db_path(data_dir);
     if source_db.is_file() {
-        let image = target.join("state.db");
+        let image = target.join("openbutler.db");
         vacuum_into(&source_db, &image)?;
         database = Some(verify_image(&image)?);
         entries.push(Entry {
-            name: "state.db".to_owned(),
+            name: "openbutler.db".to_owned(),
             bytes: file_bytes(&image),
         });
     }
@@ -94,7 +94,7 @@ pub fn run(data_dir: &Path) -> Result<Value, String> {
     if let Some(outcome) = &database {
         lines.push(ScreenLine::with(
             Tone::Info,
-            format!("state.db image verified ({outcome})"),
+            format!("openbutler.db image verified ({outcome})"),
         ));
     }
     lines.push(ScreenLine::with(
@@ -161,7 +161,7 @@ fn verify_image(image: &Path) -> Result<String, String> {
         .map_err(|error| error.to_string())?;
     if outcome != "ok" {
         return Err(format!(
-            "The state.db image failed its integrity check: {outcome}"
+            "The openbutler.db image failed its integrity check: {outcome}"
         ));
     }
     Ok(outcome)
@@ -170,7 +170,8 @@ fn verify_image(image: &Path) -> Result<String, String> {
 /// The store's own companions and runtime sockets never copy raw: the
 /// database goes through `VACUUM INTO`, and a socket has no contents.
 fn is_runtime_file(name: &str) -> bool {
-    name == "state.db"
+    name == "openbutler.db"
+        || name == "state.db"
         || name.ends_with("-wal")
         || name.ends_with("-shm")
         || name.ends_with(".sock")

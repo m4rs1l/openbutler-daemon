@@ -20,7 +20,7 @@
 //!
 //! One deliberate divergence, shared with `config.report`: the source
 //! opened the ledger from the client process; the daemon reads its own
-//! `state.db` read-only (the same numbers, one owner).
+//! `openbutler.db` read-only (the same numbers, one owner).
 
 use std::collections::{BTreeMap, HashSet};
 

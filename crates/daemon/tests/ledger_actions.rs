@@ -43,7 +43,7 @@ fn action(request_id: &str, state: ToolActionState) -> ToolActionUpdate {
 }
 
 fn query(data_dir: &Path, sql: &str) -> Vec<Vec<String>> {
-    let connection = rusqlite::Connection::open(data_dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
     let mut statement = connection.prepare(sql).unwrap();
     statement
         .query_map([], |row| {
@@ -227,7 +227,7 @@ fn the_schema_check_refuses_states_outside_the_array() {
     let root = temp_root("check");
     LedgerWriter::open(&root).expect("writer creates the schema");
 
-    let connection = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).unwrap();
     let refused = connection.execute(
         "INSERT INTO openbutler_actions (
             request_id, workspace_root, session_id, provider_id, tool_name, state,

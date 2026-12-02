@@ -1,4 +1,4 @@
-//! The activity ledger over `state.db`: read feeds, the write-ahead
+//! The activity ledger over `openbutler.db`: read feeds, the write-ahead
 //! tool-action writer, and the per-request usage sink.
 //!
 //! Source: `activity-ledger.ts` (read 2026-11-16 and 2026-11-17). Reads
@@ -39,9 +39,22 @@ pub enum LedgerError {
     Refusal(String),
 }
 
-/// The one place the ledger database's path is named.
+/// The one place the ledger database's path is named - and the one place
+/// the legacy `state.db` name is adopted: when the new file does not exist
+/// yet and the old one does, it is renamed in place (with its write-ahead
+/// files, so a pending commit travels with the database). Idempotent:
+/// once `openbutler.db` exists the legacy name is never touched again.
 pub(super) fn db_path(data_dir: &std::path::Path) -> std::path::PathBuf {
-    data_dir.join("state.db")
+    let path = data_dir.join("openbutler.db");
+    if !path.exists() {
+        for suffix in ["", "-wal", "-shm"] {
+            let legacy = data_dir.join(format!("state.db{suffix}"));
+            if legacy.exists() {
+                let _ = std::fs::rename(&legacy, data_dir.join(format!("openbutler.db{suffix}")));
+            }
+        }
+    }
+    path
 }
 /// The one schema authority: version, DDL and the only writable open.
 mod schema;

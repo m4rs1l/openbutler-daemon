@@ -33,7 +33,7 @@ fn fixture(dir: &Path) -> (String, String, String) {
         .unwrap()
         .expect("the admin account");
 
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .execute(
             "INSERT INTO users

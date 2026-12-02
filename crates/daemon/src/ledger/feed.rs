@@ -1,10 +1,10 @@
 //! The activity ledger read side: `openbutler_events` /
-//! `openbutler_actions` from `state.db`, and moving a retryable event
+//! `openbutler_actions` from `openbutler.db`, and moving a retryable event
 //! back to pending.
 //!
 //! Source: `activity-ledger.ts` `listEvents` / `listActions` /
 //! `retryEvent` (read 2026-11-16 and 2026-11-17). Reads still never
-//! create `state.db`; the writer half owns the one writable open.
+//! create `openbutler.db`; the writer half owns the one writable open.
 
 use std::path::Path;
 

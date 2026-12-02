@@ -101,7 +101,7 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
 }
 
 fn transitions(data_dir: &Path, request_id: &str) -> Vec<String> {
-    let connection = rusqlite::Connection::open(data_dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
     let mut statement = connection
         .prepare(
             "SELECT state FROM openbutler_action_transitions \
@@ -533,7 +533,7 @@ async fn results_over_the_inline_budget_spill_to_disk() {
     );
 
     // The ledger keeps the bounded shape, not the megabyte original.
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let recorded: String = connection
         .query_row(
             "SELECT result_json FROM openbutler_actions WHERE request_id = 'req-spill'",

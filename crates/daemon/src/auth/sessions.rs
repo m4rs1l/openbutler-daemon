@@ -1,4 +1,4 @@
-//! Transactional device sessions stored in `state.db`, with legacy JSON import.
+//! Transactional device sessions stored in `openbutler.db`, with legacy JSON import.
 
 use std::fmt::Display;
 use std::fs;
@@ -394,21 +394,21 @@ impl SessionStore {
 
     fn database_error(&self, error: impl Display) -> AuthError {
         AuthError::SessionStoreDatabase {
-            path: self.data_dir.join("state.db").display().to_string(),
+            path: crate::ledger::db_path(&self.data_dir).display().to_string(),
             message: error.to_string(),
         }
     }
 
     fn db_timestamp(&self, value: u64) -> Result<i64, AuthError> {
         i64::try_from(value).map_err(|_| AuthError::SessionStoreDatabase {
-            path: self.data_dir.join("state.db").display().to_string(),
+            path: crate::ledger::db_path(&self.data_dir).display().to_string(),
             message: "session timestamp is outside the database range".to_owned(),
         })
     }
 
     fn db_u64(&self, value: i64) -> Result<u64, AuthError> {
         u64::try_from(value).map_err(|_| AuthError::SessionStoreDatabase {
-            path: self.data_dir.join("state.db").display().to_string(),
+            path: crate::ledger::db_path(&self.data_dir).display().to_string(),
             message: "session timestamp is negative".to_owned(),
         })
     }

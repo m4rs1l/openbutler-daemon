@@ -92,7 +92,7 @@ cargo build --release
 |---|---|
 | `--listen <addr:port>` | Serve remote clients on that address: the WebSocket door at `/ws` and the HTTP API under `/api`. Only loopback and the tailnet range (`100.64.0.0/10`) are accepted. |
 
-The data directory holds settings, secrets, sessions and `state.db`; it is
+The data directory holds settings, secrets, sessions and `openbutler.db`; it is
 created on first start.
 
 | Variable | Effect |
@@ -191,7 +191,7 @@ replace the data directory with the snapshot's contents.
   provider keys and setup.
 - **Durability is explicit.** Settings writes commit as a journaled pair,
   session records use per-session locks, unique flushed temp files, atomic
-  rename and baseline merges, and the ledger is write-ahead in `state.db`.
+  rename and baseline merges, and the ledger is write-ahead in `openbutler.db`.
 - **No `unwrap`, no `expect`, no `unsafe`** in library code. The workspace
   lint policy enforces it; review is not the gate.
 

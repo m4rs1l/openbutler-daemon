@@ -1,4 +1,4 @@
-//! The one place `state.db`'s shape is stated: every table and index, one
+//! The one place `openbutler.db`'s shape is stated: every table and index, one
 //! schema version, and the only writable open.
 //!
 //! Before this module the writer created the action tables, `usage` created

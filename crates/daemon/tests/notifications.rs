@@ -277,7 +277,7 @@ fn credential_shaped_extra_never_persists() {
             ),
     ));
 
-    let connection = rusqlite::Connection::open(data_dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
     let stored: String = connection
         .query_row(
             "SELECT extra_json FROM openbutler_notifications LIMIT 1",

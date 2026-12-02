@@ -616,7 +616,7 @@ fn session_new_stamps_the_owning_account_and_leaves_the_pipe_unowned() {
     let response = call(&host, &dir, &mut pipe, request("2", "session.new", &[]));
     success_result(response);
 
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let rows: Vec<(String, String)> = {
         let mut statement = connection
             .prepare("SELECT session_id, user_id FROM session_owners")

@@ -249,7 +249,8 @@ async fn at_fires_once_then_stays_scheduled_until_delivered() {
 
     // Delivered: the one-shot is completed.
     {
-        let connection = rusqlite::Connection::open(harness.dir.join("state.db")).expect("open");
+        let connection =
+            rusqlite::Connection::open(harness.dir.join("openbutler.db")).expect("open");
         connection
             .execute(
                 "UPDATE openbutler_events SET status = 'delivered' WHERE dedupe_key = ?1",
@@ -290,7 +291,8 @@ async fn interrupted_at_prior_retries_the_event_without_rearming() {
             })
             .expect("insert prior");
         drop(writer);
-        let connection = rusqlite::Connection::open(harness.dir.join("state.db")).expect("open");
+        let connection =
+            rusqlite::Connection::open(harness.dir.join("openbutler.db")).expect("open");
         connection
             .execute(
                 "UPDATE openbutler_events SET status = 'interrupted' WHERE event_id = ?1",
@@ -310,7 +312,7 @@ async fn interrupted_at_prior_retries_the_event_without_rearming() {
         harness.status_of("a2").map(|entry| entry.state),
         Some(TriggerState::Active)
     );
-    let connection = rusqlite::Connection::open(harness.dir.join("state.db")).expect("open");
+    let connection = rusqlite::Connection::open(harness.dir.join("openbutler.db")).expect("open");
     let status: String = connection
         .query_row(
             "SELECT status FROM openbutler_events WHERE dedupe_key = ?1",

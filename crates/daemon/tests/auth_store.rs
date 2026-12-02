@@ -49,7 +49,7 @@ fn an_account_is_created_with_a_hash_and_no_plaintext() {
         !dir.join("admin.json").exists(),
         "the store is rows now; a file is only read once, for import"
     );
-    let connection = Connection::open(dir.join("state.db")).expect("database");
+    let connection = Connection::open(dir.join("openbutler.db")).expect("database");
     let hash: String = connection
         .query_row(
             "SELECT password_hash FROM users WHERE username = 'owner'",
@@ -234,7 +234,7 @@ fn a_session_mints_verifies_and_revokes() {
         "a foreign token verifies as nothing"
     );
 
-    let raw = std::fs::read(dir.join("state.db")).expect("store database");
+    let raw = std::fs::read(dir.join("openbutler.db")).expect("store database");
     assert!(
         !raw.windows(issued.token.len())
             .any(|window| window == issued.token.as_bytes()),
@@ -293,7 +293,7 @@ fn legacy_json_sessions_are_imported_once() {
     assert!(store.revoke("legacy-device", now).unwrap());
     assert_eq!(store.verify(token, now).unwrap(), None);
 
-    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let connection = Connection::open(dir.join("openbutler.db")).unwrap();
     let migrated: String = connection
         .query_row(
             "SELECT value FROM openbutler_state WHERE key = 'device_sessions_migrated'",
@@ -369,7 +369,7 @@ fn duplicate_legacy_ids_roll_back_the_whole_import() {
         SessionStore::new(&dir).verify("obt_any", 1),
         Err(AuthError::SessionStoreDatabase { .. })
     ));
-    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let connection = Connection::open(dir.join("openbutler.db")).unwrap();
     let count: i64 = connection
         .query_row("SELECT COUNT(*) FROM device_sessions", [], |row| row.get(0))
         .unwrap();
@@ -629,7 +629,7 @@ fn a_legacy_admin_json_imports_once_with_its_verifier_intact() {
         "the old record is kept as evidence"
     );
 
-    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let connection = Connection::open(dir.join("openbutler.db")).unwrap();
     let rows: i64 = connection
         .query_row("SELECT COUNT(*) FROM users", [], |row| row.get(0))
         .unwrap();
@@ -665,7 +665,7 @@ fn pre_account_device_sessions_are_tied_to_the_single_admin() {
         .expect("verify runs")
         .expect("the imported admin");
 
-    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let connection = Connection::open(dir.join("openbutler.db")).unwrap();
     let tied: String = connection
         .query_row("SELECT user_id FROM device_sessions", [], |row| row.get(0))
         .unwrap();
@@ -689,7 +689,7 @@ fn the_role_seeds_match_the_capability_catalog() {
         .create("owner", "correct horse battery")
         .expect("any store op opens the schema");
 
-    let connection = Connection::open(dir.join("state.db")).unwrap();
+    let connection = Connection::open(dir.join("openbutler.db")).unwrap();
     let keys = |role: &str| -> Vec<String> {
         let mut names: Vec<String> = connection
             .prepare("SELECT capability FROM role_capabilities WHERE role = ?1 ORDER BY capability")

@@ -1,5 +1,5 @@
 //! Activity-ledger feed pins: `ledger.events` / `ledger.actions` read
-//! state.db without ever creating it, clamp like the source, and
+//! openbutler.db without ever creating it, clamp like the source, and
 //! `events.retry` moves only failed/interrupted events back to pending.
 //!
 //! Source: `daemon-host.ts` ledger arms + `activity-ledger.ts`
@@ -56,7 +56,8 @@ fn failure_text(response: openbutler_protocol::DaemonResponse) -> String {
 /// Creates the two feed tables plus the state table the retry marker
 /// uses — the columns the source schema defines for the read surface.
 fn create_feed_tables(dir: &Path) {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open fixture db");
+    let connection =
+        rusqlite::Connection::open(dir.join("openbutler.db")).expect("open fixture db");
     connection
         .execute_batch(
             "CREATE TABLE openbutler_events (
@@ -94,7 +95,8 @@ fn create_feed_tables(dir: &Path) {
 }
 
 fn insert_event(dir: &Path, id: &str, source: &str, status: &str, received_at: &str) {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open fixture db");
+    let connection =
+        rusqlite::Connection::open(dir.join("openbutler.db")).expect("open fixture db");
     connection
         .execute(
             "INSERT INTO openbutler_events
@@ -117,7 +119,7 @@ fn a_missing_database_is_an_empty_feed_and_creates_nothing() {
     assert_eq!(events, json!([]));
     assert_eq!(actions, json!([]));
     assert!(
-        !dir.join("state.db").exists(),
+        !dir.join("openbutler.db").exists(),
         "reading the feed never creates the database"
     );
 }
@@ -126,7 +128,7 @@ fn a_missing_database_is_an_empty_feed_and_creates_nothing() {
 fn an_empty_database_is_an_empty_feed() {
     let dir = temp_data_dir("empty");
     let host = Host::new();
-    rusqlite::Connection::open(dir.join("state.db")).expect("create empty db");
+    rusqlite::Connection::open(dir.join("openbutler.db")).expect("create empty db");
 
     let events = success_json(dispatch(&host, &dir, request("ledger.events", None)));
 
@@ -211,7 +213,7 @@ fn actions_map_their_columns_onto_the_wire_shape() {
     let host = Host::new();
     create_feed_tables(&dir);
     {
-        let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open");
+        let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("open");
         connection
             .execute(
                 "INSERT INTO openbutler_actions
@@ -252,7 +254,7 @@ fn retry_moves_a_failed_event_back_to_pending_and_records_the_marker() {
     let result = success_json(response);
     assert_eq!(result["queued"], true);
 
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("open");
     let (status, error): (String, Option<String>) = connection
         .query_row(
             "SELECT status, error FROM openbutler_events WHERE event_id = 'e1'",
@@ -294,7 +296,7 @@ fn a_pending_notification_shortcuts_without_touching_attempts() {
     let result = success_json(response);
     assert_eq!(result["queued"], true);
 
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("open");
     let attempts: i64 = connection
         .query_row(
             "SELECT attempts FROM openbutler_events WHERE event_id = 'e1'",
@@ -340,7 +342,7 @@ fn a_delivered_event_and_a_missing_event_queue_nothing() {
     ));
     assert_eq!(missing["queued"], false);
 
-    let connection = rusqlite::Connection::open(dir.join("state.db")).expect("open");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("open");
     let markers: i64 = connection
         .query_row("SELECT count(*) FROM openbutler_state", [], |row| {
             row.get(0)

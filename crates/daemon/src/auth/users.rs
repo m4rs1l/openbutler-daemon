@@ -1,4 +1,4 @@
-//! The user accounts: rows in `state.db`, roles as data.
+//! The user accounts: rows in `openbutler.db`, roles as data.
 //!
 //! The file store this replaces (`admin.json`, one admin, verifier in JSON)
 //! imports here exactly once with its argon2id PHC record untouched — the

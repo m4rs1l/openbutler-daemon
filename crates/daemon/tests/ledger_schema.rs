@@ -45,7 +45,7 @@ fn all_tables(connection: &rusqlite::Connection) -> Vec<String> {
 #[test]
 fn a_missing_database_is_created_with_every_table() {
     let root = temp_data_dir("schema-new");
-    assert!(!root.join("state.db").exists());
+    assert!(!root.join("openbutler.db").exists());
     let connection = ledger::open_writable(&root).unwrap();
     assert_eq!(user_version(&connection), SCHEMA_VERSION);
     let tables = all_tables(&connection);
@@ -67,7 +67,7 @@ fn a_missing_database_is_created_with_every_table() {
 #[test]
 fn an_unstamped_database_is_upgraded_and_keeps_its_rows() {
     let root = temp_data_dir("schema-upgrade");
-    let path = root.join("state.db");
+    let path = root.join("openbutler.db");
     {
         // An old file: one table, one row, no version stamp.
         let connection = rusqlite::Connection::open(&path).unwrap();
@@ -121,7 +121,7 @@ fn retry_event_never_creates_a_database() {
     let result = ledger::retry_event(&root, "evt-AAAAAAAAA").unwrap();
     assert!(!result);
     assert!(
-        !Path::new(&root).join("state.db").exists(),
+        !Path::new(&root).join("openbutler.db").exists(),
         "a retry on a directory with no ledger must not create one"
     );
 }
@@ -135,7 +135,7 @@ fn prune_on_a_missing_database_creates_nothing() {
         .with("apply", true);
     let _ = ledger::prune(&root, &request);
     assert!(
-        !Path::new(&root).join("state.db").exists(),
+        !Path::new(&root).join("openbutler.db").exists(),
         "prune must not create a ledger just to find nothing"
     );
 }
@@ -147,7 +147,7 @@ fn a_database_stamped_at_the_previous_version_gains_the_notifications_table() {
     // without the notifications table. migrate() short-circuits on the stamp,
     // so a new table only lands when the version moves with it.
     let root = temp_data_dir("schema-notifications-upgrade");
-    let path = root.join("state.db");
+    let path = root.join("openbutler.db");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection
@@ -175,7 +175,7 @@ fn a_database_stamped_at_version_four_gains_the_identity_tables() {
     // role_capabilities (seeded) and session_owners when SCHEMA_VERSION moves —
     // and the shipped device_sessions table gains its user_id column.
     let root = temp_data_dir("schema-identity-upgrade");
-    let path = root.join("state.db");
+    let path = root.join("openbutler.db");
     {
         let connection = rusqlite::Connection::open(&path).unwrap();
         connection

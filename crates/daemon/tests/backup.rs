@@ -17,7 +17,7 @@ fn seed(data_dir: &Path) {
     let writer = openbutler_daemon::ledger::LedgerWriter::open(data_dir).expect("ledger opens");
     drop(writer);
     std::fs::write(data_dir.join("settings.yaml"), b"theme: dark\n").unwrap();
-    std::fs::write(data_dir.join("state.db-wal"), b"volatile").unwrap();
+    std::fs::write(data_dir.join("openbutler.db-wal"), b"volatile").unwrap();
     std::fs::write(data_dir.join("daemon.sock"), b"").unwrap();
     common::write_session(
         data_dir,
@@ -37,7 +37,7 @@ fn the_snapshot_copies_the_store_skips_the_volatile_trees_and_verifies_the_image
     let target = Path::new(report["path"].as_str().expect("a target path"));
 
     // The image exists and proves itself clean.
-    let image = target.join("state.db");
+    let image = target.join("openbutler.db");
     assert!(image.is_file(), "the VACUUM INTO image lands");
     let connection =
         rusqlite::Connection::open_with_flags(&image, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY)
@@ -64,7 +64,7 @@ fn the_snapshot_copies_the_store_skips_the_volatile_trees_and_verifies_the_image
     // Volatile, runtime and recursive trees stay out.
     assert!(!target.join("logs").exists(), "logs never copy");
     assert!(
-        !target.join("state.db-wal").exists(),
+        !target.join("openbutler.db-wal").exists(),
         "companions are folded into the image"
     );
     assert!(

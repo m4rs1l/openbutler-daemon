@@ -1,4 +1,4 @@
-//! The usage sink: one `state.db` row per model request — chat turns and
+//! The usage sink: one `openbutler.db` row per model request — chat turns and
 //! compaction alike — and the cost read that row carries.
 //!
 //! Sources (read 2026-11-18): `agent-session.ts` `onStepUsage` (L2883-2905)
@@ -101,7 +101,7 @@ pub struct UsageInput {
 
 /// The row as the table stores it; only `record_usage` consumes it.
 #[derive(Debug, Clone)]
-/// One persisted usage row (the state.db table shape).
+/// One persisted usage row (the openbutler.db table shape).
 pub struct UsageRow {
     id: String,
     at_ms: i64,

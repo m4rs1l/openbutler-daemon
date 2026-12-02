@@ -728,7 +728,7 @@ impl TurnRunner {
                                 }
                             };
                             match ledger.as_mut() {
-                                None => (proposal_failure("state.db is unavailable"), true),
+                                None => (proposal_failure("openbutler.db is unavailable"), true),
                                 Some(writer) => {
                                     let pending = run_tool_call(
                                         &definition,

@@ -64,7 +64,7 @@ fn bootstrap(dir: &Path) -> String {
 /// A member row straight into the store (the refusal test cares about the
 /// role, not about signing in; `user.add` covers the real path).
 fn insert_member(dir: &Path, id: &str, username: &str) {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .execute(
             "INSERT INTO users
@@ -261,7 +261,7 @@ fn disabling_a_second_account_revokes_its_sessions_and_the_chain_names_who_did_i
     let dir = temp_data_dir("users-disable");
     let admin_id = bootstrap(&dir);
     insert_member(&dir, "usr-MEMBER0001", "guest");
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .execute(
             "INSERT INTO device_sessions
@@ -289,7 +289,7 @@ fn disabling_a_second_account_revokes_its_sessions_and_the_chain_names_who_did_i
     };
 
     // Sessions gone, the row kept (disabled, not deleted).
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let sessions: i64 = connection
         .query_row(
             "SELECT COUNT(*) FROM device_sessions WHERE user_id = 'usr-MEMBER0001'",

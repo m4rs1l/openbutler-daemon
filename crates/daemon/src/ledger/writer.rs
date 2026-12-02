@@ -3,7 +3,7 @@
 //!
 //! Source: `activity-ledger.ts` `setState` / `recordToolAction` /
 //! `recoverInterruptedActions` (read 2026-11-17). This is the one
-//! writable open of `state.db`, owning the schema for the tables this
+//! writable open of `openbutler.db`, owning the schema for the tables this
 //! slice uses.
 
 use std::path::Path;

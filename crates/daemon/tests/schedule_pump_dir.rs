@@ -11,7 +11,7 @@ use common::temp_data_dir;
 use openbutler_daemon::dispatch::Host;
 
 /// The pump's first act is opening the ledger writer, and that open creates
-/// `state.db`. A pump pointed at some other directory therefore leaves this
+/// `openbutler.db`. A pump pointed at some other directory therefore leaves this
 /// one untouched - which is exactly what a test that triggers a schedule
 /// mutation must never do to the owner's real store.
 #[tokio::test]
@@ -22,7 +22,7 @@ async fn the_pump_uses_the_data_directory_it_is_given() {
     host.spawn_schedule_pump(&dir);
 
     for _ in 0..100 {
-        if dir.join("state.db").exists() {
+        if dir.join("openbutler.db").exists() {
             let _ = std::fs::remove_dir_all(&dir);
             return;
         }

@@ -1,4 +1,4 @@
-//! The usage sink: one `state.db` row per model request, for chat turns and
+//! The usage sink: one `openbutler.db` row per model request, for chat turns and
 //! compaction alike — the port of `onStepUsage` → `recordUsage`.
 //!
 //! Sources: `agent-session.ts` `onStepUsage` (L2883-2905, read 2026-11-18),
@@ -233,7 +233,7 @@ fn a_numeric_string_cost_counts() {
 }
 
 fn query(data_dir: &Path, sql: &str) -> Vec<Vec<String>> {
-    let connection = rusqlite::Connection::open(data_dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
     let mut statement = connection.prepare(sql).unwrap();
     statement
         .query_map([], |row| {

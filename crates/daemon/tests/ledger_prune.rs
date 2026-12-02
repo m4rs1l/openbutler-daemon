@@ -64,7 +64,7 @@ fn prune(dir: &Path, payload: Value) -> Result<Value, String> {
 /// Moves every ledger row's timestamps into the past, leaving the
 /// statuses and references exactly as the tests set them.
 fn age_every_row(dir: &Path) {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .execute(
             "UPDATE openbutler_events SET received_at = '2020-01-01T00:00:00.000Z', updated_at = '2020-01-01T00:00:00.000Z'",
@@ -80,7 +80,7 @@ fn age_every_row(dir: &Path) {
 }
 
 fn count_events(dir: &Path) -> i64 {
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     connection
         .query_row("SELECT COUNT(*) FROM openbutler_events", [], |row| {
             row.get(0)
@@ -156,7 +156,7 @@ fn a_preview_counts_the_same_selection_apply_deletes() {
         })
     );
     assert_eq!(count_events(&dir), 4);
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let survivor: String = connection
         .query_row(
             "SELECT event_id FROM openbutler_events WHERE dedupe_key = 't:s1:1'",
@@ -221,7 +221,7 @@ fn actions_prune_only_terminal_rows() {
             ]
         })
     );
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let ids: Vec<String> = {
         let mut statement = connection
             .prepare("SELECT request_id FROM openbutler_actions ORDER BY request_id")
@@ -285,5 +285,5 @@ fn the_refusals_are_the_source_sentences() {
             }]
         })
     );
-    assert!(!dir.join("state.db").exists());
+    assert!(!dir.join("openbutler.db").exists());
 }

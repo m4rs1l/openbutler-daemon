@@ -535,7 +535,7 @@ async fn a_deleted_account_turns_a_login_into_the_fixed_no_account_answer() {
     // The account lives in the database now; losing that store between bind
     // and sign-in is the same honest "no account" answer as deleting the
     // legacy file was.
-    for name in ["state.db", "state.db-wal", "state.db-shm"] {
+    for name in ["openbutler.db", "openbutler.db-wal", "openbutler.db-shm"] {
         let path = dir.join(name);
         if path.exists() {
             std::fs::remove_file(&path).expect("remove the account store");

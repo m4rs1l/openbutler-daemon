@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- The user accounts in `state.db` (`users` + `role_capabilities`, schema 4 → 5):
+- The user accounts in `openbutler.db` (`users` + `role_capabilities`, schema 4 → 5):
   identity moves from `admin.json` to rows with roles as data, and the legacy
   account imports exactly once with its argon2id verifier untouched — the same
   password signs in after the migration (production-shape test pinned).
@@ -64,6 +64,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- The database file is `openbutler.db` (was `state.db`): adopted once on
+  the next open - the legacy file and its write-ahead companions are
+  renamed in place, rows intact, and once the new name exists the legacy
+  name is never touched again. One path names the file for every reader
+  and writer.
 
 ### Fixed
 

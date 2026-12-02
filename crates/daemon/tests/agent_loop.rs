@@ -914,7 +914,7 @@ async fn stop_cancels_the_running_turn() {
 /// only once the ledger writer opens, and these polls may run first, so a
 /// missing table is "not yet", not a failure.
 fn command_started_for(root: &Path, request_id: &str) -> bool {
-    let Ok(connection) = rusqlite::Connection::open(root.join("state.db")) else {
+    let Ok(connection) = rusqlite::Connection::open(root.join("openbutler.db")) else {
         return false;
     };
     let Ok(mut statement) = connection.prepare(
@@ -934,7 +934,7 @@ fn command_started(root: &Path) -> bool {
 
 /// The ledger's recorded states for one call, oldest first.
 fn ledger_states_for(root: &Path, request_id: &str) -> Vec<String> {
-    let connection = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).unwrap();
     let mut statement = connection
         .prepare(
             "SELECT state FROM openbutler_action_transitions \
@@ -1443,7 +1443,7 @@ fn notice_texts(record: &openbutler_daemon::state::SessionRecord) -> Vec<String>
 }
 
 fn ledger_states(root: &Path) -> Vec<String> {
-    let connection = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).unwrap();
     let mut statement = connection
         .prepare(
             "SELECT state FROM openbutler_action_transitions \
@@ -2783,7 +2783,7 @@ struct UsageRowView {
 }
 
 fn usage_rows(root: &Path) -> Vec<UsageRowView> {
-    let connection = rusqlite::Connection::open(root.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).unwrap();
     let mut statement = connection
         .prepare(
             "SELECT id, at_ms, run_kind, status, attempt, input_tokens, output_tokens,

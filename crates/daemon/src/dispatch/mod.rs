@@ -1209,7 +1209,7 @@ fn owned_session_ids(
         return None;
     }
     let empty = std::collections::HashSet::new();
-    let Ok(connection) = rusqlite::Connection::open(data_dir.join("state.db")) else {
+    let Ok(connection) = rusqlite::Connection::open(crate::ledger::db_path(data_dir)) else {
         return Some(empty);
     };
     let Ok(mut statement) =

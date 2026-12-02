@@ -348,7 +348,7 @@ async fn a_standalone_compaction_swaps_the_conversation_and_lands_the_row() {
     // The summarisation request is accounted for: one row, compaction
     // kind, the source's key and the tokens the fake stated
     // (legacy `onStepUsage(report, 'compaction')`).
-    let connection = rusqlite::Connection::open(dir.join("state.db")).unwrap();
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
     let mut statement = connection
         .prepare(
             "SELECT session_id, run_kind, attempt, status, input_tokens, output_tokens,
