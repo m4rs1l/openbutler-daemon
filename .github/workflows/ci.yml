@@ -82,7 +82,7 @@ jobs:
           mine=$(grep -oP 'rev = "\K[0-9a-f]+' Cargo.toml | head -1)
           theirs=$(curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler-cli/main/Cargo.toml | grep -oP 'rev = "\K[0-9a-f]+' | head -1)
           if [ -z "$mine" ] || [ -z "$theirs" ]; then echo "::error::protocol pin not found"; exit 1; fi
-          git fetch --depth=1 https://github.com/m4rs1l/openbutler-cli.git "$theirs"
+          git fetch --filter=blob:none https://github.com/m4rs1l/openbutler-cli.git main
           git merge-base --is-ancestor "$mine" "$theirs" || {
             echo "::error::the CLI pin $theirs trails this daemon pin $mine - bump the rev in openbutler-cli/Cargo.toml"; exit 1; }
           echo "ok: the CLI pin $theirs covers this pin $mine"
