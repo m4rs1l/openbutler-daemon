@@ -163,6 +163,44 @@ pub fn spawn(data_dir: PathBuf) {
     });
 }
 
+/// The operator-facing sentence for a check that will not (or cannot)
+/// apply anything: the synchronized `daemon.update` path shows this for
+/// every non-staged outcome.
+pub fn describe(outcome: &Outcome, current: &str) -> String {
+    match outcome {
+        Outcome::Disabled => "Update retrieval is off.".to_owned(),
+        Outcome::UpToDate => format!("Already on {current} - no newer release."),
+        Outcome::Available { version } => format!(
+            "Version {version} is a larger release: fetch it from the releases page; only patches arrive by command."
+        ),
+        Outcome::Skipped(error) => format!("The update check did not complete: {error}"),
+        Outcome::Staged { version, .. } => format!("Update {version} downloaded and verified."),
+    }
+}
+
+/// Swap a staged build into place and start the replacement, then let the
+/// caller shut this host down. The replacement waits on the start lock
+/// until this process exits, so nothing races the port. A failure at any
+/// step restores the previous binary - a half-applied update never stays.
+pub fn apply(exe: &Path, staged: &Path, version: &str) -> Result<String, String> {
+    let backup = exe.with_extension("old");
+    std::fs::rename(exe, &backup)
+        .map_err(|error| format!("Could not keep the previous build: {error}"))?;
+    if let Err(error) = std::fs::copy(staged, exe) {
+        let _ = std::fs::rename(&backup, exe);
+        return Err(format!("Could not install the staged build: {error}"));
+    }
+    if let Err(error) = std::process::Command::new(exe).arg("run").spawn() {
+        let _ = std::fs::remove_file(exe);
+        let _ = std::fs::rename(&backup, exe);
+        return Err(format!("Could not start the new build: {error}"));
+    }
+    Ok(format!(
+        "Update {version} applied. The previous build is kept as {}.",
+        backup.display()
+    ))
+}
+
 /// Extract the bundle's daemon binary beside the manifest: one file,
 /// `openbutlerd` (or `.exe`), the same ceiling as the download. An
 /// archive without it cannot be applied, so staging refuses.
@@ -356,4 +394,109 @@ async fn announce(data_dir: &Path, version: &str, staged: Option<&Path>) {
         extra: Some(extra),
     };
     let _ = crate::notifications::emit(data_dir, emit);
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// The synchronized path answers every non-staged outcome with its own
+    /// sentence - the operator never sees a struct or an enum.
+    #[test]
+    fn every_outcome_has_a_sentence() {
+        assert_eq!(
+            describe(&Outcome::Disabled, "0.0.13"),
+            "Update retrieval is off."
+        );
+        assert_eq!(
+            describe(&Outcome::UpToDate, "0.0.13"),
+            "Already on 0.0.13 - no newer release."
+        );
+        let available = describe(
+            &Outcome::Available {
+                version: "0.1.0".to_owned(),
+            },
+            "0.0.13",
+        );
+        assert!(available.contains("larger release"), "{available}");
+        let staged = describe(
+            &Outcome::Staged {
+                version: "0.0.14".to_owned(),
+                staged: PathBuf::from("x"),
+            },
+            "0.0.13",
+        );
+        assert!(staged.contains("0.0.14"), "{staged}");
+        let skipped = describe(&Outcome::Skipped("network".to_owned()), "0.0.13");
+        assert!(skipped.contains("network"), "{skipped}");
+    }
+
+    /// The swap: previous build kept as `.old`, staged bytes in place, the
+    /// replacement started. The stand-in executable is the platform's own
+    /// shell (copied): it runs with any argument and exits, so the spawn
+    /// path is real while nothing of ours is executed by mistake.
+    #[test]
+    fn apply_swaps_keeps_a_backup_and_starts_the_replacement() {
+        let dir = std::env::temp_dir().join(format!("ob-apply-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("openbutlerd-test.exe");
+        let staged = dir.join("staged");
+        let stand_in = if cfg!(windows) {
+            std::path::PathBuf::from(
+                std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()),
+            )
+            .join("System32\\cmd.exe")
+        } else {
+            std::path::PathBuf::from("/bin/sh")
+        };
+        std::fs::copy(&stand_in, &exe).unwrap();
+        // The staged payload is a runnable stand-in too: `apply` spawns the
+        // installed bytes, so they must actually execute.
+        std::fs::copy(&stand_in, &staged).unwrap();
+
+        let sentence = apply(&exe, &staged, "9.9.9").unwrap();
+        assert!(sentence.contains("9.9.9"), "{sentence}");
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            std::fs::read(&staged).unwrap(),
+            "the staged bytes are in place"
+        );
+        assert!(
+            exe.with_extension("old").exists(),
+            "the previous build is kept as .old"
+        );
+        for _ in 0..20 {
+            if std::fs::remove_dir_all(&dir).is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
+    /// A staged file that cannot be copied leaves the running build alone.
+    #[test]
+    fn a_missing_staged_binary_restores_the_previous_build() {
+        let dir = std::env::temp_dir().join(format!("ob-apply-fail-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("openbutlerd-test");
+        let original = b"the-old-build";
+        std::fs::write(&exe, original).unwrap();
+
+        let error = apply(&exe, &dir.join("absent"), "9.9.9").unwrap_err();
+        assert!(error.contains("staged"), "{error}");
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            original,
+            "the old build is back"
+        );
+        assert!(
+            !exe.with_extension("old").exists(),
+            "no backup was left behind"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

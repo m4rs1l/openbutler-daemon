@@ -7,7 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-## [0.0.13] - 2026-12-02
+### Added
+
+- `daemon.update` at the dispatch surface: the synchronized check
+  (`check_once` on demand), the staged swap applied to the running host
+  (`apply` keeps the previous build as `.old` and holds the replacement
+  at the start lock until this host exits), the busy-turn refusal and the
+  operator sentences for every outcome - pinned by unit tests for the
+  sentences and both swap paths, and by the CLI wire call.
 
 ### Fixed
 
@@ -15,6 +22,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   daemon's (the 2026-12-02 `config update` incident — the daemon
   supported an action its client's frozen catalog refused). The job
   fetches the other repo's pin and fails on drift, in both directions.
+
+## [0.0.13] - 2026-12-02
 
 ### Added
 

@@ -30,6 +30,7 @@ pub mod session_send;
 pub(crate) mod session_write;
 mod sessions_prune;
 mod skills;
+mod update;
 mod usage_report;
 mod users;
 
@@ -91,6 +92,7 @@ const PRE_ATTACH: &[&str] = &[
     "notifications.mark-read",
     "daemon.install",
     "daemon.uninstall",
+    "daemon.update",
     "telegram.status",
     "telegram.pair",
     "telegram.test",
@@ -1046,6 +1048,34 @@ fn route(
                 failure(request, error)
             }
         },
+        // The update pipeline: synchronized check, staged swap and the
+        // self-restart, all on this host - the operator only asks.
+        "daemon.update" => {
+            match update::update_blocking(host, data_dir, state, crate::update::RELEASES_URL) {
+                Ok(sentence) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.update_applied",
+                        "daemon.update",
+                        "ok",
+                        "",
+                    );
+                    success(request, json!({ "sentence": sentence }))
+                }
+                Err(error) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.update_applied",
+                        "daemon.update",
+                        "failed",
+                        &error,
+                    );
+                    failure(request, error)
+                }
+            }
+        }
         "daemon.uninstall" => match autostart::uninstall(request) {
             Ok(payload) => {
                 audit_event(
