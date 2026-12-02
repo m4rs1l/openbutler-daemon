@@ -182,7 +182,11 @@ pub fn describe(outcome: &Outcome, current: &str) -> String {
 /// caller shut this host down. The replacement waits on the start lock
 /// until this process exits, so nothing races the port. A failure at any
 /// step restores the previous binary - a half-applied update never stays.
-pub fn apply(exe: &Path, staged: &Path, version: &str) -> Result<String, String> {
+pub fn apply(
+    exe: &Path,
+    staged: &Path,
+    version: &str,
+) -> Result<(String, std::process::Child), String> {
     let backup = exe.with_extension("old");
     std::fs::rename(exe, &backup)
         .map_err(|error| format!("Could not keep the previous build: {error}"))?;
@@ -190,15 +194,60 @@ pub fn apply(exe: &Path, staged: &Path, version: &str) -> Result<String, String>
         let _ = std::fs::rename(&backup, exe);
         return Err(format!("Could not install the staged build: {error}"));
     }
-    if let Err(error) = std::process::Command::new(exe).arg("run").spawn() {
-        let _ = std::fs::remove_file(exe);
-        let _ = std::fs::rename(&backup, exe);
-        return Err(format!("Could not start the new build: {error}"));
-    }
-    Ok(format!(
-        "Update {version} applied. The previous build is kept as {}.",
-        backup.display()
+    let child = match std::process::Command::new(exe).arg("run").spawn() {
+        Ok(child) => child,
+        Err(error) => {
+            let _ = std::fs::remove_file(exe);
+            let _ = std::fs::rename(&backup, exe);
+            return Err(format!("Could not start the new build: {error}"));
+        }
+    };
+    Ok((
+        format!(
+            "Update {version} applied. The previous build is kept as {}.",
+            backup.display()
+        ),
+        child,
     ))
+}
+
+/// Watch the freshly spawned replacement for its first moments. A child
+/// that exits within the window (a boot crash before the start lock) is
+/// rolled back automatically: the previous build is restored and the
+/// host reports the failure - no manual recovery, ever. A child still
+/// alive past the window has won the start-lock race against this
+/// exiting process, so it is released to run.
+pub fn verify_replacement(mut child: std::process::Child, exe: &Path) -> Result<(), String> {
+    let backup = exe.with_extension("old");
+    const SMOKE_MS: u64 = 1_500;
+    const TICK_MS: u64 = 50;
+    let mut waited = 0u64;
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                // The replacement died on its own: restore the previous
+                // build in place of the dead one and report it.
+                let _ = std::fs::remove_file(exe);
+                let restored = std::fs::rename(&backup, exe);
+                return Err(format!(
+                    "The new build exited right after start ({status}); \
+                     the previous build was restored{}.",
+                    if restored.is_ok() {
+                        ""
+                    } else {
+                        ", restore failed"
+                    }
+                ));
+            }
+            Ok(None) if waited >= SMOKE_MS => return Ok(()),
+            Ok(None) => {}
+            Err(error) => {
+                return Err(format!("Could not watch the new build: {error}"));
+            }
+        }
+        std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
+        waited += TICK_MS;
+    }
 }
 
 /// Extract the bundle's daemon binary beside the manifest: one file,
@@ -457,7 +506,7 @@ mod tests {
         // installed bytes, so they must actually execute.
         std::fs::copy(&stand_in, &staged).unwrap();
 
-        let sentence = apply(&exe, &staged, "9.9.9").unwrap();
+        let (sentence, _child) = apply(&exe, &staged, "9.9.9").unwrap();
         assert!(sentence.contains("9.9.9"), "{sentence}");
         assert_eq!(
             std::fs::read(&exe).unwrap(),
@@ -496,6 +545,52 @@ mod tests {
         assert!(
             !exe.with_extension("old").exists(),
             "no backup was left behind"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A replacement that dies within the smoke window rolls back on its
+    /// own: the previous build comes back into place, the caller gets the
+    /// failure - no manual recovery, ever.
+    #[test]
+    fn an_early_exiting_replacement_is_rolled_back_automatically() {
+        let dir = std::env::temp_dir().join(format!("ob-apply-smoke-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("openbutlerd-test");
+        let original = b"the-old-build";
+        std::fs::write(&exe, original).unwrap();
+        // Simulate `apply`'s post-swap state: the dead new binary sits at
+        // `exe`, the previous build waits as `.old`.
+        std::fs::write(&exe, b"the-broken-new-build").unwrap();
+        std::fs::write(exe.with_extension("old"), original).unwrap();
+
+        // A child that exits immediately - the boot-crash stand-in.
+        let child = {
+            #[cfg(windows)]
+            let mut command = {
+                let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
+                std::process::Command::new(std::path::Path::new(&windir).join("System32\\cmd.exe"))
+            };
+            #[cfg(not(windows))]
+            let mut command = std::process::Command::new("/bin/sh");
+            #[cfg(windows)]
+            command.args(["/c", "exit", "1"]);
+            #[cfg(not(windows))]
+            command.args(["-c", "exit 1"]);
+            command.spawn().unwrap()
+        };
+
+        let error = verify_replacement(child, &exe).unwrap_err();
+        assert!(error.contains("previous build was restored"), "{error}");
+        assert_eq!(
+            std::fs::read(&exe).unwrap(),
+            original,
+            "the previous build is back in place automatically"
+        );
+        assert!(
+            !exe.with_extension("old").exists(),
+            "the backup was consumed by the restore"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

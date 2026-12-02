@@ -18,7 +18,7 @@ use crate::update::Outcome;
 pub(super) fn update_blocking(
     host: &Host,
     data_dir: &Path,
-    state: &crate::dispatch::DispatchState,
+    state: &mut crate::dispatch::DispatchState,
     api_base: &str,
 ) -> Result<String, String> {
     match tokio::runtime::Handle::try_current() {
@@ -42,7 +42,7 @@ pub(super) fn update_blocking(
 async fn update(
     host: &Host,
     data_dir: &Path,
-    state: &crate::dispatch::DispatchState,
+    state: &mut crate::dispatch::DispatchState,
     api_base: &str,
 ) -> Result<String, String> {
     // A running turn owns the host: the swap restarts the process.
@@ -60,10 +60,16 @@ async fn update(
         Outcome::Staged { version, staged } => {
             let exe = std::env::current_exe()
                 .map_err(|error| format!("Could not locate the running build: {error}"))?;
-            let sentence = crate::update::apply(&exe, &staged, &version)?;
+            let (sentence, child) = crate::update::apply(&exe, &staged, &version)?;
+            // The replacement must survive its first moments: an early
+            // exit (a boot crash before the start lock) rolls back to the
+            // previous build instead of leaving a dead host behind.
+            crate::update::verify_replacement(child, &exe)?;
             // The sentence goes out first; the flag stops this host after
-            // the response (same path the stop arm takes).
-            host.request_shutdown();
+            // the response - the connection performs the shutdown only
+            // once the ack is on the wire (the stop arm's own rule:
+            // exiting first would lose the answer).
+            state.shutdown_after_response = true;
             Ok(sentence)
         }
         other => Ok(crate::update::describe(&other, current)),

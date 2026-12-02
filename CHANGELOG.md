@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- `daemon update` keeps its sentence on the wire: the arm now flags
+  `shutdown_after_response` instead of requesting the stop inline, so the
+  connection writes the ack before this host exits (the stop arm's rule).
+- The applied update is smoked: a replacement that dies within the first
+  moments (a boot crash) is rolled back to the previous build
+  automatically - `apply` hands the child to `verify_replacement`, which
+  restores `.old` and reports the failure; no manual recovery, ever.
 - The `pinsync` CI job: the CLI's protocol pin may never trail this
   daemon's (the 2026-12-02 `config update` incident — the daemon
   supported an action its client's frozen catalog refused). The job
