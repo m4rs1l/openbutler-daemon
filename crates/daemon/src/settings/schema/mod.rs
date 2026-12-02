@@ -135,6 +135,12 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
         }
         settings.command_shell = Some(shell.to_owned());
     }
+    if let Some(value) = doc.get("updateEnabled") {
+        let Some(flag) = value.as_bool() else {
+            return Err(SettingsError("updateEnabled must be a boolean".to_owned()));
+        };
+        settings.update_enabled = Some(flag);
+    }
     if let Some(value) = doc.get("daemon") {
         let Some(record) = as_record(value) else {
             return Err(SettingsError("daemon must be a mapping".to_owned()));

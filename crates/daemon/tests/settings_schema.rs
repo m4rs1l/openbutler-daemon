@@ -38,7 +38,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, defaultWorkspaceRoot, daemon, telegram, team, custodian";
+const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, custodian";
 
 const KNOWN_PROVIDER: &str =
     "enabled, keys, models, url, npm, options, routing, modelRouting, payload, modelSpecs";

@@ -190,6 +190,10 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // racing it deadlocks the first pump pass on Windows
         // (`database is locked`).
         host.spawn_schedule_pump(&config::data_dir());
+        // The patch-update check retrieves in the background (jittered
+        // first pass, then daily); the swap waits for the operator's
+        // `openbutler daemon update`, never for this loop.
+        openbutler_daemon::update::spawn(config::data_dir());
         let shutdown = host.subscribe_shutdown();
 
         if let Some(addr) = listen {

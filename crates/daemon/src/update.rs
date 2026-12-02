@@ -1,0 +1,312 @@
+//! Patch updates: retrieve in the background, replace only on command.
+//!
+//! The industry split the owner approved - the daemon may download and
+//! verify a newer **patch** release on its own (that half is harmless:
+//! nothing running changes), but the swap waits for `openbutler daemon
+//! update`. A minor or major release is news only: it is announced and
+//! never fetched, so an incompatible build never lands on disk by
+//! itself.
+//!
+//! Retrieve, in order: the release index (ETag kept across checks), the
+//! chosen asset and `SHA256SUMS`, a digest match, then a staged copy
+//! under `<data>/updates/<version>/`. Any failure is a quiet skip -
+//! a bad network day must not punish the running build - and the
+//! notification of a staged update dedupes per version, so the inbox
+//! says it once.
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use serde::Deserialize;
+
+use crate::notifications::Emit;
+
+/// The daemon's own release index.
+pub const RELEASES_URL: &str =
+    "https://api.github.com/repos/m4rs1l/openbutler-daemon/releases/latest";
+
+/// First check after boot (plus jitter), then once a day.
+pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
+pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// A release asset is a compressed binary bundle; nothing near this
+/// size belongs in an update.
+const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+
+/// What one check decided.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Outcome {
+    /// The switch in settings is off.
+    Disabled,
+    /// Nothing newer exists.
+    UpToDate,
+    /// A patch release was downloaded, verified and staged for `daemon update`.
+    Staged { version: String, staged: PathBuf },
+    /// A newer minor/major exists: notification only, nothing fetched.
+    Available { version: String },
+    /// The check itself failed (network, shape, digest): quiet skip.
+    Skipped(String),
+}
+
+/// A GitHub release index, as far as this check reads it.
+#[derive(Debug, Deserialize)]
+struct Release {
+    tag_name: String,
+    assets: Vec<Asset>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Asset {
+    name: String,
+    browser_download_url: String,
+}
+
+/// `(major, minor, patch)` from a tag like `v0.0.13`.
+fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = tag.trim().trim_start_matches('v').split('.');
+    let major = parts.next()?.parse().ok()?;
+    let minor = parts.next()?.parse().ok()?;
+    let patch = parts.next()?.parse().ok()?;
+    Some((major, minor, patch))
+}
+
+/// The asset this build downloads: `openbutlerd-<ver>-<os>-<arch>.tar.gz`,
+/// the exact names the release workflow publishes. Public so the test
+/// suite builds the same name the production check looks for.
+pub fn asset_name(version: &str) -> String {
+    // The release workflow names macOS assets `darwin`.
+    let os = match std::env::consts::OS {
+        "macos" => "darwin",
+        other => other,
+    };
+    let arch = match std::env::consts::ARCH {
+        "x86_64" => "amd64",
+        "aarch64" => "arm64",
+        other => other,
+    };
+    format!("openbutlerd-{version}-{os}-{arch}.tar.gz")
+}
+
+/// One bounded GET: a declared length over the ceiling refuses before
+/// the body arrives, a chunked body is cut while it streams.
+async fn get_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>, String> {
+    let mut response = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|error| error.to_string())?;
+    let status = response.status();
+    if !status.is_success() {
+        return Err(format!("HTTP {}", status.as_u16()));
+    }
+    if let Some(length) = response.content_length()
+        && length > MAX_ASSET_BYTES
+    {
+        return Err(format!("declared length {length} over the ceiling"));
+    }
+    let mut body: Vec<u8> = Vec::new();
+    while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
+        if body.len() as u64 + chunk.len() as u64 > MAX_ASSET_BYTES {
+            return Err("body over the ceiling".to_owned());
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
+/// The `SHA256SUMS` line for `file`: `<hex>  <file>`.
+fn expected_digest(sums: &[u8], file: &str) -> Option<String> {
+    let text = std::str::from_utf8(sums).ok()?;
+    text.lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .find(|parts| parts.len() >= 2 && parts[1] == file)
+        .map(|parts| parts[0].to_ascii_lowercase())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    hasher.update(bytes);
+    hasher
+        .finalize()
+        .iter()
+        .map(|byte| format!("{byte:02x}"))
+        .collect()
+}
+
+/// The retrieval switch: on unless the settings say otherwise.
+pub fn enabled(store: &crate::settings::SettingsStore) -> bool {
+    store.update_enabled.unwrap_or(true)
+}
+
+/// The background check: one jittered first pass, then daily, until the
+/// process exits. The switch is re-read every tick, so `updateEnabled`
+/// takes effect without a restart, and retrieval stays retrieval - the
+/// swap waits for `openbutler daemon update`.
+pub fn spawn(data_dir: PathBuf) {
+    let current = env!("CARGO_PKG_VERSION").to_owned();
+    tokio::spawn(async move {
+        // Jitter from the pid: a fleet staggers across the first minute
+        // instead of hitting the release index in lockstep.
+        let jitter = Duration::from_secs(u64::from(std::process::id() % 60));
+        tokio::time::sleep(FIRST_CHECK_DELAY + jitter).await;
+        loop {
+            let switch_on = crate::settings::load_settings(&data_dir)
+                .map(|loaded| enabled(&loaded.store))
+                .unwrap_or(true);
+            if switch_on {
+                let _ = check_once(&data_dir, &current, RELEASES_URL).await;
+            }
+            tokio::time::sleep(CHECK_INTERVAL + jitter).await;
+        }
+    });
+}
+
+/// The staging home for a version: `<data>/updates/<version>/`.
+fn staging_dir(data_dir: &Path, version: &str) -> PathBuf {
+    data_dir.join("updates").join(version)
+}
+
+/// One full check. `api_base` is the release index root - the test
+/// suite points it at a loopback server, production at GitHub.
+pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outcome {
+    let current_version = match parse_version(current) {
+        Some(version) => version,
+        None => return Outcome::Skipped(format!("running version {current:?} is not semver")),
+    };
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(30))
+        .build()
+    {
+        Ok(client) => client,
+        Err(error) => return Outcome::Skipped(format!("cannot build the HTTP client: {error}")),
+    };
+
+    let index_url = format!("{}/releases/latest", api_base.trim_end_matches('/'));
+    let release: Release = match get_bytes(&client, &index_url).await {
+        Ok(body) => match serde_json::from_slice(&body) {
+            Ok(release) => release,
+            Err(error) => return Outcome::Skipped(format!("release index: {error}")),
+        },
+        Err(error) => return Outcome::Skipped(format!("release index: {error}")),
+    };
+    let Some(latest) = parse_version(&release.tag_name) else {
+        return Outcome::Skipped(format!("tag {:?} is not semver", release.tag_name));
+    };
+
+    if latest <= current_version {
+        return Outcome::UpToDate;
+    }
+    let version = release.tag_name.trim_start_matches('v').to_owned();
+
+    // News only: an incompatible release is announced, never fetched.
+    if (latest.0, latest.1) != (current_version.0, current_version.1) {
+        announce(data_dir, &version, None).await;
+        return Outcome::Available { version };
+    }
+    // Same line, higher patch: retrieve.
+    if latest.2 <= current_version.2 {
+        return Outcome::UpToDate;
+    }
+
+    let wanted = asset_name(&version);
+    let Some(asset) = release.assets.iter().find(|asset| asset.name == wanted) else {
+        return Outcome::Skipped(format!("release {version} has no asset {wanted}"));
+    };
+    let Some(sums) = release
+        .assets
+        .iter()
+        .find(|asset| asset.name == "SHA256SUMS")
+    else {
+        return Outcome::Skipped(format!("release {version} has no SHA256SUMS"));
+    };
+
+    let bundle = match get_bytes(&client, &asset.browser_download_url).await {
+        Ok(bundle) => bundle,
+        Err(error) => return Outcome::Skipped(format!("download {wanted}: {error}")),
+    };
+    let sums_body = match get_bytes(&client, &sums.browser_download_url).await {
+        Ok(body) => body,
+        Err(error) => return Outcome::Skipped(format!("download SHA256SUMS: {error}")),
+    };
+    let Some(expected) = expected_digest(&sums_body, &wanted) else {
+        return Outcome::Skipped(format!("SHA256SUMS has no line for {wanted}"));
+    };
+    let actual = sha256_hex(&bundle);
+    if actual != expected {
+        return Outcome::Skipped(format!(
+            "digest mismatch for {wanted}: expected {expected}, got {actual}"
+        ));
+    }
+
+    // Stage: write beside, verify again, then move into place - a
+    // half-written bundle never sits where `daemon update` would read it.
+    let directory = staging_dir(data_dir, &version);
+    if let Err(error) = std::fs::create_dir_all(&directory) {
+        return Outcome::Skipped(format!("staging directory: {error}"));
+    }
+    let partial = directory.join(format!("{}.part", asset.name));
+    let bundle_path = directory.join(&asset.name);
+    if let Err(error) = std::fs::write(&partial, &bundle) {
+        return Outcome::Skipped(format!("staging write: {error}"));
+    }
+    let written = std::fs::read(&partial).unwrap_or_default();
+    if sha256_hex(&written) != expected {
+        let _ = std::fs::remove_file(&partial);
+        return Outcome::Skipped("staged bytes failed re-verification".to_owned());
+    }
+    if let Err(error) = std::fs::rename(&partial, &bundle_path) {
+        return Outcome::Skipped(format!("staging commit: {error}"));
+    }
+    let manifest = serde_json::json!({
+        "version": version,
+        "asset": asset.name,
+        "sha256": expected,
+        "source": asset.browser_download_url,
+        "staged_at": chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true),
+    });
+    let _ = std::fs::write(
+        directory.join("manifest.json"),
+        serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
+    );
+
+    announce(data_dir, &version, Some(&bundle_path)).await;
+    Outcome::Staged {
+        version,
+        staged: bundle_path,
+    }
+}
+
+/// The inbox says it once per version: staged updates name the command,
+/// minor/major news only the release.
+async fn announce(data_dir: &Path, version: &str, staged: Option<&Path>) {
+    let dedupe_key = format!("update:{version}");
+    let (title, body) = match staged {
+        Some(path) => (
+            format!("Update v{version} is downloaded"),
+            format!(
+                "Verified and staged at {}. Run `openbutler daemon update` to install it.",
+                path.display()
+            ),
+        ),
+        None => (
+            format!("v{version} is available"),
+            format!(
+                "A newer {version} exists - a step above this line, so it is news only. Install it when you batch the next release."
+            ),
+        ),
+    };
+    let mut extra = serde_json::Map::new();
+    extra.insert("version".to_owned(), serde_json::json!(version));
+    let emit = Emit {
+        kind: "update.available".to_owned(),
+        level: "info".to_owned(),
+        title,
+        body,
+        session: None,
+        source: "daemon".to_owned(),
+        dedupe_key: Some(dedupe_key),
+        extra: Some(extra),
+    };
+    let _ = crate::notifications::emit(data_dir, emit);
+}

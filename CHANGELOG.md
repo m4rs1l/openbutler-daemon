@@ -53,6 +53,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   capability key its role must hold - so third-party clients compute
   their whole surface from the wire and never hardcode a permission
   table (pinned against the protocol catalog).
+- Patch update retrieval: a jittered check after boot and daily after
+  that asks the release index, and a newer **patch** on the same line is
+  downloaded, SHA-256-verified against `SHA256SUMS` and staged under
+  `<data>/updates/<version>/` - nothing running ever changes, and the
+  swap waits for `openbutler daemon update`. A minor/major release is
+  news only (never fetched), a digest mismatch stages nothing, and the
+  inbox announces each version once. The `updateEnabled` setting (on by
+  default) switches retrieval off without a restart.
 
 ### Fixed
 

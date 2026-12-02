@@ -187,6 +187,9 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
     {
         document.insert("commandShell".to_owned(), json!(shell));
     }
+    if let Some(flag) = store.update_enabled {
+        document.insert("updateEnabled".to_owned(), json!(flag));
+    }
 
     if let Some(daemon) = &store.daemon {
         document.insert(

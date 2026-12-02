@@ -23,6 +23,8 @@ pub struct SettingsStore {
     pub roles: Option<BTreeMap<String, RoleBinding>>,
     pub approval_timeout_seconds: Option<u64>,
     pub command_shell: Option<String>,
+    /// The update retrieval switch; `None` is on (the default).
+    pub update_enabled: Option<bool>,
 
     pub daemon: Option<DaemonSettings>,
     pub telegram: Option<TelegramSettings>,
@@ -56,6 +58,7 @@ pub fn default_settings() -> SettingsStore {
         roles: None,
         approval_timeout_seconds: None,
         command_shell: None,
+        update_enabled: None,
 
         daemon: None,
         telegram: None,
