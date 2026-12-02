@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -269,7 +269,17 @@ pub fn schema_sql() -> String {
             origin_session_id TEXT NOT NULL,
             instruction TEXT NOT NULL,
             trigger_json TEXT NOT NULL
-        );"
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_denials (
+            id INTEGER PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            input_preview TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            denied_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_approvals (fingerprint TEXT PRIMARY KEY);"
     )
 }
 

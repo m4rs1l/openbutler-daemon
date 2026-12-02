@@ -64,6 +64,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it over the wire with `settings.set-update` (`{enabled}`) - saved
   through the settings pair, reloaded into the live copy, audited as
   `audit.settings_changed`.
+- The auto-review stores move into `openbutler.db` (`openbutler_denials`
+  with the 50-cap keeping the newest, `openbutler_approvals` one-shot
+  markers, schema 6 → 7): a recorded denial and an approval marker are
+  rows in one transaction each, consume rolls back unless the store
+  agrees (a failed commit still answers "no approval"), and a legacy
+  `auto-review-denials.json` / `auto-review-approvals.json` imports once
+  on read — a document that no longer parses still quarantines to
+  `.corrupt` first, an imported one retires to `.migrated` with its bytes.
 - The schedule store moves into `openbutler.db` (`openbutler_schedules`,
   schema 5 → 6): `load`/`save` read and replace rows in one transaction
   behind the host's store lock, a legacy `schedules.json` imports once on
