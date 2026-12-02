@@ -285,3 +285,64 @@ pub(crate) fn list_rows(data_root: &Path) -> Result<Vec<SessionRow>, rusqlite::E
     })?;
     rows.collect()
 }
+
+/// Every stored session id — the enumeration a directory walk can no
+/// longer provide on its own: a rows-era chat may have no directory at
+/// all.
+pub(crate) fn row_ids(data_root: &Path) -> Vec<String> {
+    let Ok(Some(connection)) = crate::ledger::open_readonly(data_root) else {
+        return Vec::new();
+    };
+    let Ok(mut statement) = connection.prepare("SELECT session_id FROM openbutler_sessions") else {
+        return Vec::new();
+    };
+    let Ok(rows) = statement.query_map([], |row| row.get::<_, String>(0)) else {
+        return Vec::new();
+    };
+    rows.filter_map(Result::ok).collect()
+}
+
+/// The `(updated_at_ms, entry bytes)` a rows-backed session presents —
+/// retention's re-check fingerprint, measured the same way the index
+/// measures its own. `None` when the row is gone.
+pub(crate) fn fingerprint(data_root: &Path, id: &str) -> Option<(i64, i64)> {
+    let connection = crate::ledger::open_readonly(data_root).ok().flatten()?;
+    connection
+        .query_row(
+            "SELECT s.updated_at_ms,
+                    COALESCE((SELECT SUM(LENGTH(e.entry_json))
+                              FROM openbutler_session_entries e
+                              WHERE e.session_id = s.session_id), 0)
+             FROM openbutler_sessions s WHERE s.session_id = ?1",
+            [id],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )
+        .ok()
+}
+
+/// Removes a session and everything joined to it: the transcript rows
+/// and the ownership stamp. `false` means there were no rows to delete
+/// (a document-only legacy record lives on disk alone).
+pub(crate) fn delete(data_root: &Path, id: &str) -> Result<bool, String> {
+    let connection = crate::ledger::open_writable(data_root).map_err(|error| error.to_string())?;
+    let transaction = connection
+        .unchecked_transaction()
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute(
+            "DELETE FROM openbutler_session_entries WHERE session_id = ?1",
+            [id],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction
+        .execute("DELETE FROM session_owners WHERE session_id = ?1", [id])
+        .map_err(|error| error.to_string())?;
+    let removed = transaction
+        .execute(
+            "DELETE FROM openbutler_sessions WHERE session_id = ?1",
+            [id],
+        )
+        .map_err(|error| error.to_string())?;
+    transaction.commit().map_err(|error| error.to_string())?;
+    Ok(removed > 0)
+}

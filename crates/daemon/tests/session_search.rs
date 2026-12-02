@@ -279,7 +279,7 @@ async fn tool_output_is_hidden_unless_requested() {
 }
 
 #[tokio::test]
-async fn a_changed_file_is_reindexed_and_a_deleted_one_disappears() {
+async fn a_changed_record_is_reindexed_and_a_deleted_one_disappears() {
     let root = temp_data_dir("search-sync");
     let id = session_id(5);
     write_session(
@@ -291,22 +291,34 @@ async fn a_changed_file_is_reindexed_and_a_deleted_one_disappears() {
     let before = run(&tool, &context(&root, json!({ "query": "alpha" }))).await;
     assert_eq!(before["total"], 0);
 
-    // Rewrite the same file with the word; the next search must see it.
-    std::thread::sleep(std::time::Duration::from_millis(10));
-    write_session(
-        &root,
+    // The store is the source: saving the changed record is what the
+    // next search must see — the import landed the first version.
+    let changed = openbutler_daemon::state::parse_record(&session_body(
         &id,
-        &session_body(
-            &id,
-            None,
-            r#"{ "kind": "assistant", "text": "alpha arrived" }"#,
-        ),
-    );
+        None,
+        r#"{ "kind": "assistant", "text": "alpha arrived" }"#,
+    ))
+    .expect("record parses");
+    openbutler_daemon::state::save_session(&root, &changed, true).expect("the rows land");
     let after = run(&tool, &context(&root, json!({ "query": "alpha" }))).await;
     assert_eq!(after["total"], 1);
 
-    // Remove the file: its rows must go with it.
-    std::fs::remove_dir_all(root.join("sessions").join(&id)).unwrap();
+    // Remove the rows the way retention's apply does: the index drops
+    // what the store no longer holds.
+    let connection = rusqlite::Connection::open(root.join("openbutler.db")).unwrap();
+    connection
+        .execute(
+            "DELETE FROM openbutler_session_entries WHERE session_id = ?1",
+            [&id],
+        )
+        .unwrap();
+    connection
+        .execute(
+            "DELETE FROM openbutler_sessions WHERE session_id = ?1",
+            [&id],
+        )
+        .unwrap();
+    drop(connection);
     let gone = run(&tool, &context(&root, json!({ "query": "alpha" }))).await;
     assert_eq!(gone["total"], 0);
     assert_eq!(gone["indexedSessions"], 0);

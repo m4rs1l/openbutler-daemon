@@ -33,14 +33,16 @@ use crate::ledger::{now_ms, parse_duration};
 use crate::shape::{format_bytes, screen_line as line};
 use crate::state::{CUSTODIAN_SESSION_ID, is_session_id, record_path, sessions_directory};
 
-/// One selected record: the file it was seen at, the exact modification time
-/// and size the identity check re-reads before deleting.
+/// One selected record: the path the identity check re-reads before
+/// deleting, the timestamp and size the answer prints, and — rows-era
+/// sessions — the store fingerprint instead of a file's metadata.
 struct Candidate {
     id: String,
     path: PathBuf,
-    modified: SystemTime,
+    modified: Option<SystemTime>,
     modified_ms: i64,
     size_bytes: u64,
+    row: Option<(i64, i64)>,
 }
 
 /// `sessions.prune`: `{olderThan: "30d", apply?: bool}`.
@@ -97,10 +99,24 @@ pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
             continue;
         }
         // The record's own directory holds the transcript and its files: one
-        // lifetime, one removal (the source removed the same tree).
-        match file.path.parent().map(fs::remove_dir_all) {
-            Some(Ok(())) => deleted += 1,
-            _ => failed += 1,
+        // lifetime, one removal (the source removed the same tree). A
+        // rows-era session may have no directory at all — absent is fine,
+        // any other removal failure stops the record from going.
+        let removed_directory = match file.path.parent() {
+            Some(parent) => match fs::remove_dir_all(parent) {
+                Ok(()) => true,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => true,
+                Err(_) => false,
+            },
+            None => false,
+        };
+        if !removed_directory {
+            failed += 1;
+            continue;
+        }
+        match crate::store::sessions::delete(data_dir, &file.id) {
+            Ok(_) => deleted += 1,
+            Err(_) => failed += 1,
         }
     }
     lines.push(line(
@@ -125,28 +141,56 @@ pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
     }))
 }
 
-/// The selection: `sessions/<id>/<id>.json` records whose modification time
-/// is strictly older than the cutoff, custodian excluded, oldest first and
-/// id-ascending on ties (the source's `listSessionFiles` order).
+/// The selection: every stored session — rows first, directories only
+/// as the place legacy documents and attachments still live — whose
+/// activity is strictly older than the cutoff, custodian excluded,
+/// oldest first and id-ascending on ties (the source's order).
 fn select(data_dir: &Path, cutoff_ms: i64) -> Result<Vec<Candidate>, String> {
-    let entries = match fs::read_dir(sessions_directory(data_dir)) {
-        Ok(entries) => entries,
-        // A missing sessions directory simply has no sessions.
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+    let mut ids: std::collections::HashSet<String> = crate::store::sessions::row_ids(data_dir)
+        .into_iter()
+        .collect();
+    match fs::read_dir(sessions_directory(data_dir)) {
+        Ok(entries) => {
+            for entry in entries.flatten() {
+                ids.insert(entry.file_name().to_string_lossy().into_owned());
+            }
+        }
+        // A missing sessions directory simply adds no legacy ids.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Err(error) => return Err(error.to_string()),
-    };
+    }
     let mut selection = Vec::new();
-    for entry in entries.flatten() {
-        let id = entry.file_name().to_string_lossy().into_owned();
+    for id in ids {
         // Retention never deletes the machine's own session: it is not a chat,
         // and nothing recreates it except the host starting with an empty
         // record.
         if !is_session_id(&id) || id == CUSTODIAN_SESSION_ID {
             continue;
         }
-        // The record is the only file the layout puts in a session directory
-        // that counts; a damaged or partial directory is skipped whole
-        // instead of half-deleted.
+        // Rows are the truth: a stored session answers with its own
+        // fingerprint and needs no directory to be prunable.
+        if let Some((updated_ms, bytes)) = crate::store::sessions::fingerprint(data_dir, &id) {
+            if updated_ms >= cutoff_ms {
+                continue;
+            }
+            let path = record_path(data_dir, &id).unwrap_or_else(|| {
+                sessions_directory(data_dir)
+                    .join(&id)
+                    .join(format!("{id}.json"))
+            });
+            selection.push(Candidate {
+                id,
+                path,
+                modified: None,
+                modified_ms: updated_ms,
+                size_bytes: u64::try_from(bytes).unwrap_or(0),
+                row: Some((updated_ms, bytes)),
+            });
+            continue;
+        }
+        // A legacy document not imported yet still answers through its
+        // file; a damaged or partial directory is skipped whole instead
+        // of half-deleted.
         let Some(path) = record_path(data_dir, &id) else {
             continue;
         };
@@ -165,9 +209,10 @@ fn select(data_dir: &Path, cutoff_ms: i64) -> Result<Vec<Candidate>, String> {
         selection.push(Candidate {
             id,
             path,
-            modified,
+            modified: Some(modified),
             modified_ms,
             size_bytes: metadata.len(),
+            row: None,
         });
     }
     selection.sort_by(|left, right| {
@@ -192,8 +237,13 @@ fn row(file: &Candidate) -> Value {
 
 /// The identity re-check (source L1500): the derived path, the recorded
 /// modification time and the recorded size must all still match, so a record
-/// rewritten between selection and deletion is left alone.
+/// rewritten between selection and deletion is left alone. Rows answer
+/// with their own fingerprint — the same updated-and-sized measure the
+/// selection took.
 fn still_the_same(data_dir: &Path, file: &Candidate) -> bool {
+    if let Some(expected) = file.row {
+        return crate::store::sessions::fingerprint(data_dir, &file.id) == Some(expected);
+    }
     let Some(path) = record_path(data_dir, &file.id) else {
         return false;
     };
@@ -203,7 +253,7 @@ fn still_the_same(data_dir: &Path, file: &Candidate) -> bool {
     let Ok(metadata) = fs::metadata(&path) else {
         return false;
     };
-    metadata.len() == file.size_bytes && metadata.modified().ok() == Some(file.modified)
+    metadata.len() == file.size_bytes && metadata.modified().ok() == file.modified
 }
 
 fn millis_of(time: SystemTime) -> Option<i64> {
@@ -252,7 +302,9 @@ mod tests {
         fs::write(&path, b"body").unwrap();
 
         let candidate = &select(&root, i64::MAX).unwrap()[0];
-        let recorded = candidate.modified;
+        let recorded = candidate
+            .modified
+            .expect("a file-backed candidate carries its modification time");
         fs::write(&path, b"longer body").unwrap();
         let handle = fs::OpenOptions::new().write(true).open(&path).unwrap();
         handle.set_modified(recorded).unwrap();

@@ -202,3 +202,42 @@ fn a_remote_connection_cannot_prune_session_files() {
     );
     assert!(dir.join("sessions").join(OLD_ID).is_dir());
 }
+
+/// The rows-era shape: the record lives in the store, with no directory
+/// and no document — retention still takes it, and the store forgets it.
+#[test]
+fn a_rows_only_session_prunes_with_its_rows() {
+    let dir = temp_data_dir("prune-rows");
+    let host = host_over(&dir);
+    let id = "ses-999999999";
+    // A legacy document imports with its 2020 activity stamp, then its
+    // directory goes the way of a session whose files were removed:
+    // what remains is exactly what a rows-era chat looks like.
+    let body = format!(
+        r#"{{ "version": 1, "id": "{id}", "title": "Rows era",
+  "createdAt": "2020-01-02T03:04:05.000Z",
+  "updatedAt": "2020-01-02T03:04:05.000Z",
+  "providerId": "test-provider", "modelId": "m", "hasUserMessage": true,
+  "entries": [ {{ "kind": "user", "text": "old chat", "source": "terminal" }} ],
+  "conversation": [] }}"#
+    );
+    let folder = dir.join("sessions").join(id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join(format!("{id}.json")), body).unwrap();
+    assert!(
+        openbutler_daemon::state::load_session(&dir, id).is_some(),
+        "the import runs"
+    );
+    fs::remove_dir_all(&folder).unwrap();
+
+    let result = result_of(call(
+        &host,
+        &dir,
+        json!({ "olderThan": "30d", "apply": true }),
+    ));
+    assert_eq!(result["deleted"], json!(1), "{result}");
+    assert!(
+        openbutler_daemon::state::load_session(&dir, id).is_none(),
+        "the rows are gone with it"
+    );
+}

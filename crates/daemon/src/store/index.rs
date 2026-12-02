@@ -21,7 +21,6 @@ use std::collections::HashSet;
 use std::fs;
 use std::path::Path;
 use std::sync::OnceLock;
-use std::time::UNIX_EPOCH;
 
 use openbutler_protocol::entry::SessionEntry;
 use regex::Regex;
@@ -90,12 +89,16 @@ pub struct SearchResult {
 /// Brings the session index in line with the files on disk and returns the
 /// counts. Cheap when nothing changed: only a `stat` per session.
 pub fn ensure_indexed(data_dir: &Path) -> Result<Counts, IndexError> {
-    // The hot path is read-only: one `stat` per session and one row lookup.
+    // A legacy document still beside the store imports first — the same
+    // one-shot the listing does — so search sees every session the
+    // picker can, whether it lives as rows or not yet.
+    import_legacy_documents(data_dir);
+    // The hot path is read-only: one fingerprint row per session.
     // A writable open is taken only when something actually changed - a
     // writable connection on a hundred-thousand-row database costs about two
     // hundred milliseconds, while the read-only check costs a few.
     if let Some(reader) = ledger::open_readonly(data_dir)?
-        && let Some(plan) = plan_changes(data_dir, &reader)?
+        && let Some(plan) = plan_changes(&reader)?
         && plan.changed.is_empty()
         && plan.stale.is_empty()
     {
@@ -104,19 +107,36 @@ pub fn ensure_indexed(data_dir: &Path) -> Result<Counts, IndexError> {
     sync_writable(data_dir)
 }
 
-/// What a sync would have to do.
+/// Imports any legacy session document still beside the store before the
+/// plan reads rows. One-shot per document: rows win afterwards, the
+/// file retires (or quarantines) exactly as every other reader does.
+fn import_legacy_documents(data_dir: &Path) {
+    let Ok(entries) = fs::read_dir(state::sessions_directory(data_dir)) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let id = entry.file_name().to_string_lossy().into_owned();
+        if !state::is_session_id(&id) {
+            continue;
+        }
+        if entry.path().join(format!("{id}.json")).is_file() {
+            let _ = state::load_session(data_dir, &id);
+        }
+    }
+}
+
+/// What a sync would have to do: `(id, updated_at_ms, entry bytes)` per
+/// changed stored session, plus the indexed ids the store no longer
+/// holds.
 struct Plan {
-    changed: Vec<(String, std::path::PathBuf, i64, i64)>,
+    changed: Vec<(String, i64, i64)>,
     stale: Vec<String>,
 }
 
-/// Compares the session files with the recorded `(mtime, size)`; `None` when
-/// the database has no index tables yet, which sends the caller to the
-/// writable path that creates them.
-fn plan_changes(
-    data_dir: &Path,
-    connection: &rusqlite::Connection,
-) -> Result<Option<Plan>, IndexError> {
+/// Compares the stored sessions with the recorded `(updated, bytes)`
+/// fingerprint; `None` when the database has no index tables yet, which
+/// sends the caller to the writable path that creates them.
+fn plan_changes(connection: &rusqlite::Connection) -> Result<Option<Plan>, IndexError> {
     let table: Option<i64> = connection
         .query_row(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'index_sources'",
@@ -127,35 +147,24 @@ fn plan_changes(
     if table.is_none() {
         return Ok(None);
     }
-    let directory = state::sessions_directory(data_dir);
+    let mut statement = connection.prepare(
+        "SELECT s.session_id, s.updated_at_ms,
+                COALESCE((SELECT SUM(LENGTH(e.entry_json))
+                          FROM openbutler_session_entries e
+                          WHERE e.session_id = s.session_id), 0)
+         FROM openbutler_sessions s",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
     let mut present: HashSet<String> = HashSet::new();
     let mut changed = Vec::new();
-    let Ok(entries) = fs::read_dir(&directory) else {
-        return Ok(Some(Plan {
-            changed,
-            stale: Vec::new(),
-        }));
-    };
-    for entry in entries.filter_map(Result::ok) {
-        if !entry.file_type().map(|kind| kind.is_dir()).unwrap_or(false) {
-            continue;
-        }
-        let id = entry.file_name().to_string_lossy().into_owned();
-        if !state::is_session_id(&id) {
-            continue;
-        }
-        let path = entry.path().join(format!("{id}.json"));
-        let Ok(metadata) = fs::metadata(&path) else {
-            continue;
-        };
-        let mtime_ms = metadata
-            .modified()
-            .ok()
-            .and_then(|stamp| stamp.duration_since(UNIX_EPOCH).ok())
-            .map(|duration| duration.as_millis() as i64)
-            .unwrap_or(0);
-        let size_bytes = i64::try_from(metadata.len()).unwrap_or(i64::MAX);
-        present.insert(id.clone());
+    for row in rows {
+        let (id, updated_ms, bytes) = row?;
         let known: Option<(i64, i64)> = connection
             .query_row(
                 "SELECT mtime_ms, size_bytes FROM index_sources WHERE spec = ?1 AND source_id = ?2",
@@ -163,8 +172,9 @@ fn plan_changes(
                 |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        if known != Some((mtime_ms, size_bytes)) {
-            changed.push((id, path, mtime_ms, size_bytes));
+        present.insert(id.clone());
+        if known != Some((updated_ms, bytes)) {
+            changed.push((id, updated_ms, bytes));
         }
     }
     let stale: Vec<String> = {
@@ -183,11 +193,11 @@ fn plan_changes(
 /// decision in one place even if a file changed between the two opens.
 fn sync_writable(data_dir: &Path) -> Result<Counts, IndexError> {
     let mut connection = ledger::open_writable(data_dir)?;
-    let Some(plan) = plan_changes(data_dir, &connection)? else {
+    let Some(plan) = plan_changes(&connection)? else {
         return counts(&connection);
     };
-    for (id, path, mtime_ms, size_bytes) in &plan.changed {
-        index_session(&mut connection, path, id, *mtime_ms, *size_bytes)?;
+    for (id, updated_ms, bytes) in &plan.changed {
+        index_record(data_dir, &mut connection, id, *updated_ms, *bytes)?;
     }
     for id in &plan.stale {
         delete_source(&mut connection, id)?;
@@ -260,90 +270,18 @@ fn record_unreadable(
     transaction.commit()?;
     Ok(())
 }
-fn index_session(
+/// Indexes one stored record: the store is the source, so the entries
+/// come from the rows and a record the read path refuses is marked
+/// `(unreadable)` instead of guessed at.
+fn index_record(
+    data_dir: &Path,
     connection: &mut rusqlite::Connection,
-    path: &Path,
     id: &str,
-    mtime_ms: i64,
+    updated_ms: i64,
     size_bytes: i64,
 ) -> Result<(), IndexError> {
-    // Streaming keeps memory flat whatever the size, so it is the default.
-    // A record it cannot parse - a legacy cut mid-character leaves a lone
-    // surrogate, which only the whole text can repair - falls back to the
-    // whole read, bounded by the read cap.
-    if index_streamed(connection, path, id, mtime_ms, size_bytes)? {
-        return Ok(());
-    }
-    if size_bytes <= crate::state::FULL_READ_LIMIT_BYTES as i64
-        && index_whole(connection, path, id, mtime_ms, size_bytes)?
-    {
-        return Ok(());
-    }
-    record_unreadable(connection, id, mtime_ms, size_bytes)
-}
-
-/// Streams one record into the index. `false` means it could not be read
-/// that way; the rows are rolled back, so the caller may try another path.
-fn index_streamed(
-    connection: &mut rusqlite::Connection,
-    path: &Path,
-    id: &str,
-    mtime_ms: i64,
-    size_bytes: i64,
-) -> Result<bool, IndexError> {
-    let transaction = connection.transaction()?;
-    clear_source(&transaction, id)?;
-    let mut display = 0i64;
-    let mut failure: Option<IndexError> = None;
-    let mut header: Option<(String, Option<String>, String)> = None;
-    let read = {
-        let mut on_meta = |meta: &openbutler_protocol::session::SessionMeta| {
-            header = Some((
-                meta.title.clone(),
-                meta.workspace_root.clone(),
-                meta.updated_at.clone(),
-            ));
-        };
-        let mut on_entry = |entry: &SessionEntry| {
-            if failure.is_some() {
-                return;
-            }
-            if let Err(error) = write_entry(&transaction, id, entry, &mut display) {
-                failure = Some(error);
-            }
-        };
-        state::stream_session_record(path, id, &mut on_meta, &mut on_entry)
-    };
-    let Some((title, workspace_root, updated_at)) = header.take() else {
-        return Ok(false);
-    };
-    if read.is_none() || failure.is_some() {
-        return Ok(false);
-    }
-    write_source(
-        &transaction,
-        id,
-        &title,
-        workspace_root.as_deref(),
-        &updated_at,
-        mtime_ms,
-        size_bytes,
-    )?;
-    transaction.commit()?;
-    Ok(true)
-}
-
-/// Reads one record whole and repairs what the stream cannot. `false` means
-/// it is unreadable by this path too.
-fn index_whole(
-    connection: &mut rusqlite::Connection,
-    path: &Path,
-    id: &str,
-    mtime_ms: i64,
-    size_bytes: i64,
-) -> Result<bool, IndexError> {
-    let Some(record) = state::read_session_record(path, id) else {
-        return Ok(false);
+    let Some(record) = state::load_session(data_dir, id) else {
+        return record_unreadable(connection, id, updated_ms, size_bytes);
     };
     let transaction = connection.transaction()?;
     clear_source(&transaction, id)?;
@@ -357,11 +295,11 @@ fn index_whole(
         &record.meta.title,
         record.meta.workspace_root.as_deref(),
         &record.meta.updated_at,
-        mtime_ms,
+        updated_ms,
         size_bytes,
     )?;
     transaction.commit()?;
-    Ok(true)
+    Ok(())
 }
 
 /// Rewrites the source row: what the record says about itself plus the

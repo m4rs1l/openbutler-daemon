@@ -121,6 +121,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The search index reads the store, not the directory: the sync
+  fingerprints `(updated_at_ms, entry bytes)` per stored session, a
+  rows-only chat indexes like any other, a legacy document imports
+  before the plan runs, and retiring that document no longer purges
+  what was indexed (the stale rule is now "the store dropped it").
+  The file-stream path is gone — `index_record` loads through the same
+  read doors the rest of the daemon uses, and a record the read bound
+  refuses is marked `(unreadable)` like any other.
+- `sessions.prune` prunes rows: selection enumerates the store (a
+  rows-era session may have no directory at all), the identity re-check
+  re-reads the stored fingerprint, and apply removes the directory when
+  one exists plus the transcript and ownership rows in the store.
 - The capability refusal now reads `Permission denied.` — a short, neutral
   line with no implementation vocabulary; which action was refused and
   which key was missing stay in the audit record (`audit.refused`), the
