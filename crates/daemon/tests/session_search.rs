@@ -107,7 +107,7 @@ async fn a_keyword_that_is_absent_falls_through_to_the_relaxed_tier() {
         &session_body(
             &docker_only,
             None,
-            r#"{ "kind": "assistant", "text": "docker is installed" }"#,
+            r#"{ "kind": "assistant", "text": "docker is available" }"#,
         ),
     );
     write_session(

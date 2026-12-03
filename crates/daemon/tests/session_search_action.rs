@@ -148,11 +148,7 @@ fn a_relaxed_hit_names_its_tier() {
         &host,
         &root,
         &mut state,
-        request(
-            "r1",
-            "session.search",
-            &[("query", json!("docker install"))],
-        ),
+        request("r1", "session.search", &[("query", json!("docker backup"))]),
     ));
     assert_eq!(result["total"], 1, "{result}");
     assert_eq!(result["matches"][0]["tier"], "relaxed");

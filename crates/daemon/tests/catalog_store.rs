@@ -489,8 +489,8 @@ fn a_cross_process_replacement_invalidates_the_memo() {
 #[test]
 fn model_id_candidates_spellings_in_preference_order() {
     assert_eq!(
-        model_id_candidates("gpt-4o@2024-11-20"),
-        vec!["gpt-4o@2024-11-20".to_owned(), "gpt-4o".to_owned()],
+        model_id_candidates("demo-model@2024-11-20"),
+        vec!["demo-model@2024-11-20".to_owned(), "demo-model".to_owned()],
         "literal first, then without the variant"
     );
     assert_eq!(
