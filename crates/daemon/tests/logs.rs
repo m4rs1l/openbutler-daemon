@@ -2,9 +2,9 @@
 //! from its own ring (never the client's file handles), and
 //! `logs.set-level` changes the thresholds the host applies.
 //!
-//! The pins: the bare query's 20-record default in chronological order,
-//! every filter, the refusal sentences, and the level snapshot the host
-//! returns after a change.
+//! The pins: the bare query's 20-record default newest first, the
+//! `order: oldest` walk, every filter, the refusal sentences, and the
+//! level snapshot the host returns after a change.
 
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
@@ -64,7 +64,7 @@ fn seed(data_dir: &Path, count: usize) {
 }
 
 #[test]
-fn a_bare_query_answers_the_newest_twenty_in_order() {
+fn a_bare_query_answers_the_newest_twenty_newest_first() {
     let data_dir = temp_data_dir("logs-query-default");
     seed(&data_dir, 30);
     let host = Host::new();
@@ -78,12 +78,36 @@ fn a_bare_query_answers_the_newest_twenty_in_order() {
     ));
     let records = result["records"].as_array().unwrap();
     assert_eq!(records.len(), 20, "the default is the newest 20");
+    // Newest first: the latest stamp opens the answer.
+    assert_eq!(records.first().unwrap()["eventid"], "log-seed00029");
+    assert_eq!(records.last().unwrap()["eventid"], "log-seed00010");
+    let first = records.first().unwrap()["ts"].as_str().unwrap();
+    let last = records.last().unwrap()["ts"].as_str().unwrap();
+    assert!(first > last, "{first} must follow {last}");
+
+    // The other end: `order: oldest` answers chronologically.
+    let result = answer(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
+        &request("logs.query").with("order", "oldest"),
+    ));
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 20, "the default limit holds");
     assert_eq!(records.first().unwrap()["eventid"], "log-seed00010");
     assert_eq!(records.last().unwrap()["eventid"], "log-seed00029");
-    // Chronological: the first stamp is older than the last.
     let first = records.first().unwrap()["ts"].as_str().unwrap();
     let last = records.last().unwrap()["ts"].as_str().unwrap();
     assert!(first < last, "{first} must precede {last}");
+
+    // The order word is the host's to refuse.
+    let error = refusal(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
+        &request("logs.query").with("order", "sideways"),
+    ));
+    assert_eq!(error, "order must be newest or oldest.");
 }
 
 #[test]
@@ -113,8 +137,8 @@ fn filters_narrow_the_window_and_bad_values_refuse() {
     ));
     let records = result["records"].as_array().unwrap();
     assert_eq!(records.len(), 2);
-    assert_eq!(records[0]["eventid"], "log-seed00003", "newest first");
-    assert_eq!(records[1]["eventid"], "log-seed00004");
+    assert_eq!(records[0]["eventid"], "log-seed00004", "newest first");
+    assert_eq!(records[1]["eventid"], "log-seed00003");
 
     // A session the records do not carry answers empty.
     let result = answer(dispatch::handle(

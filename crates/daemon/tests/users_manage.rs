@@ -148,7 +148,7 @@ fn a_taken_username_hears_the_stores_sentence() {
     assert_eq!(error, "That username is already taken.");
 
     // The refusal is evidence too: failed, keyed to the account that asked.
-    // The chain answers chronologically, so the last record is the refusal.
+    // The chain answers newest first, so the first record is the refusal.
     let mut state = admin_state(&dir, &admin_id);
     let response = call(&host, &dir, &mut state, "audit.query", json!({}));
     let DaemonResponse::Success { result, .. } = response else {
@@ -156,7 +156,7 @@ fn a_taken_username_hears_the_stores_sentence() {
     };
     let records = result["records"].as_array().unwrap();
     assert_eq!(records.len(), 2, "both attempts are on record");
-    let refusal = records.last().unwrap();
+    let refusal = records.first().unwrap();
     assert_eq!(refusal["event"], "audit.user_added");
     assert_eq!(refusal["result"], "failed");
     assert_eq!(refusal["target"], "guest");

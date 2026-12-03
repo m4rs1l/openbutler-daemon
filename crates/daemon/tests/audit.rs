@@ -357,3 +357,47 @@ fn query_refusals_are_the_hosts_own_sentences() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The answer presents the newest matching records first; `order: oldest`
+/// walks the chain the other way, and the word itself is the host's to
+/// refuse.
+#[test]
+fn audit_query_answers_newest_first_and_walks_oldest_on_ask() {
+    let dir = temp_data_dir("audit-query-order");
+    for actor in ["one", "two", "three"] {
+        audit::append(&dir, sample("audit.pruned", actor, "ok")).expect("append");
+    }
+    let host = Host::new();
+    let mut state = bound_state();
+
+    let result = answer(dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &request("audit.query"),
+    ));
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 3, "{result}");
+    assert_eq!(records[0]["actor"], "three", "newest first by default");
+    assert_eq!(records[2]["actor"], "one");
+
+    let result = answer(dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &request("audit.query").with("order", "oldest"),
+    ));
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records[0]["actor"], "one", "oldest first when asked");
+    assert_eq!(records[2]["actor"], "three");
+
+    let error = refusal(dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &request("audit.query").with("order", "sideways"),
+    ));
+    assert_eq!(error, "order must be newest or oldest.");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

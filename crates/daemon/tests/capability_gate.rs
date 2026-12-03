@@ -109,6 +109,18 @@ fn a_member_runs_the_read_surface_and_is_refused_the_manage_surface() {
     let records = result["records"].as_array().unwrap();
     assert_eq!(records[0]["user"], "usr-MEMBER0001");
     assert_eq!(records[0]["code"], "capability");
+    // Default answers newest first; ask for the old end so the first
+    // refusal in time order opens the answer.
+    let result = dispatch::handle(
+        &host,
+        &dir,
+        &mut admin,
+        &request("audit.query").with("order", "oldest"),
+    );
+    let DaemonResponse::Success { result, .. } = result else {
+        panic!("audit.query answers for the admin");
+    };
+    let records = result["records"].as_array().unwrap();
     assert_eq!(records[0]["target"], "settings.setup");
 
     let _ = std::fs::remove_dir_all(&dir);

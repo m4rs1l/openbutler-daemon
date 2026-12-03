@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `logs.query` and `audit.query` answer newest first and accept an
+  optional `order` (`oldest` walks the window chronologically); any
+  other word is refused with `order must be newest or oldest.`
+
 ### Fixed
 
 - The update audit tells the truth about what happened: only a real

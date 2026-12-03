@@ -38,6 +38,7 @@ const MAX_FILTER_BYTES: usize = 128;
 
 const LEVEL_REFUSAL: &str = "level must be error, warn, info, debug, or trace.";
 const LIMIT_REFUSAL: &str = "limit must be a whole number between 1 and 1000.";
+const ORDER_REFUSAL: &str = "order must be newest or oldest.";
 const CATEGORY_REFUSAL: &str =
     "category must be a single lowercase segment under 64 bytes, without a dot.";
 
@@ -51,12 +52,15 @@ struct Filters {
     category: Option<String>,
     since: Option<DateTime<Utc>>,
     until: Option<DateTime<Utc>>,
+    /// `order: "oldest"` walks the window the other way; the default
+    /// answers newest first.
+    oldest: bool,
 }
 
 /// `logs.query`: `{limit?, event?, session?, level?, code?, category?,
-/// since?, until?}` → `{"records": [ … ]}` in chronological order, the
-/// newest `limit` records that match every filter. A bare request is the
-/// newest 20.
+/// since?, until?, order?}` → `{"records": [ … ]}`, newest first by
+/// default (`order: "oldest"` walks the other way), the newest `limit`
+/// records that match every filter. A bare request is the newest 20.
 pub fn query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let filters = parse_filters(request)?;
     let mut collected: Vec<Map<String, Value>> = Vec::with_capacity(filters.limit);
@@ -83,7 +87,11 @@ pub fn query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
             }
         }
     }
-    collected.reverse();
+    // Collected newest-first off the ring: that is the default answer.
+    // Only `order: "oldest"` walks the window chronologically.
+    if filters.oldest {
+        collected.reverse();
+    }
     Ok(json!({
         "records": collected
             .into_iter()
@@ -147,6 +155,12 @@ fn parse_filters(request: &DaemonRequest) -> Result<Filters, String> {
     };
     let since = timestamp_filter(request, "since")?;
     let until = timestamp_filter(request, "until")?;
+    let oldest = match request.get("order") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) if text == "oldest" => true,
+        Some(Value::String(text)) if text == "newest" => false,
+        Some(_) => return Err(ORDER_REFUSAL.to_owned()),
+    };
     Ok(Filters {
         limit: limit as usize,
         event,
@@ -156,6 +170,7 @@ fn parse_filters(request: &DaemonRequest) -> Result<Filters, String> {
         category,
         since,
         until,
+        oldest,
     })
 }
 

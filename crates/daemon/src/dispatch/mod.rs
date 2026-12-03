@@ -1291,8 +1291,10 @@ fn audit_event(
     );
 }
 
-/// `audit.query`: `{limit?, event?, actor?, result?, since?, until?}` →
-/// `{records: [...]}`, the newest matching records the chain carries.
+/// `audit.query`: `{limit?, event?, actor?, result?, since?, until?,
+/// order?}` → `{records: [...]}`, newest first by default (`order:
+/// "oldest"` walks the chain the other way), the newest matching
+/// records the chain carries.
 fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let limit = match request.get("limit") {
         None | Some(Value::Null) => 20,
@@ -1307,7 +1309,13 @@ fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String
     let result = optional_text(request, "result")?;
     let since = optional_stamp(request, "since")?;
     let until = optional_stamp(request, "until")?;
-    let records = crate::audit::query(
+    let oldest = match request.get("order") {
+        None | Some(Value::Null) => false,
+        Some(Value::String(text)) if text == "oldest" => true,
+        Some(Value::String(text)) if text == "newest" => false,
+        Some(_) => return Err("order must be newest or oldest.".to_owned()),
+    };
+    let mut records = crate::audit::query(
         data_dir,
         &crate::audit::Filters {
             limit: limit as usize,
@@ -1318,6 +1326,11 @@ fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String
             until,
         },
     );
+    // The chain reads oldest-first; the answer presents newest-first
+    // unless the caller asked for the other end.
+    if !oldest {
+        records.reverse();
+    }
     Ok(json!({ "records": records }))
 }
 
