@@ -23,8 +23,7 @@ use serde::Deserialize;
 use crate::notifications::Emit;
 
 /// The daemon's own release index.
-pub const RELEASES_URL: &str =
-    "https://api.github.com/repos/m4rs1l/openbutler-daemon/releases/latest";
+pub const RELEASES_URL: &str = "https://api.github.com/repos/m4rs1l/openbutler-daemon";
 
 /// First check after boot (plus jitter), then once a day.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
@@ -296,6 +295,14 @@ fn staging_dir(data_dir: &Path, version: &str) -> PathBuf {
     data_dir.join("updates").join(version)
 }
 
+/// The index URL for an `api_base` ROOT: the test suite points the root at
+/// a loopback server, production at the daemon's release-index root. One
+/// authority so the composition the tests exercise is the composition
+/// production runs.
+fn release_index_url(api_base: &str) -> String {
+    format!("{}/releases/latest", api_base.trim_end_matches('/'))
+}
+
 /// One full check. `api_base` is the release index root - the test
 /// suite points it at a loopback server, production at GitHub.
 pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outcome {
@@ -319,7 +326,7 @@ pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outco
         Err(error) => return Outcome::Skipped(format!("cannot build the HTTP client: {error}")),
     };
 
-    let index_url = format!("{}/releases/latest", api_base.trim_end_matches('/'));
+    let index_url = release_index_url(api_base);
     let release: Release = match get_bytes(&client, &index_url).await {
         Ok(body) => match serde_json::from_slice(&body) {
             Ok(release) => release,
@@ -464,6 +471,19 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    /// The production constant is the ROOT the composer expects: appending
+    /// `/releases/latest` once must land on the canonical index URL. A
+    /// constant that already carries the path composes a doubled path and
+    /// GitHub answers 404; the loopback suite cannot see that because its
+    /// root never carries a path.
+    #[test]
+    fn the_release_index_root_composes_the_canonical_index_url() {
+        assert_eq!(
+            release_index_url(RELEASES_URL),
+            "https://api.github.com/repos/m4rs1l/openbutler-daemon/releases/latest"
+        );
+    }
 
     /// The synchronized path answers every non-staged outcome with its own
     /// sentence - the operator never sees a struct or an enum.
