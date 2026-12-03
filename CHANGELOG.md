@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The version skew line is information, not a command: the status screen
+  prints `daemon <build> / client <build>` in plain tone (no "update your
+  client" from semver arithmetic alone - the catalog decides
+  compatibility, and the client names unfamiliar actions itself).
 - The update check against the real release index: requests now carry a
   `User-Agent` (GitHub's API answers 403 to one that is missing -
   measured), and the retrieval switch short-circuits before any dial, so

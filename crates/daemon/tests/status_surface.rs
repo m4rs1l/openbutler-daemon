@@ -45,19 +45,31 @@ fn a_current_client_sees_no_skew_but_the_keys() {
     );
     assert!(
         !lines.iter().any(|line| line.contains("update your client")),
-        "a current client hears no skew: {lines:?}"
+        "no command tone on a current client: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(" / client ")),
+        "no skew line at all when the versions match: {lines:?}"
     );
 }
 
-/// An older client hears the skew sentence - the daemon computes it from
-/// its own build and the version the client states.
+/// An older client hears the skew as plain information - the daemon
+/// states both builds, but never commands an update from version numbers
+/// alone (the catalog decides compatibility, not semver arithmetic).
 #[test]
-fn an_older_client_hears_the_skew_sentence() {
+fn an_older_client_hears_the_informational_skew() {
     let dir = temp_data_dir("status-skew");
     let lines = lines_of(&status_payload(&dir, Some("0.0.12")));
     assert!(
-        lines.iter().any(|line| line.contains("update your client")),
-        "the older client hears the skew: {lines:?}"
+        lines.iter().any(|line| line.contains(&format!(
+            "daemon {} / client 0.0.12",
+            env!("CARGO_PKG_VERSION")
+        ))),
+        "the older client hears both builds: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("update your client")),
+        "informational, not a command: {lines:?}"
     );
 }
 
@@ -69,6 +81,10 @@ fn a_client_that_states_no_version_hears_nothing_extra() {
     let lines = lines_of(&status_payload(&dir, None));
     assert!(
         !lines.iter().any(|line| line.contains("update your client")),
-        "no version, no skew: {lines:?}"
+        "no version, no command tone: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(" / client ")),
+        "no version, no skew line: {lines:?}"
     );
 }

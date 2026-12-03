@@ -282,6 +282,8 @@ fn route(
                     // The version skew is the host's calculation too: it
                     // states its own build against the version the client
                     // reports, so every client hears the same sentence.
+                    // Informational only - the versions are not compared
+                    // for compatibility (the catalog decides that).
                     let current = env!("CARGO_PKG_VERSION");
                     if let Some(client) = request
                         .payload
@@ -290,10 +292,8 @@ fn route(
                         && client != current
                     {
                         lines.push(json!({
-                            "tone": "warn",
-                            "text": format!(
-                                "daemon {current} / client {client} - update your client."
-                            ),
+                            "tone": "plain",
+                            "text": format!("daemon {current} / client {client}"),
                         }));
                     }
                 }
