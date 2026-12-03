@@ -11,7 +11,7 @@ license = "MIT"
 # `dep = { workspace = true }`, so a version bump is a one-line change and two
 # crates can never drift onto different serde lines.
 [workspace.dependencies]
-openbutler-protocol = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "180b02e7c42d76830793310a4da8d7b26af82078", version = "0.0.5" }
+openbutler-protocol = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "12116d597eaae5781e0a7f7b70d6dc5b6dda163d", version = "0.0.5" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = "2.1.1"
