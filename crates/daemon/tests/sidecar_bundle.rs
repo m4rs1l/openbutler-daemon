@@ -198,7 +198,7 @@ async fn the_bundle_splits_lazy_chunks_and_behaves_like_the_source() {
     // on Windows that returns the verbatim `\\?\C:\...` form, whose URL
     // form must drop the whole `//?/` prefix or the root ends up with
     // four slashes and never matches. A POSIX path already begins with a
-    // slash, so it takes ile:// instead of ile:///.
+    // slash, so it takes file:// instead of file:///.
     let dist_root = {
         let raw = std::fs::canonicalize(sidecar_dir().join("dist"))
             .expect("dist must exist after the build")

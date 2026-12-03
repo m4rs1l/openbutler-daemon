@@ -1502,8 +1502,8 @@ first.
   repaired instead of being skipped. The legacy writer truncated a long tool
   output by UTF-16 index, so a cut could land between the two halves of an
   emoji and leave `\ud83d` on its own; strict JSON parsing rejected the
-  whole file, which made a 24 MB, 2 706-entry session invisible to search
-  (measured on a fixture corpus, 2026-11-28). A write that stopped
+  whole file, which made a 24 MB, 2 706-entry fixture invisible to search
+  (measured on a 24 MB fixture, 2026-11-28). A write that stopped
   mid-buffer leaves raw NUL bytes for the same reason. A lone surrogate now
   becomes U+FFFD and NUL padding is deleted; a record broken any other way
   still fails, so the repair cannot hide real damage.
@@ -1566,7 +1566,7 @@ first.
 - A skill’s description budget is measured in UTF-16 units on both sides.
   The `skills.list` action already read the source’s rule that way while the
   system prompt compared bytes, so a 600-character description in any
-  appeared in the listing and vanished from the prompt.
+  language appeared in the listing and vanished from the prompt.
 
 - Settings writes survive a crash. `atomic_write` staged
   `<name>.<pid>.tmp` with an exclusive create, so a run that died before the

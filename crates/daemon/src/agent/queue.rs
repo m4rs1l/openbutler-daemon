@@ -1,7 +1,7 @@
 //! The send queue: what steers by default, why a queued message may
 //! (or may not) join a live run, and the queue's unit type.
 //!
-//! Sources: legacy `agent-session.ts` -- `QueuedTurn` (L2114),
+//! Sources: legacy `agent-session.ts` — `QueuedTurn` (L2114),
 //! `enqueueMessage` (L2062-2136), `manageQueuedMessage` (L2041-2060),
 //! `steeringRefusal` (L2022-2035), admission (L2413-2441). The project
 //! clause of `steeringRefusal` is absent: this build carries no project
@@ -21,13 +21,13 @@ pub enum QueueAction {
     Remove,
 }
 
-/// One queued send awaiting its turn (legacy `QueuedTurn`, L2114 -- the
+/// One queued send awaiting its turn (legacy `QueuedTurn`, L2114 — the
 /// promise fields have no counterpart: sends are fire-and-forget).
 #[derive(Debug)]
 pub(crate) struct QueuedTurn {
     pub id: String,
     pub request: TurnRequest,
-    /// A held message whose entry already sits in the transcript -- the
+    /// A held message whose entry already sits in the transcript — the
     /// roster's `!entryAdded` filter keeps it from counting as queued.
     /// Owner sends never set it in this build; the flag keeps the
     /// snapshot rule intact.
@@ -133,7 +133,7 @@ impl TurnRunner {
         // (L2130): the roster shows the queue before any pop can take
         // it back out.
         self.publish_queue_now();
-        // The flip decides the duty: falseÔåÆtrue starts the loop (a
+        // The flip decides the duty: false→true starts the loop (a
         // live loop pops the new arrival itself).
         if !self.drain_active.swap(true, Ordering::SeqCst) {
             let runner = Arc::clone(self);
@@ -211,7 +211,7 @@ impl TurnRunner {
     }
 
     /// Whether a turn currently owns the session (the `session.queue`
-    /// busy check's input -- exposed for tests and visibility
+    /// busy check's input — exposed for tests and visibility
     /// surfaces).
     pub fn is_turn_active(&self) -> bool {
         self.active_current
@@ -221,7 +221,7 @@ impl TurnRunner {
     }
 
     /// `session.queue`: steer or remove one queued message
-    /// (`manageQueuedMessage`, L2041-2060 -- the source's refusal
+    /// (`manageQueuedMessage`, L2041-2060 — the source's refusal
     /// sentences included).
     pub fn manage_queue(&self, message_id: &str, action: QueueAction) -> Result<(), String> {
         let mut scheduler = self

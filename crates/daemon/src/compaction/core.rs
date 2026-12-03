@@ -20,7 +20,7 @@ use serde_json::Value;
 ///   chat fixture).
 /// - instruction: `estimate_text_tokens(COMPACTION_PROMPT)`, derived from
 ///   the prompt itself and passed per call, never hardcoded here.
-/// - summary: 26_024 = the observed maximum of 144 `compaction` output
+/// - summary: 26_024 = the observed maximum of 144 summary output
 ///   rows in a fixture (p50 8_789, p90 14_955, p95 17_298). A percentile would allow
 ///   cutting a larger summary, and a summary is never cut.
 /// - margin: 1_024, the existing summary-slack guard.

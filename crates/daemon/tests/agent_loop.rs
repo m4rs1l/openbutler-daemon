@@ -1785,6 +1785,7 @@ async fn a_running_turn_publishes_live_state_to_the_fanout() {
 /// The answer's opening chunk lands in the same publish that stamps the
 /// reasoning block's duration, so this pins both the seeded baseline and the
 /// tail append — the failure was a client printing the truncated first
+/// half of a multi-byte word instead of the whole word.
 #[tokio::test]
 async fn a_client_applying_every_frame_rebuilds_the_whole_answer() {
     let root = temp_root("reattach");

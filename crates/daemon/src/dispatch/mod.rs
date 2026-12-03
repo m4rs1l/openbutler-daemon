@@ -1784,8 +1784,8 @@ mod binding_key_tests {
     /// arrives in NFC; the two spellings of one string must still match.
     #[test]
     fn nfd_and_nfc_spellings_of_one_binding_match() {
-        let nfc = "Caf\u{e9}/proje"; // é precomposed
-        let nfd = "Cafe\u{301}/proje"; // e + combining acute
+        let nfc = "Caf\u{e9}/project"; // e-acute precomposed
+        let nfd = "Cafe\u{301}/project"; // e + combining acute
         assert!(binding_key_eq(nfc, nfd));
         assert!(binding_key_eq(nfd, nfc));
     }

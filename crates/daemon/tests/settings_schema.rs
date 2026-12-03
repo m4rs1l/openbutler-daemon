@@ -257,7 +257,11 @@ fn validation_refuses_by_name_and_range() {
         "approvalTimeoutSeconds must be a whole number of seconds between 5 and 600."
     );
 
-    put(&root, "settings.yaml", "autoReviewProvider: test-provider\n");
+    put(
+        &root,
+        "settings.yaml",
+        "autoReviewProvider: test-provider\n",
+    );
     assert_eq!(
         load_err(&root),
         "autoReviewProvider and autoReviewModel must both be non-empty strings, or both omitted."
@@ -413,7 +417,9 @@ fn option_bags_are_bounded_and_refuse_prototype_keys() {
     );
     let error = load_err(&root);
     assert!(
-        error.starts_with("providers.test-provider.options must serialize under 16000 characters (got "),
+        error.starts_with(
+            "providers.test-provider.options must serialize under 16000 characters (got "
+        ),
         "unexpected: {error}"
     );
 }

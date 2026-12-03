@@ -157,7 +157,11 @@ async fn a_phrase_outranks_a_session_that_repeats_one_prefix() {
         ),
     );
     let tool = create_session_search_tool();
-    let result = run(&tool, &context(&root, json!({ "query": "quantum computing" }))).await;
+    let result = run(
+        &tool,
+        &context(&root, json!({ "query": "quantum computing" })),
+    )
+    .await;
     assert_eq!(result["status"], "completed", "{result}");
     let matches = result["matches"].as_array().unwrap();
     assert!(!matches.is_empty(), "{result}");
@@ -208,11 +212,15 @@ async fn a_short_phrase_match_does_not_hide_the_strict_tier() {
         &session_body(
             &both_words,
             None,
-            r#"{ "kind": "assistant", "text": "black list for the mirror server" }"#,
+            r#"{ "kind": "assistant", "text": "computing terminal for quantum listing" }"#,
         ),
     );
     let tool = create_session_search_tool();
-    let result = run(&tool, &context(&root, json!({ "query": "quantum computing" }))).await;
+    let result = run(
+        &tool,
+        &context(&root, json!({ "query": "quantum computing" })),
+    )
+    .await;
     let matches = result["matches"].as_array().unwrap();
     // The phrase row cannot fill a page of eight, so the strict tier runs too
     // and its row joins the page.

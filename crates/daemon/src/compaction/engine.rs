@@ -1,9 +1,9 @@
 //! The compaction engine: one summarisation request inside the measured
 //! budget, or a sliced chain when the conversation does not fit its own
 //! window - with every refusal carried as data, never as an exception
-//! that could lock the owner out of their own chat (the 2026-11-03
-//! incident: a `context: 262144` request under a 395k conversation
-//! killed every message before it left the machine).
+//! that could lock the owner out of their own chat (the design lesson:
+//! a request carrying a small context limit under a far longer conversation
+//! can kill every message before it leaves the machine).
 //!
 //! Source: legacy `compaction.ts` L183-410 (`compactConversation`) and
 //! L684-916 (`compactBySlicing`, `streamNotesRequest`), read 2026-11-18.

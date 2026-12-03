@@ -94,7 +94,11 @@ fn a_search_answers_with_rows_and_the_composed_screen() {
         &host,
         &root,
         &mut state,
-        request("r1", "session.search", &[("query", json!("quantum computing"))]),
+        request(
+            "r1",
+            "session.search",
+            &[("query", json!("quantum computing"))],
+        ),
     );
     let result = success_result(response);
     // The phrase row cannot fill a page of eight, so the relaxed tier joins
@@ -111,7 +115,10 @@ fn a_search_answers_with_rows_and_the_composed_screen() {
     let lines = result["lines"].as_array().unwrap();
     assert_eq!(lines.len(), 4, "{result}");
     let header = lines[0]["text"].as_str().unwrap();
-    assert!(header.starts_with("Search \"quantum computing\""), "{header}");
+    assert!(
+        header.starts_with("Search \"quantum computing\""),
+        "{header}"
+    );
     assert!(header.contains("phrase"), "{header}");
     let row = lines[1]["text"].as_str().unwrap();
     assert!(row.starts_with(&series), "{row}");
