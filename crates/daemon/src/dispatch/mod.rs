@@ -1083,27 +1083,22 @@ fn route(
         // self-restart, all on this host - the operator only asks.
         "daemon.update" => {
             match update::update_blocking(host, data_dir, state, crate::update::RELEASES_URL) {
-                Ok(sentence) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.update_applied",
-                        "daemon.update",
-                        "ok",
-                        "",
-                    );
-                    success(request, json!({ "sentence": sentence }))
+                Ok(done) => {
+                    let event = done.audit_event();
+                    let code = done.audit_code().to_owned();
+                    audit_event(data_dir, state, event, "daemon.update", "ok", &code);
+                    success(request, json!({ "sentence": done.sentence() }))
                 }
-                Err(error) => {
+                Err(err) => {
                     audit_event(
                         data_dir,
                         state,
-                        "audit.update_applied",
+                        err.event,
                         "daemon.update",
                         "failed",
-                        &error,
+                        &err.message,
                     );
-                    failure(request, error)
+                    failure(request, err.message)
                 }
             }
         }
