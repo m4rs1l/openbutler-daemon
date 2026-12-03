@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with its outcome (`up_to_date`, `disabled`, `available <version>`, or
   the skip's reason verbatim), and a refusal before the check is a
   failed check instead of a failed apply.
+- One child death logs one `sidecar.exited`: the kill path and the
+  stream's EOF watcher both observed the same exit, and the second one
+  recorded it again; the first observer logs, `last_exit` still serves
+  diagnosis either way.
 
 ## [0.0.16] - 2026-12-03
 

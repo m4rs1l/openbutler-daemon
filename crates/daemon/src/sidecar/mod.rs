@@ -14,7 +14,7 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openbutler_protocol::sidecar::{
@@ -171,6 +171,10 @@ pub(crate) struct DoorInner {
     pub(crate) stderr_tail: Arc<std::sync::Mutex<String>>,
     /// How the most recent child ended, when the door saw it.
     pub(crate) last_exit: std::sync::Mutex<Option<String>>,
+    /// One child, one exit record: whichever observer sees the death first
+    /// (the kill path or the stream EOF) logs it; the other still refreshes
+    /// `last_exit` but stays silent. Reset at the start of every spawn.
+    pub(crate) exit_recorded: AtomicBool,
     /// call id → its route; whoever removes a route delivers its
     /// terminal outcome, and late events after cancel find nothing.
     pub(crate) routes: Mutex<HashMap<String, Route>>,
@@ -245,6 +249,7 @@ impl SidecarDoor {
             spawn_lock: Mutex::new(()),
             stderr_tail: Arc::new(std::sync::Mutex::new(String::new())),
             last_exit: std::sync::Mutex::new(None),
+            exit_recorded: AtomicBool::new(false),
             routes: Mutex::new(HashMap::new()),
             inflight: AtomicUsize::new(0),
             background_inflight: AtomicUsize::new(0),
@@ -262,6 +267,8 @@ impl SidecarDoor {
     /// boot and again on demand after an idle kill or a crash — the two
     /// paths are deliberately the same one.
     async fn spawn_child(&self) -> Result<SidecarReady, DoorError> {
+        // A new child starts unrecorded: its own death logs once.
+        self.inner.exit_recorded.store(false, Ordering::Release);
         let config = self.inner.config.clone();
         let spawned = process::spawn(&config, Arc::clone(&self.inner.stderr_tail)).await;
         let (mut writer, stdout) = match spawned {
@@ -404,6 +411,11 @@ impl SidecarDoor {
             && let Ok(mut slot) = self.inner.last_exit.lock()
         {
             *slot = Some(text.clone());
+        }
+        // Whichever observer arrives first logs the death; the other one
+        // has already refreshed `last_exit` above.
+        if self.inner.exit_recorded.swap(true, Ordering::AcqRel) {
+            return;
         }
         let mut fields = serde_json::Map::new();
         match &text {
@@ -692,4 +704,77 @@ pub fn sidecar_call(id: &str, provider_key: &str) -> SidecarCall {
 /// unsigned for the idle-timer atomics.
 pub(crate) fn now_ms() -> u64 {
     crate::ledger::now_ms().max(0) as u64
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    fn test_config() -> DoorConfig {
+        DoorConfig {
+            node_program: PathBuf::from("node"),
+            node_args: Vec::new(),
+            script: PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/fake-sidecar.mjs"),
+            mode: "ok".to_owned(),
+            providers: Some(vec!["ok".to_owned()]),
+            log_file: None,
+            env: Vec::new(),
+            spawn_timeout: Duration::from_secs(4),
+            idle_kill: Duration::from_secs(3600),
+            drain_max: Duration::from_millis(900),
+            queue_max_wait: Duration::from_millis(2500),
+            first_event_timeout: Duration::from_secs(1),
+            inter_event_timeout: Duration::from_secs(1),
+            concurrency: 4,
+            line_cap: 64 * 1024,
+        }
+    }
+
+    fn exit_count(seen: &Arc<std::sync::Mutex<Vec<String>>>) -> usize {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|line| line.contains("sidecar.exited"))
+            .count()
+    }
+
+    /// One child, one exit record: `kill_child` and the stream's EOF
+    /// watcher both observe the same death, and the chain must show it
+    /// once - two `sidecar.exited` lines for one process end are a lie
+    /// about how many processes ended.
+    #[tokio::test]
+    async fn one_child_death_records_exactly_one_exit() {
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let mirror = Arc::clone(&seen);
+        let log = crate::logging::Logger::with_sink(crate::logging::Level::Info, move |line| {
+            mirror.lock().unwrap().push(line.to_owned())
+        });
+        let (door, _ready) = SidecarDoor::spawn(test_config(), log)
+            .await
+            .expect("the fake sidecar must come up");
+        door.kill_child().await;
+        // The stream watcher observes the same death a moment later; give
+        // it every chance to land a second (buggy) record.
+        for _ in 0..100 {
+            if exit_count(&seen) >= 1 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(
+            exit_count(&seen),
+            1,
+            "one death must produce one record: {:?}",
+            seen.lock().unwrap()
+        );
+        // The diagnosis slot still serves the next failure's explanation.
+        assert!(
+            door.last_exit().is_some(),
+            "last_exit keeps the status for diagnosis"
+        );
+    }
 }
