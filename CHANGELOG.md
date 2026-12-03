@@ -13,6 +13,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   optional `order` (`oldest` walks the window chronologically); any
   other word is refused with `order must be newest or oldest.`
 
+### Changed
+
+- `status` advice is the host's own: when the client's declared actions
+  and the host's catalog differ, the daemon composes a human sentence
+  (update this client / update the host / update both) from the two
+  catalogs, with the versions picking the direction. A matching catalog
+  says nothing even when the version numbers differ.
+
 ### Fixed
 
 - The update audit tells the truth about what happened: only a real

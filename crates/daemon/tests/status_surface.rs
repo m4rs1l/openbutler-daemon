@@ -25,6 +25,28 @@ fn status_payload(data_dir: &std::path::Path, client_version: Option<&str>) -> s
     result
 }
 
+fn status_payload_with_actions(
+    data_dir: &std::path::Path,
+    client_version: Option<&str>,
+    actions: Option<serde_json::Value>,
+) -> serde_json::Value {
+    let host = openbutler_daemon::dispatch::Host::new();
+    let mut state = bound_state();
+    let mut request = DaemonRequest::new("t-1", "status");
+    if let Some(version) = client_version {
+        request
+            .payload
+            .insert("clientVersion".to_owned(), serde_json::json!(version));
+    }
+    if let Some(actions) = actions {
+        request.payload.insert("actions".to_owned(), actions);
+    }
+    let response = openbutler_daemon::dispatch::handle(&host, data_dir, &mut state, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    result
+}
 fn lines_of(payload: &serde_json::Value) -> Vec<String> {
     payload["lines"]
         .as_array()
@@ -87,4 +109,119 @@ fn a_client_that_states_no_version_hears_nothing_extra() {
         !lines.iter().any(|line| line.contains(" / client ")),
         "no version, no skew line: {lines:?}"
     );
+}
+
+/// The host compares the client's declared actions with its own catalog
+/// and composes the advice; a full set never speaks, whatever the
+/// versions are.
+#[test]
+fn the_host_composes_the_advice_from_the_two_catalogs() {
+    let dir = temp_data_dir("status-advice");
+    let all: Vec<String> = openbutler_protocol::ACTIONS
+        .iter()
+        .map(|action| action.name.to_owned())
+        .collect();
+
+    // Full set + an older version: no advice (the plain info line
+    // already carries the versions).
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        Some("0.0.0"),
+        Some(serde_json::json!(all.clone())),
+    ));
+    assert!(
+        !lines.iter().any(|line| line.contains("update")),
+        "a matching catalog says nothing: {lines:?}"
+    );
+
+    // One action missing + an older version: the client hears it.
+    let mut behind = all.clone();
+    behind.pop();
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        Some("0.0.0"),
+        Some(serde_json::json!(behind)),
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "This client is out of date: update it."),
+        "the host names the direction: {lines:?}"
+    );
+
+    // A newer client that still knows an action the host does not
+    // declare: the host hears it.
+    let mut ahead = all.clone();
+    ahead.push("legacy.removed.action".to_owned());
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        Some("999.0.0"),
+        Some(serde_json::json!(ahead)),
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "The host is out of date: update it."),
+        "{lines:?}"
+    );
+
+    // Equal versions with a delta: neither side is newer - update both.
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        Some(env!("CARGO_PKG_VERSION")),
+        Some(serde_json::json!(ahead)),
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "Client and host do not match: update both."),
+        "{lines:?}"
+    );
+
+    // No versions: only the direction the catalogs prove.
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        None,
+        Some(serde_json::json!(behind)),
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "This client is out of date: update it."),
+        "{lines:?}"
+    );
+
+    // Versionless with a host-only extra: the removal case is ambiguous.
+    let lines = lines_of(&status_payload_with_actions(
+        &dir,
+        None,
+        Some(serde_json::json!(ahead)),
+    ));
+    assert!(
+        lines
+            .iter()
+            .any(|line| line == "Client and host do not match: update both."),
+        "{lines:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A malformed list is refused before any answer: the shape is the
+/// client's to keep, the judgment is the host's.
+#[test]
+fn a_malformed_action_list_is_refused() {
+    let dir = temp_data_dir("status-actions-shape");
+    let host = openbutler_daemon::dispatch::Host::new();
+    let mut state = bound_state();
+    let mut request = DaemonRequest::new("t-1", "status");
+    request
+        .payload
+        .insert("actions".to_owned(), serde_json::json!("status"));
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Failure { error, .. } = response else {
+        panic!("a malformed list must be refused, got {response:?}");
+    };
+    assert_eq!(error, "actions must be an array of action names.");
+    let _ = std::fs::remove_dir_all(&dir);
 }

@@ -62,7 +62,7 @@ struct Asset {
 }
 
 /// `(major, minor, patch)` from a tag like `v0.0.13`.
-fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
+pub(crate) fn parse_version(tag: &str) -> Option<(u64, u64, u64)> {
     let mut parts = tag.trim().trim_start_matches('v').split('.');
     let major = parts.next()?.parse().ok()?;
     let minor = parts.next()?.parse().ok()?;

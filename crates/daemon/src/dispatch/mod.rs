@@ -254,6 +254,19 @@ fn route(
     }
     match action {
         "status" => {
+            // The client states the actions it knows; a malformed list is
+            // refused before the answer is built.
+            if let Some(value) = request.payload.get("actions")
+                && !value.is_null()
+                && !value
+                    .as_array()
+                    .is_some_and(|names| names.iter().all(Value::is_string))
+            {
+                return failure(
+                    request,
+                    "actions must be an array of action names.".to_owned(),
+                );
+            }
             let mut payload = serde_json::to_value(host.status()).unwrap_or_else(|_| json!({}));
             // The inbox count belongs to the daemon's answer: the host
             // counts, the client only renders the number.
@@ -295,6 +308,31 @@ fn route(
                             "tone": "plain",
                             "text": format!("daemon {current} / client {client}"),
                         }));
+                    }
+                    // Compatibility is the host's decision too: the client
+                    // states which actions it knows, the host compares them
+                    // with its own catalog and composes the advice; the
+                    // versions only pick which side is behind.
+                    if let Some(names) = request.payload.get("actions").and_then(Value::as_array) {
+                        let known: std::collections::HashSet<&str> =
+                            names.iter().filter_map(Value::as_str).collect();
+                        let declared: std::collections::HashSet<&str> =
+                            openbutler_protocol::ACTIONS
+                                .iter()
+                                .map(|action| action.name)
+                                .collect();
+                        let unknown_to_client: Vec<&str> =
+                            declared.difference(&known).copied().collect();
+                        let unknown_to_host: Vec<&str> =
+                            known.difference(&declared).copied().collect();
+                        if let Some(advice) = compatibility_advice(
+                            current,
+                            request.payload.get("clientVersion").and_then(Value::as_str),
+                            &unknown_to_client,
+                            &unknown_to_host,
+                        ) {
+                            lines.push(json!({ "tone": "info", "text": advice }));
+                        }
                     }
                 }
             }
@@ -1269,6 +1307,37 @@ fn owned_session_ids(
 /// the dispatch layer: the action has already happened, so a chain
 /// write problem is reported, never allowed to rewrite the answer.
 /// `state.actor()` and the door (`pipe`/`tcp`) say who asked from where.
+/// The status advice for a catalog mismatch: the catalogs decide
+/// WHETHER to speak, the versions pick WHICH side is behind, and without
+/// usable versions only the direction the catalogs prove is stated
+/// (the host's actions unknown to the client = this client is behind).
+fn compatibility_advice(
+    current: &str,
+    client: Option<&str>,
+    unknown_to_client: &[&str],
+    unknown_to_host: &[&str],
+) -> Option<&'static str> {
+    if unknown_to_client.is_empty() && unknown_to_host.is_empty() {
+        return None;
+    }
+    match (
+        client.and_then(crate::update::parse_version),
+        crate::update::parse_version(current),
+    ) {
+        (Some(client), Some(current)) => Some(if client < current {
+            "This client is out of date: update it."
+        } else if client > current {
+            "The host is out of date: update it."
+        } else {
+            "Client and host do not match: update both."
+        }),
+        _ if !unknown_to_client.is_empty() && unknown_to_host.is_empty() => {
+            Some("This client is out of date: update it.")
+        }
+        _ => Some("Client and host do not match: update both."),
+    }
+}
+
 fn audit_event(
     data_dir: &Path,
     state: &DispatchState,
@@ -1813,5 +1882,61 @@ mod binding_key_tests {
         let upper_nfd = "CAFE\u{301}"; // CAFÉ, decomposed
         let lower_nfc = "caf\u{e9}"; // café, precomposed
         assert_eq!(binding_key_eq(upper_nfd, lower_nfc), cfg!(windows));
+    }
+}
+
+#[cfg(test)]
+mod compatibility_tests {
+    use super::compatibility_advice;
+
+    /// A full catalog says nothing, whatever the versions are: the
+    /// plain skew line already carries those.
+    #[test]
+    fn a_matching_catalog_says_nothing() {
+        assert_eq!(
+            compatibility_advice("0.0.16", Some("0.0.13"), &[], &[]),
+            None
+        );
+        assert_eq!(compatibility_advice("0.0.16", None, &[], &[]), None);
+    }
+
+    /// With both versions readable, they pick the direction - a catalog
+    /// delta only decides that the advice is spoken at all.
+    #[test]
+    fn the_versions_pick_the_direction() {
+        assert_eq!(
+            compatibility_advice("0.0.16", Some("0.0.13"), &["missing"], &[]),
+            Some("This client is out of date: update it.")
+        );
+        assert_eq!(
+            compatibility_advice("0.0.14", Some("0.0.16"), &[], &["extra"]),
+            Some("The host is out of date: update it.")
+        );
+        assert_eq!(
+            compatibility_advice("0.0.14", Some("0.0.14"), &["missing"], &["extra"]),
+            Some("Client and host do not match: update both.")
+        );
+    }
+
+    /// Without readable versions, only the direction the catalogs prove
+    /// is stated; anything else is the neutral sentence.
+    #[test]
+    fn without_versions_only_the_proven_direction_is_stated() {
+        assert_eq!(
+            compatibility_advice("0.0.16", None, &["missing"], &[]),
+            Some("This client is out of date: update it.")
+        );
+        assert_eq!(
+            compatibility_advice("0.0.16", None, &[], &["extra"]),
+            Some("Client and host do not match: update both.")
+        );
+        assert_eq!(
+            compatibility_advice("0.0.16", None, &["missing"], &["extra"]),
+            Some("Client and host do not match: update both.")
+        );
+        assert_eq!(
+            compatibility_advice("not-a-version", Some("also-not"), &["missing"], &[]),
+            Some("This client is out of date: update it.")
+        );
     }
 }
