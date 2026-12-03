@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.15] - 2026-12-03
+
 ### Fixed
 
 - The version skew line is information, not a command: the status screen
