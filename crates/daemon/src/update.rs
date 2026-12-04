@@ -224,6 +224,16 @@ pub fn describe(outcome: &Outcome, current: &str) -> String {
     }
 }
 
+/// The command that starts a replacing host: `run --handover` everywhere a
+/// live host is being replaced (the update swap and the warm restart), so
+/// the contender waits out the lock instead of refusing. One builder so
+/// both paths carry the same arguments, and one test pins them.
+fn replacing_host_command(exe: &Path) -> std::process::Command {
+    let mut command = std::process::Command::new(exe);
+    command.arg("run").arg("--handover");
+    command
+}
+
 /// Start this same binary as the next host. The child blocks on the
 /// start lock this host holds and boots the moment the shutdown releases
 /// it; its status is reaped on a thread of its own, because a long-lived
@@ -243,9 +253,7 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
             "The running program ({name}) is not openbutlerd; a restart needs the host binary."
         ));
     }
-    std::process::Command::new(exe)
-        .arg("run")
-        .arg("--handover")
+    replacing_host_command(exe)
         .spawn()
         .map(|mut child| {
             std::thread::spawn(move || {
@@ -291,7 +299,10 @@ pub fn apply(
         let _ = std::fs::rename(&backup, exe);
         return Err(error);
     }
-    let child = match std::process::Command::new(exe).arg("run").spawn() {
+    // Handover mode: this process still holds the start lock while it
+    // shuts down, and the replacement must wait it out instead of
+    // refusing with "already running" (the swap would abort).
+    let child = match replacing_host_command(exe).spawn() {
         Ok(child) => child,
         Err(error) => {
             let _ = std::fs::remove_file(exe);
@@ -808,6 +819,20 @@ mod restart_guard_tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::spawn_for_restart;
+
+    /// One command builder feeds both replacement paths (the update swap
+    /// and the warm restart), so the handover mode cannot drift off one of
+    /// them: without it the contender refuses with "already running" and
+    /// the replacement dies in its first second.
+    #[test]
+    fn the_replacing_host_is_started_in_handover_mode() {
+        let command = super::replacing_host_command(std::path::Path::new("openbutlerd"));
+        let args: Vec<String> = command
+            .get_args()
+            .map(|argument| argument.to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(args, ["run", "--handover"]);
+    }
 
     /// Only the daemon's own binary is relaunched: any other program is
     /// refused with a sentence, so a mis-pointed host never starts the

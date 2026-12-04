@@ -303,7 +303,7 @@ mod tests {
             .unwrap()
             .expect("the handover takes the lock once it is free");
         drop(lock);
-        let _ = host.abort();
+        host.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
