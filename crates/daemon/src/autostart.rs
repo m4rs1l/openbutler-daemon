@@ -412,6 +412,15 @@ pub fn install(entry: &Entry) -> Result<String, String> {
     Ok(installed_sentence())
 }
 
+/// Whether a boot provisions the supervisor itself (the Docker-postinst
+/// rule: no operator runs an extra command). Only the standard data
+/// directory is owned end to end - a custom `OPENBUTLER_DATA_DIR` is an
+/// operator's own layout, and this machine's registration belongs to
+/// them, not to us. Tests set a custom directory and are never touched.
+pub fn should_auto_supervise(data_dir_env: Option<std::ffi::OsString>) -> bool {
+    data_dir_env.is_none_or(|value| value.is_empty())
+}
+
 /// What a client reads after a successful install: pure, so the words are
 /// pinned without writing a key or a unit file.
 pub fn installed_sentence() -> String {
@@ -736,5 +745,25 @@ mod tests {
         let error = super::install(&entry()).expect_err("no mechanism, no entry");
         assert!(error.contains("not available"), "{error}");
         assert!(!super::installed(&std::path::Path::new("openbutlerd")));
+    }
+}
+
+#[cfg(test)]
+mod auto_supervise_tests {
+    use super::should_auto_supervise;
+
+    /// The standard install provisions itself; a custom data directory is
+    /// the operator's own layout and is never touched - which is also
+    /// what keeps every test run off this machine's real registration.
+    #[test]
+    fn only_the_standard_data_dir_provisions_itself() {
+        assert!(should_auto_supervise(None));
+        assert!(should_auto_supervise(Some(std::ffi::OsString::new())));
+        assert!(!should_auto_supervise(Some(std::ffi::OsString::from(
+            "C:\\Temp\\ob-test-data"
+        ))));
+        assert!(!should_auto_supervise(Some(std::ffi::OsString::from(
+            "/tmp/ob-test-data"
+        ))));
     }
 }

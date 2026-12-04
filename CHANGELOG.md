@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- Every host provisions its own supervisor on first boot: a standard
+  install registers start-at-sign-in idempotently (Run key, systemd
+  user unit, launchd) with no operator command, a custom
+  `OPENBUTLER_DATA_DIR` layout is never touched, and a registration
+  failure is reported instead of failing the boot.
 - A restart stop brings its own replacement: the arm spawns this same
   binary before the ack - only the daemon's own binary is relaunched,
   anything else refuses with a sentence and nothing shuts down - and the

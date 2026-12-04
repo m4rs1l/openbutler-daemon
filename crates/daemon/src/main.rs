@@ -86,6 +86,20 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             eprintln!("openbutlerd: An OpenButler host is already running (pid {pid}).");
             return ExitCode::FAILURE;
         }
+        // Every host provisions its own supervisor on first boot, so no
+        // operator runs an extra command: idempotent, standard-install
+        // only, and a registration failure is reported - never fatal,
+        // because the host runs either way.
+        if openbutler_daemon::autostart::should_auto_supervise(std::env::var_os(
+            "OPENBUTLER_DATA_DIR",
+        )) && let Ok(exe) = std::env::current_exe()
+            && !openbutler_daemon::autostart::installed(&exe)
+        {
+            let entry = openbutler_daemon::autostart::Entry::new(exe);
+            if let Err(error) = openbutler_daemon::autostart::install(&entry) {
+                eprintln!("openbutlerd: start-at-sign-in was not registered: {error}");
+            }
+        }
         let host = Arc::new(Host::new());
         // The host-wide log: every subsystem reaches it through
         // `host.logger()`; this process keeps its own clone for the
