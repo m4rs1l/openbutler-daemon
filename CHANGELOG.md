@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.20] - 2026-12-04
+
 ### Added
 
 - `openbutlerd supervise`: the control plane - a separate process from
