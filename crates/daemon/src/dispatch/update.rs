@@ -49,15 +49,9 @@ pub(crate) struct UpdateFailure {
 /// A check that answered without swapping: its sentence plus the chain's
 /// code (the outcome, or the skip's reason verbatim).
 fn checked(outcome: Outcome, current: &str) -> UpdateDone {
-    let code = match &outcome {
-        Outcome::Disabled => "disabled".to_owned(),
-        Outcome::UpToDate => "up_to_date".to_owned(),
-        Outcome::Available { version } => format!("available {version}"),
-        Outcome::Skipped(reason) => reason.clone(),
-        // The staged variant returns through `Applied` above; the arm
-        // keeps this match exhaustive if that ever changes.
-        Outcome::Staged { version, .. } => version.clone(),
-    };
+    // One code authority with the background pass: a check that did not
+    // swap the binary records as a check (the arm above records applies).
+    let code = outcome.audit_facts().1;
     let sentence = crate::update::describe(&outcome, current);
     UpdateDone::Checked { sentence, code }
 }

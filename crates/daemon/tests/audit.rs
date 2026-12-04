@@ -406,3 +406,39 @@ fn audit_query_answers_newest_first_and_walks_oldest_on_ask() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The background loop records its own pass: a daily check the operator
+/// never asked for still lands on the chain with its source, so an
+/// unrecorded pass cannot hide behind a quiet synchronized command.
+#[test]
+fn the_background_check_records_itself_on_the_chain() {
+    let dir = temp_data_dir("audit-background-check");
+    let host = Host::new();
+    let mut state = bound_state();
+
+    openbutler_daemon::update::record_check(&dir, &openbutler_daemon::update::Outcome::UpToDate);
+    openbutler_daemon::update::record_check(
+        &dir,
+        &openbutler_daemon::update::Outcome::Skipped("release index: HTTP 404".to_owned()),
+    );
+
+    let result = answer(dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &request("audit.query"),
+    ));
+    let records = result["records"].as_array().unwrap();
+    assert_eq!(records.len(), 2, "both background passes reach the chain");
+    let newest = &records[0];
+    assert_eq!(newest["event"], "audit.update_checked");
+    assert_eq!(newest["source"], "scheduled");
+    assert_eq!(newest["actor"], "self");
+    assert_eq!(newest["target"], "daemon.update");
+    assert_eq!(newest["code"], "release index: HTTP 404");
+    let older = &records[1];
+    assert_eq!(older["code"], "up_to_date");
+    assert_eq!(older["result"], "ok");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -48,6 +48,44 @@ pub enum Outcome {
     Skipped(String),
 }
 
+impl Outcome {
+    /// What this check records in the audit chain: every outcome a check
+    /// produces is a check on record - only the arm that swaps the binary
+    /// ever claims an apply. One authority so the synchronized command and
+    /// the background pass write the same words.
+    pub fn audit_facts(&self) -> (&'static str, String) {
+        (
+            "audit.update_checked",
+            match self {
+                Self::Disabled => "disabled".to_owned(),
+                Self::UpToDate => "up_to_date".to_owned(),
+                Self::Available { version } => format!("available {version}"),
+                Self::Skipped(reason) => reason.clone(),
+                Self::Staged { version, .. } => format!("staged {version}"),
+            },
+        )
+    }
+}
+
+/// The background pass's own audit line: the daily check the operator
+/// never asked for still reaches the chain, tagged by its source. Public
+/// so the suite pins the words the loop writes.
+pub fn record_check(data_dir: &std::path::Path, outcome: &Outcome) {
+    let (event, code) = outcome.audit_facts();
+    crate::audit::note(
+        data_dir,
+        crate::audit::Evidence {
+            event,
+            actor: "self",
+            user: "",
+            target: "daemon.update",
+            result: "ok",
+            code: &code,
+            source: "scheduled",
+        },
+    );
+}
+
 /// A GitHub release index, as far as this check reads it.
 #[derive(Debug, Deserialize)]
 struct Release {
@@ -161,7 +199,10 @@ pub fn spawn(data_dir: PathBuf) {
                 .map(|loaded| enabled(&loaded.store))
                 .unwrap_or(true);
             if switch_on {
-                let _ = check_once(&data_dir, &current, RELEASES_URL).await;
+                let outcome = check_once(&data_dir, &current, RELEASES_URL).await;
+                // The chain records this pass like the synchronized one: a
+                // check that nobody asked for is still a check on record.
+                record_check(&data_dir, &outcome);
             }
             tokio::time::sleep(CHECK_INTERVAL + jitter).await;
         }
