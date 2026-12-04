@@ -85,7 +85,9 @@ fn a_bare_query_answers_the_newest_twenty_newest_first() {
     let last = records.last().unwrap()["ts"].as_str().unwrap();
     assert!(first > last, "{first} must follow {last}");
 
-    // The other end: `order: oldest` answers chronologically.
+    // The other end: `order: oldest` answers chronologically AND cuts its
+    // window from the old side of the ring - the oldest 20 of 30, not the
+    // newest 20 reversed (which would open at seed 10).
     let result = answer(dispatch::handle(
         &host,
         &data_dir,
@@ -94,8 +96,8 @@ fn a_bare_query_answers_the_newest_twenty_newest_first() {
     ));
     let records = result["records"].as_array().unwrap();
     assert_eq!(records.len(), 20, "the default limit holds");
-    assert_eq!(records.first().unwrap()["eventid"], "log-seed00010");
-    assert_eq!(records.last().unwrap()["eventid"], "log-seed00029");
+    assert_eq!(records.first().unwrap()["eventid"], "log-seed00000");
+    assert_eq!(records.last().unwrap()["eventid"], "log-seed00019");
     let first = records.first().unwrap()["ts"].as_str().unwrap();
     let last = records.last().unwrap()["ts"].as_str().unwrap();
     assert!(first < last, "{first} must precede {last}");

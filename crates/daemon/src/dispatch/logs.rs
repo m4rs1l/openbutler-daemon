@@ -59,14 +59,23 @@ struct Filters {
 
 /// `logs.query`: `{limit?, event?, session?, level?, code?, category?,
 /// since?, until?, order?}` → `{"records": [ … ]}`, newest first by
-/// default (`order: "oldest"` walks the other way), the newest `limit`
-/// records that match every filter. A bare request is the newest 20.
+/// default (`order: "oldest"` answers oldest first - it walks the ring
+/// from the oldest segment and the oldest line, so the `limit` window
+/// itself is the oldest matching records), the `limit` records that
+/// match every filter. A bare request is the newest 20.
 pub fn query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let filters = parse_filters(request)?;
     let mut collected: Vec<Map<String, Value>> = Vec::with_capacity(filters.limit);
     let active = log_path(data_dir);
     let segments = Rotation::production().keep;
-    'ring: for index in 0..=segments {
+    'ring: for step in 0..=segments {
+        // The active file is the newest segment; oldest-first starts at
+        // the far end of the rotation instead.
+        let index = if filters.oldest {
+            segments - step
+        } else {
+            step
+        };
         let path = if index == 0 {
             active.clone()
         } else {
@@ -75,7 +84,15 @@ pub fn query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
         let Ok(text) = std::fs::read_to_string(&path) else {
             continue;
         };
-        for line in text.lines().rev() {
+        // A line appended lands at the bottom, so walking from the top of
+        // a segment is oldest-first and walking up is newest-first; the
+        // limit must cut on the requested side of the ring.
+        let lines: Box<dyn Iterator<Item = &str>> = if filters.oldest {
+            Box::new(text.lines())
+        } else {
+            Box::new(text.lines().rev())
+        };
+        for line in lines {
             if collected.len() >= filters.limit {
                 break 'ring;
             }
@@ -86,11 +103,6 @@ pub fn query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
                 collected.push(record);
             }
         }
-    }
-    // Collected newest-first off the ring: that is the default answer.
-    // Only `order: "oldest"` walks the window chronologically.
-    if filters.oldest {
-        collected.reverse();
     }
     Ok(json!({
         "records": collected
