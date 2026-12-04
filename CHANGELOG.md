@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.19] - 2026-12-04
+
+### Fixed
+
+- The staged host binary now carries the execute bit, so `daemon update`
+  starts the replacement build instead of failing with EPERM on unix.
+
 ## [0.0.18] - 2026-12-04
 
 ### Fixed
