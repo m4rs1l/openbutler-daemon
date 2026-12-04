@@ -224,3 +224,57 @@ fn status_carries_the_acting_accounts_capability_keys() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Stop is capability-gated, not machine-gated: an admin may stop and
+/// restart the host from wherever they ask, and a member hears the
+/// ordinary capability refusal - the remote exposure carries the
+/// action to this gate and no further.
+#[test]
+fn an_admin_may_restart_a_host_from_anywhere_and_a_member_may_not() {
+    static SPAWN_CALLS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+    fn record_spawn(_exe: &std::path::Path) -> Result<(), String> {
+        SPAWN_CALLS.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Ok(())
+    }
+    let dir = temp_data_dir("stop-capability");
+    let host = Host::new();
+
+    // The admin: the restart flag reaches the arm, the replacement spawn
+    // runs through the seam, and the answer is the ack.
+    SPAWN_CALLS.store(0, std::sync::atomic::Ordering::SeqCst);
+    let mut state = bound_state();
+    common::admit_as_admin(&mut state);
+    state.restart_spawn = Some(record_spawn);
+    let mut restart = request("stop");
+    restart
+        .payload
+        .insert("restart".to_owned(), serde_json::json!(true));
+    let response = dispatch::handle(&host, &dir, &mut state, &restart);
+    let openbutler_protocol::DaemonResponse::Success { result, .. } = response else {
+        panic!("an admin's restart is an ack, got: {response:?}");
+    };
+    assert_eq!(result["stopping"], true);
+    assert_eq!(
+        SPAWN_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the replacement was spawned once, through the seam"
+    );
+
+    // A member: the same ask from the same door is refused before the
+    // arm, so nothing is announced and nothing spawns.
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row and seeds");
+    insert_member(&dir, "usr-MEMBER0001", "member");
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    state.restart_spawn = Some(record_spawn);
+    let error = refusal(dispatch::handle(&host, &dir, &mut state, &request("stop")));
+    assert_eq!(error, "Permission denied.");
+    assert_eq!(
+        SPAWN_CALLS.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "a member's stop never reaches the spawn"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

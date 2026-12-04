@@ -695,6 +695,27 @@ fn route(
                 Some(serde_json::Value::Bool(flag)) => *flag,
                 Some(_) => return failure(request, "restart must be a boolean.".to_owned()),
             };
+            // The replacement comes up at this host's exit: it waits on
+            // the start lock this host holds and boots the moment the
+            // shutdown releases it. A failed spawn is a refusal, never a
+            // dead host - nothing was announced and nothing shuts down.
+            if restarting {
+                let exe = match std::env::current_exe() {
+                    Ok(exe) => exe,
+                    Err(error) => {
+                        return failure(
+                            request,
+                            format!("Could not locate the running build: {error}"),
+                        );
+                    }
+                };
+                let spawn = state
+                    .restart_spawn
+                    .unwrap_or(crate::update::spawn_for_restart);
+                if let Err(error) = spawn(&exe) {
+                    return failure(request, error);
+                }
+            }
             // Every other admitted connection hears the stop; the requester
             // reads it in its own response. The source's restart-only
             // reattach state keys (`host.restart.workspace:<key>`) belong to
@@ -1758,7 +1779,6 @@ fn local_refusal(name: &str) -> String {
         "settings.set-listen" => {
             "The listening address is set on the host machine only.".to_owned()
         }
-        "stop" => "The background host is stopped on the host machine only.".to_owned(),
         "daemon.install" => "The login entry is written on the host machine only.".to_owned(),
         "daemon.uninstall" => "The login entry is removed on the host machine only.".to_owned(),
         other => format!("{other} runs on the host machine only."),

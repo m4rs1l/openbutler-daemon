@@ -36,7 +36,15 @@ fn sink() -> Arc<RecordingSink> {
     Arc::new(RecordingSink::default())
 }
 
+/// The arm's spawn seam for these tests: the restart flag must reach the
+/// arm (its notification pins live here), but no test binary may ever be
+/// relaunched as a host.
+fn no_spawn(_exe: &std::path::Path) -> Result<(), String> {
+    Ok(())
+}
+
 fn stop(host: &Host, dir: &Path, state: &mut DispatchState, payload: Value) -> DaemonResponse {
+    state.restart_spawn = Some(no_spawn);
     let mut request = DaemonRequest::new("stop-1", "stop");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

@@ -101,16 +101,9 @@ fn a_local_action_is_refused_over_a_remote_connection() {
     ));
     assert_eq!(error, "Log files are read on the host machine only.");
 
-    let error = failure_text(dispatch::handle(
-        &host,
-        &data_dir,
-        &mut state,
-        &request("stop"),
-    ));
-    assert_eq!(
-        error,
-        "The background host is stopped on the host machine only."
-    );
+    // `stop` is no longer in this list: exposure carries it to every
+    // connection and the capability decides (an admin may stop a host
+    // from anywhere) - pinned in capability_gate.
 
     let error = failure_text(dispatch::handle(
         &host,

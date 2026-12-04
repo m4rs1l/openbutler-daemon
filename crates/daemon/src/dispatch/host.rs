@@ -38,6 +38,10 @@ use crate::agent::TurnExecutor;
 use crate::auth::SignInGate;
 use crate::settings::{LoadedSettings, SettingsError, load_settings};
 
+/// The test seam's shape: a replacement spawner takes the path of the
+/// program to relaunch.
+pub type RestartSpawn = fn(&std::path::Path) -> Result<(), String>;
+
 /// The chat this connection has opened. `session.load` records it; the
 /// paging and attachment reads address it — the per-connection stand-in for
 /// a host-wide current controller (there is no runtime in this build,
@@ -93,6 +97,10 @@ pub struct DispatchState {
     /// The capability keys that role carries: loaded once at admission,
     /// empty until then — the gate denies by default.
     capabilities: BTreeSet<String>,
+    /// Test seam for the restart path: `None` (the production state)
+    /// spawns the real replacement; a test installs a recorder so no
+    /// test process is ever launched from an arm.
+    pub restart_spawn: Option<RestartSpawn>,
 }
 
 impl DispatchState {

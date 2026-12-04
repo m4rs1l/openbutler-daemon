@@ -460,14 +460,18 @@ async fn stop_with_restart_notifies_the_other_connections_over_the_wire() {
 
     let mut requester = client::connect(&endpoint).await;
     let mut requester_buffer = Vec::new();
+    // A plain stop over the wire: the restart flag is exercised through
+    // the direct dispatch pin (stop_restart), while this pin owns the
+    // transport - a server that builds its own connection state can
+    // never install the restart seam, and the arm refuses to relaunch a
+    // program that is not openbutlerd (a test binary here).
     let response = send_frame(
         &mut requester,
         &mut requester_buffer,
         serde_json::json!({
             "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
-            "id": "t-restart",
+            "id": "t-stop",
             "action": "stop",
-            "restart": true,
         }),
     )
     .await;
@@ -476,11 +480,8 @@ async fn stop_with_restart_notifies_the_other_connections_over_the_wire() {
 
     let event = read_frame(&mut other, &mut other_buffer).await;
     assert_eq!(event["event"], "notification");
-    assert_eq!(event["title"], "OpenButler host restarting");
-    assert_eq!(
-        event["message"],
-        "Sessions will be saved. Reconnecting after the host restarts."
-    );
+    assert_eq!(event["title"], "OpenButler host stopping");
+    assert_eq!(event["message"], "The owner requested a shutdown.");
 
     // The requester hears the stop through its response, never as a
     // notification: its next frame is a close, an error, or silence.

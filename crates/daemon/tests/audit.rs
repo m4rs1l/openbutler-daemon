@@ -310,9 +310,14 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
             .map(|key| key.as_str().to_owned()),
     );
 
-    // `stop` stays host-local: the gate refuses, and the refusal itself
-    // is evidence with the asking session.
-    let error = refusal(dispatch::handle(&host, &dir, &mut state, &request("stop")));
+    // `settings.set-listen` stays host-local: the gate refuses, and the
+    // refusal itself is evidence with the asking session.
+    let error = refusal(dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &request("settings.set-listen"),
+    ));
     assert!(error.contains("host machine only"), "{error}");
 
     let result = answer(dispatch::handle(
@@ -327,7 +332,7 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     assert_eq!(records[0]["user"], "usr-ACCOUNT11", "and its account");
     assert_eq!(records[0]["source"], "tcp");
     assert_eq!(records[0]["result"], "denied");
-    assert_eq!(records[0]["target"], "stop");
+    assert_eq!(records[0]["target"], "settings.set-listen");
     assert_eq!(records[0]["code"], "exposure");
 
     let _ = std::fs::remove_dir_all(&dir);

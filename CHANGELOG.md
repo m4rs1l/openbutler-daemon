@@ -9,6 +9,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- A restart stop brings its own replacement: the arm spawns this same
+  binary before the ack - only the daemon's own binary is relaunched,
+  anything else refuses with a sentence and nothing shuts down - and the
+  child waits on the start lock until this host's graceful exit releases
+  it.
 - `logs.query` and `audit.query` answer newest first and accept an
   optional `order` (`oldest` walks the window chronologically); any
   other word is refused with `order must be newest or oldest.`
@@ -20,6 +25,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (update this client / update the host / update both) from the two
   catalogs, with the versions picking the direction. A matching catalog
   says nothing even when the version numbers differ.
+- `stop` is a capability-gated wire action now (protocol exposure moved
+  to Remote in b328994): locality never decides - an admin stops or
+  restarts the host from anywhere, a member is refused by the ordinary
+  capability gate, and the local-only sentence list loses its stop entry.
 
 ### Fixed
 

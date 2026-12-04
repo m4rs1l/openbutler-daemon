@@ -183,6 +183,30 @@ pub fn describe(outcome: &Outcome, current: &str) -> String {
     }
 }
 
+/// Start this same binary as the next host. The child blocks on the
+/// start lock this host holds and boots the moment the shutdown releases
+/// it; it is detached, because its exit status belongs to the new host's
+/// own boot, not to this one's. Only the daemon's own binary may be
+/// relaunched - anything else (a renamed host, a test binary) refuses
+/// with a sentence instead of starting the wrong program.
+pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
+    let is_daemon = exe
+        .file_stem()
+        .map(|stem| stem == "openbutlerd")
+        .unwrap_or(false);
+    if !is_daemon {
+        let name = exe.file_name().unwrap_or_default().to_string_lossy();
+        return Err(format!(
+            "The running program ({name}) is not openbutlerd; a restart needs the host binary."
+        ));
+    }
+    std::process::Command::new(exe)
+        .arg("run")
+        .spawn()
+        .map(|_child| ())
+        .map_err(|error| format!("Could not start the replacement host: {error}"))
+}
+
 /// Swap a staged build into place and start the replacement, then let the
 /// caller shut this host down. The replacement waits on the start lock
 /// until this process exits, so nothing races the port. A failure at any
@@ -626,6 +650,36 @@ mod tests {
             !exe.with_extension("old").exists(),
             "the backup was consumed by the restore"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[cfg(test)]
+mod restart_guard_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::spawn_for_restart;
+
+    /// Only the daemon's own binary is relaunched: any other program is
+    /// refused with a sentence, so a mis-pointed host never starts the
+    /// wrong process - and a missing file fails honestly too.
+    #[test]
+    fn only_the_daemon_binary_may_be_relaunched() {
+        let dir = std::env::temp_dir().join(format!("ob-restart-guard-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let wrong = dir.join(format!("not-the-host{}", std::env::consts::EXE_SUFFIX));
+        let error = spawn_for_restart(&wrong).expect_err("a foreign program refuses");
+        assert!(error.contains("is not openbutlerd"), "{error}");
+
+        let missing = dir.join(format!("openbutlerd{}", std::env::consts::EXE_SUFFIX));
+        let error = spawn_for_restart(&missing).expect_err("spawn needs a real file");
+        assert!(
+            error.contains("Could not start the replacement host"),
+            "{error}"
+        );
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
