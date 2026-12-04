@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.18] - 2026-12-04
+
+### Fixed
+
+- The login entry now records the host with its `run` argument, so the
+  supervisor starts a serving host instead of a binary that prints a banner
+  and exits.
+
 ## [0.0.17] - 2026-12-04
 
 ### Added
