@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.17] - 2026-12-04
+
 ### Added
 
 - Every host provisions its own supervisor on first boot: a standard
