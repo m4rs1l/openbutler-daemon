@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The control plane now speaks the host's own transport: WebSocket,
+  admitted by the same first-frame rules and carrying the same
+  newline-framed JSON the client dials. The plane was answering raw TCP
+  while every client dials `ws://`, so the fallback door `restart` fell
+  back to was unreachable - proven live by a round-trip test that
+  handshakes, logs in through the admission gate and asks for `status`
+  over real sockets.
+
 ## [0.0.20] - 2026-12-04
 
 ### Added

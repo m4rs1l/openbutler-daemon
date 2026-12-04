@@ -14,14 +14,20 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
+use futures_util::{SinkExt, StreamExt};
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
 use openbutler_protocol::{DaemonRequest, DaemonResponse, FrameDecoder, MAX_DAEMON_FRAME_BYTES};
 use serde_json::{Value, json};
-use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio_tungstenite::WebSocketStream;
+use tokio_tungstenite::tungstenite::Message;
 
 use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, DispatchState, Host};
 use crate::{start_lock, update};
+
+/// The socket type this plane answers on: the same WebSocket the host's
+/// own door speaks, so one client dial covers both doors.
+type PlaneSocket = WebSocketStream<tokio::net::TcpStream>;
 
 /// The supervisor's port: one pinned default from the protocol, not a
 /// digit this file owns.
@@ -36,8 +42,42 @@ const LIFECYCLE_CAPABILITY: &str = "host.manage";
 /// the host's own stop arm follows), which is how a dead host comes back.
 const ACTIONS: [&str; 2] = ["status", "stop"];
 
-/// Serve the control plane until the process dies (it should not).
+/// Serve the control plane on its pinned port until the process dies
+/// (it should not).
 pub async fn serve(data_dir: PathBuf) -> Result<(), String> {
+    serve_on(data_dir, AGENT_PORT).await
+}
+
+/// Serve on one port; `0` asks the OS for a free one so a test can run
+/// beside a real plane.
+pub async fn serve_on(data_dir: PathBuf, port: u16) -> Result<(), String> {
+    let (listener, _bound) = bind_plane(port).await?;
+    serve_listener(listener, data_dir).await
+}
+
+/// Binds the plane's socket and hands back the bound port (`0` becomes
+/// whatever the OS picked), so a caller can dial what it just opened.
+pub async fn bind_plane(port: u16) -> Result<(tokio::net::TcpListener, u16), String> {
+    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+        .await
+        .map_err(|error| format!("the control plane could not listen on port {port}: {error}"))?;
+    let bound = listener
+        .local_addr()
+        .map_err(|error| format!("the control plane lost its address: {error}"))?
+        .port();
+    Ok((listener, bound))
+}
+
+/// Accepts on an already-bound socket, one WebSocket connection at a
+/// time, until the process dies.
+pub async fn serve_listener(
+    listener: tokio::net::TcpListener,
+    data_dir: PathBuf,
+) -> Result<(), String> {
+    let bound = listener
+        .local_addr()
+        .map_err(|error| format!("the control plane lost its address: {error}"))?
+        .port();
     let host = Arc::new(Host::new());
     // A broken store must not take the door with it: the plane reports
     // what it can (status, lifecycle) on defaults and logs the refusal.
@@ -59,16 +99,11 @@ pub async fn serve(data_dir: PathBuf) -> Result<(), String> {
         );
         logger.info("host.log", fields);
     }
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", AGENT_PORT))
-        .await
-        .map_err(|error| {
-            format!("the control plane could not listen on port {AGENT_PORT}: {error}")
-        })?;
     {
         let mut fields = serde_json::Map::new();
         fields.insert(
             "message".to_owned(),
-            json!(format!("control plane listening: 0.0.0.0:{AGENT_PORT}")),
+            json!(format!("control plane listening: 0.0.0.0:{bound}")),
         );
         logger.info("host.log", fields);
     }
@@ -85,23 +120,26 @@ pub async fn serve(data_dir: PathBuf) -> Result<(), String> {
     }
 }
 
-/// One admitted connection: the same first-frame rules as the host's own
-/// door, then only the four lifecycle actions.
-async fn handle_connection<S>(stream: S, host: Arc<Host>, data_dir: PathBuf) -> Result<(), ()>
-where
-    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
-{
-    let (mut reader, mut writer) = tokio::io::split(stream);
+/// One admitted connection: the WebSocket handshake first (the client
+/// dials `ws://`, exactly as it does for the host's own door), then the
+/// same first-frame rules and only the lifecycle actions.
+async fn handle_connection(
+    stream: tokio::net::TcpStream,
+    host: Arc<Host>,
+    data_dir: PathBuf,
+) -> Result<(), ()> {
+    let mut ws = tokio_tungstenite::accept_async(stream)
+        .await
+        .map_err(|_| ())?;
     let mut decoder = FrameDecoder::new(MAX_DAEMON_FRAME_BYTES);
     let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
     let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
-    let mut buffer = vec![0u8; 16 * 1024];
 
     // Admission: the opening frame is login or auth, exactly as on the
     // host's door - this plane never accepts a frame before identity.
     let admitted = match tokio::time::timeout(
         crate::auth::REMOTE_AUTH_TIMEOUT,
-        read_frame(&mut reader, &mut decoder, &mut buffer, &mut pending),
+        read_ws_frame(&mut ws, &mut decoder, &mut pending),
     )
     .await
     {
@@ -113,13 +151,11 @@ where
     let (identity, ack) = match admitted {
         Admitted::Ok { identity, ack } => (identity, ack),
         Admitted::Denied { nack } => {
-            let _ = write_frame(&mut writer, &nack).await;
-            drop(writer);
+            let _ = send_frame(&mut ws, &nack).await;
             return Ok(());
         }
     };
-    if write_frame(&mut writer, &ack).await.is_err() {
-        drop(writer);
+    if send_frame(&mut ws, &ack).await.is_err() {
         return Ok(());
     }
 
@@ -137,8 +173,7 @@ where
     }
 
     loop {
-        let Some(frame) = read_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await
-        else {
+        let Some(frame) = read_ws_frame(&mut ws, &mut decoder, &mut pending).await else {
             break;
         };
         // Revalidate the session per request, the way the host's door does.
@@ -147,8 +182,8 @@ where
             _ => break,
         }
         let Ok(request) = serde_json::from_slice::<DaemonRequest>(&frame) else {
-            let _ = write_frame(
-                &mut writer,
+            let _ = send_frame(
+                &mut ws,
                 &dispatch::envelope_failure("", "The frame is not a request."),
             )
             .await;
@@ -159,24 +194,45 @@ where
             Ok(payload) => dispatch::envelope_success(&id, payload),
             Err(message) => dispatch::envelope_failure(&id, &message),
         };
-        if write_frame(&mut writer, &response).await.is_err() {
+        if send_frame(&mut ws, &response).await.is_err() {
             break;
         }
     }
-    drop(writer);
     Ok(())
 }
 
-/// Serialise one response frame to the write half.
-async fn write_frame<W: tokio::io::AsyncWrite + Unpin>(
-    writer: &mut W,
-    response: &DaemonResponse,
-) -> Result<(), ()> {
+/// One newline-framed JSON answer over the WebSocket, in binary the way
+/// the host's own socket sends it.
+async fn send_frame(ws: &mut PlaneSocket, response: &DaemonResponse) -> Result<(), ()> {
     let mut bytes = serde_json::to_vec(response).map_err(|_| ())?;
     bytes.push(b'\n');
-    writer.write_all(&bytes).await.map_err(|_| ())?;
-    writer.flush().await.map_err(|_| ())?;
-    Ok(())
+    ws.send(Message::Binary(bytes.into())).await.map_err(|_| ())
+}
+
+/// One request frame off the WebSocket: text and binary both carry the
+/// same newline-delimited JSON the decoder expects.
+async fn read_ws_frame(
+    ws: &mut PlaneSocket,
+    decoder: &mut FrameDecoder,
+    pending: &mut VecDeque<Vec<u8>>,
+) -> Option<Vec<u8>> {
+    loop {
+        if let Some(frame) = pending.pop_front() {
+            return Some(frame);
+        }
+        match ws.next().await {
+            Some(Ok(Message::Text(text))) => {
+                let frames = decoder.append(text.as_bytes()).ok()?;
+                pending.extend(frames);
+            }
+            Some(Ok(Message::Binary(bytes))) => {
+                let frames = decoder.append(&bytes).ok()?;
+                pending.extend(frames);
+            }
+            Some(Ok(_)) => continue,
+            Some(Err(_)) | None => return None,
+        }
+    }
 }
 
 /// The four actions, gated by the host's own capability key.
@@ -450,27 +506,6 @@ async fn wait_for_gone(pid: u32) -> bool {
     false
 }
 
-/// Read one newline-framed frame, draining anything the previous chunk
-/// already carried.
-async fn read_frame<R: tokio::io::AsyncRead + Unpin>(
-    reader: &mut R,
-    decoder: &mut FrameDecoder,
-    buffer: &mut [u8],
-    pending: &mut VecDeque<Vec<u8>>,
-) -> Option<Vec<u8>> {
-    loop {
-        if let Some(frame) = pending.pop_front() {
-            return Some(frame);
-        }
-        let read = reader.read(buffer).await.ok()?;
-        if read == 0 {
-            return None;
-        }
-        let frames = decoder.append(&buffer[..read]).ok()?;
-        pending.extend(frames);
-    }
-}
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -579,5 +614,109 @@ mod tests {
         assert_eq!(view["daemonPid"], Value::Null);
         assert_eq!(view["port"], AGENT_PORT);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The door end to end, on real sockets: the WebSocket handshake, a
+    /// real login through the admission gate, then a status call - the
+    /// exact frames the CLI sends, so `restart`'s fallback path is proven
+    /// live rather than in a mock.
+    #[tokio::test]
+    async fn the_control_plane_round_trip_answers_real_frames() {
+        use futures_util::SinkExt;
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_data_dir("roundtrip");
+
+        // An admin account through the host's own dispatch.
+        let host = Host::new();
+        let mut state = DispatchState::new();
+        let admin = DaemonRequest::new("t-admin", "admin.create")
+            .with("username", "admin")
+            .with("password", "roundtrip-secret-1");
+        let answer = dispatch::handle(&host, &dir, &mut state, &admin);
+        assert!(
+            matches!(answer, DaemonResponse::Success { .. }),
+            "the admin account exists: {answer:?}"
+        );
+
+        // The plane on an OS-picked port, accepting in the background.
+        let (listener, port) = bind_plane(0).await.expect("bind the plane");
+        let plane_dir = dir.clone();
+        tokio::spawn(async move {
+            let _ = serve_listener(listener, plane_dir).await;
+        });
+
+        // Dial the same way the client does - a WebSocket to /ws.
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{port}/ws"))
+            .await
+            .expect("the plane answers the WebSocket handshake");
+        let mut decoder = FrameDecoder::new(MAX_DAEMON_FRAME_BYTES);
+
+        // The login frame, byte for byte what `Client::login` sends.
+        let mut login = serde_json::to_vec(
+            &DaemonRequest::new("t-login", "login")
+                .with("username", "admin")
+                .with("password", "roundtrip-secret-1")
+                .with("device", "roundtrip-device"),
+        )
+        .expect("encode the login");
+        login.push(b'\n');
+        ws.send(Message::Binary(login.into()))
+            .await
+            .expect("send login");
+        let greeting = next_frame(&mut ws, &mut decoder).await;
+        let greeting: Value = serde_json::from_slice(&greeting).expect("json login answer");
+        assert_eq!(greeting["ok"], true, "the admission accepted: {greeting}");
+        assert!(
+            greeting["result"]["token"].is_string(),
+            "a session token came back: {greeting}"
+        );
+
+        // A status call over the same socket - the lifecycle the plane
+        // exists for.
+        let mut status = serde_json::to_vec(&DaemonRequest::new("t-status", "status"))
+            .expect("encode the status");
+        status.push(b'\n');
+        ws.send(Message::Binary(status.into()))
+            .await
+            .expect("send status");
+        let answer = next_frame(&mut ws, &mut decoder).await;
+        let answer: Value = serde_json::from_slice(&answer).expect("json status answer");
+        assert_eq!(answer["ok"], true, "the status answered: {answer}");
+        assert_eq!(
+            answer["result"]["running"], false,
+            "no host in a fresh data dir: {answer}"
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// One newline-framed frame off the test socket.
+    async fn next_frame(
+        ws: &mut tokio_tungstenite::WebSocketStream<
+            tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+        >,
+        decoder: &mut FrameDecoder,
+    ) -> Vec<u8> {
+        loop {
+            match ws.next().await {
+                Some(Ok(Message::Text(text))) => {
+                    if let Ok(frames) = decoder.append(text.as_bytes())
+                        && let Some(frame) = frames.into_iter().next()
+                    {
+                        return frame;
+                    }
+                }
+                Some(Ok(Message::Binary(bytes))) => {
+                    if let Ok(frames) = decoder.append(&bytes)
+                        && let Some(frame) = frames.into_iter().next()
+                    {
+                        return frame;
+                    }
+                }
+                Some(Ok(_)) => continue,
+                other => panic!("the plane closed early: {other:?}"),
+            }
+        }
     }
 }
