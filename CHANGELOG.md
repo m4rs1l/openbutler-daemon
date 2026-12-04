@@ -9,12 +9,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- `openbutlerd supervise`: the control plane on port 45281 - a separate
-  process from the host that outlives every stop and answers `status`,
-  `start`, `stop` and `restart` behind the same auth plane and the host's
-  own `host.manage` capability key. Boot entries register `supervise`
-  now, and an entry an older build wrote is rewritten on the next boot
-  without any manual step.
+- `openbutlerd supervise`: the control plane - a separate process from
+  the host that outlives every stop and answers `status` and `stop`
+  (with `restart: true` for stop-then-start) behind the same auth plane
+  and the host's own `host.manage` capability key. Both names are
+  declared in the protocol catalog, so the client's own declaration gate
+  lets them through. Boot entries register `supervise` now, and an entry
+  an older build wrote is rewritten on the next boot without any manual
+  step.
+
+### Fixed
+
+- Sign-ins on the control plane land on the audit chain (`audit.login`,
+  success and refusal) exactly as they do on the host's door; a broken
+  settings store no longer takes the door down with it; a replaced host
+  is reaped instead of lingering as a zombie behind the long-lived
+  supervisor.
+- The default ports move into the protocol crate as one source of truth
+  (`DEFAULT_LISTEN_PORT`, `DEFAULT_CONTROL_PLANE_PORT`) - the digits
+  exist once, pinned by one test.
 
 ## [0.0.19] - 2026-12-04
 

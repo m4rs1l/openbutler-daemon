@@ -574,7 +574,10 @@ fn listen_target_accepts_tailnet_and_loopback_only() {
     let error = parse_listen_target("45280").unwrap_err().to_string();
     assert_eq!(
         error,
-        "--listen needs an IPv4 address and port, e.g. 100.64.0.5:45280 (got \"45280\")."
+        format!(
+            "--listen needs an IPv4 address and port, e.g. 100.64.0.5:{} (got \"45280\").",
+            openbutler_protocol::DEFAULT_LISTEN_PORT
+        )
     );
 
     let error = parse_listen_target("100.64.0.5:70000")

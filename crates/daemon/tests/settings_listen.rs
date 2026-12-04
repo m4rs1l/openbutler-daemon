@@ -88,7 +88,10 @@ fn a_malformed_target_is_refused_before_anything_is_written() {
     let error = failure_text(call(&host, &dir, json!("not-an-address")));
     assert_eq!(
         error,
-        "--listen needs an IPv4 address and port, e.g. 100.64.0.5:45280 (got \"not-an-address\")."
+        format!(
+            "--listen needs an IPv4 address and port, e.g. 100.64.0.5:{} (got \"not-an-address\").",
+            openbutler_protocol::DEFAULT_LISTEN_PORT
+        )
     );
     assert!(!settings_text(&dir).contains("listen"));
 }

@@ -1,13 +1,13 @@
 //! `openbutlerd supervise` — the control plane that never dies (owner
 //! ruling W6, the dockerd / supervisord shape).
 //!
-//! The supervisor owns port 45281 beside the host's door on 45280, admits
-//! clients through the same auth plane and the same capability gate, and
-//! runs the host lifecycle itself: `start`, `stop`, `restart`, `status`.
-//! Two properties make it the door the owner described: it is a SEPARATE
-//! process from the host (a port inside the daemon would die with every
-//! stop, leaving nobody to answer restart), and it reaches for an API,
-//! never a shell.
+//! The supervisor owns the default control-plane port beside the host's
+//! own door, admits clients through the same auth plane and the same
+//! capability gate, and runs the host lifecycle itself: `start`, `stop`,
+//! `restart`, `status`. Two properties make it the door the owner
+//! described: it is a SEPARATE process from the host (a port inside the
+//! daemon would die with every stop, leaving nobody to answer restart),
+//! and it reaches for an API, never a shell.
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -23,21 +23,29 @@ use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, DispatchState, Host};
 use crate::{start_lock, update};
 
-/// The supervisor's port, one above the host's door.
-pub const AGENT_PORT: u16 = 45281;
+/// The supervisor's port: one pinned default from the protocol, not a
+/// digit this file owns.
+pub const AGENT_PORT: u16 = openbutler_protocol::DEFAULT_CONTROL_PLANE_PORT;
 
 /// Every lifecycle action on this plane carries the host's own key.
 const LIFECYCLE_CAPABILITY: &str = "host.manage";
 
-/// The actions this plane answers; nothing else exists here, so a
-/// forwarded daemon action can never slip through the thin door.
-const ACTIONS: [&str; 4] = ["status", "start", "stop", "restart"];
+/// The actions this plane answers. Both are declared in the protocol
+/// catalog, so the client's own declaration gate lets them through; a
+/// `stop` with `restart: true` means stop-then-start (the same wire rule
+/// the host's own stop arm follows), which is how a dead host comes back.
+const ACTIONS: [&str; 2] = ["status", "stop"];
 
 /// Serve the control plane until the process dies (it should not).
 pub async fn serve(data_dir: PathBuf) -> Result<(), String> {
     let host = Arc::new(Host::new());
-    host.reload_settings(&data_dir)
-        .map_err(|error| error.to_string())?;
+    // A broken store must not take the door with it: the plane reports
+    // what it can (status, lifecycle) on defaults and logs the refusal.
+    if let Err(error) = host.reload_settings(&data_dir) {
+        eprintln!(
+            "openbutlerd: settings are unreadable; serving the control plane on defaults: {error}"
+        );
+    }
     let logger = crate::logging::Logger::for_data_dir(&data_dir);
     host.set_logger(logger.clone());
     {
@@ -97,7 +105,7 @@ where
     )
     .await
     {
-        Ok(Some(frame)) => admit(&auth, &frame).await,
+        Ok(Some(frame)) => admit(&auth, &frame, &data_dir).await,
         _ => Admitted::Denied {
             nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
         },
@@ -208,9 +216,13 @@ async fn lifecycle(
                 "port": AGENT_PORT,
             }))
         }
-        "start" => start_host(data_dir).await,
-        "stop" => stop_host(data_dir).await,
-        "restart" => restart_host(data_dir).await,
+        "stop" => {
+            if request.payload.get("restart") == Some(&Value::Bool(true)) {
+                restart_host(data_dir).await
+            } else {
+                stop_host(data_dir).await
+            }
+        }
         _ => unreachable!("the action set is closed"),
     }
 }
@@ -228,8 +240,10 @@ enum Admitted {
 }
 
 /// The admission verdict, mirroring the host's door: login trades the
-/// password, auth presents the stored token.
-async fn admit(auth: &AuthService, frame: &[u8]) -> Admitted {
+/// password, auth presents the stored token. Sign-ins and refusals land
+/// on the chain exactly as they do on the host's door - the plane is a
+/// door, and a door that does not record who knocked is half a door.
+async fn admit(auth: &AuthService, frame: &[u8], data_dir: &Path) -> Admitted {
     if openbutler_protocol::payload::check_json_budget(frame).is_err() {
         return Admitted::Denied {
             nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
@@ -255,6 +269,18 @@ async fn admit(auth: &AuthService, frame: &[u8]) -> Admitted {
                         expires_at: crate::store::device_sessions::expires_at_iso(&issued),
                     })
                     .unwrap_or(Value::Null);
+                    crate::audit::note(
+                        data_dir,
+                        crate::audit::Evidence {
+                            event: "audit.login",
+                            actor: &issued.id,
+                            user: &issued.user_id,
+                            target: &device,
+                            result: "ok",
+                            code: "",
+                            source: "tcp",
+                        },
+                    );
                     Admitted::Ok {
                         identity: Identity {
                             token: issued.token,
@@ -267,13 +293,39 @@ async fn admit(auth: &AuthService, frame: &[u8]) -> Admitted {
                         ack: dispatch::envelope_success(id, payload),
                     }
                 }
-                Err(error) => Admitted::Denied {
-                    nack: dispatch::envelope_failure(id, error.message()),
-                },
+                Err(error) => {
+                    crate::audit::note(
+                        data_dir,
+                        crate::audit::Evidence {
+                            event: "audit.login",
+                            actor: username,
+                            user: "",
+                            target: &device,
+                            result: "denied",
+                            code: error.message(),
+                            source: "tcp",
+                        },
+                    );
+                    Admitted::Denied {
+                        nack: dispatch::envelope_failure(id, error.message()),
+                    }
+                }
             }
         }
         FirstFrame::Auth { id, token } => {
             let Ok(Some(session)) = auth.verify(token).await else {
+                crate::audit::note(
+                    data_dir,
+                    crate::audit::Evidence {
+                        event: "audit.login",
+                        actor: "unknown",
+                        user: "",
+                        target: "",
+                        result: "denied",
+                        code: auth_plane::SESSION_REFUSED,
+                        source: "tcp",
+                    },
+                );
                 return Admitted::Denied {
                     nack: dispatch::envelope_failure(id, auth_plane::SESSION_REFUSED),
                 };
@@ -380,7 +432,9 @@ async fn wait_for_pid(data_dir: &Path, appear: bool) -> Result<u32, String> {
 }
 
 async fn wait_for_gone(pid: u32) -> bool {
-    for _ in 0..40 {
+    // A draining host cancels its waits and can take a while to leave;
+    // twenty-five seconds is the window before the plane reports failure.
+    for _ in 0..100 {
         let Ok(mut system) = sysinfo::System::new() else {
             return false;
         };
@@ -467,26 +521,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Only the four lifecycle actions exist here: a forwarded daemon
-    /// action is refused by name, never executed.
+    /// Only catalog-declared names exist on this plane: a forwarded
+    /// daemon action - and the retired restart/start names - are refused
+    /// by name, never executed.
     #[tokio::test]
-    async fn the_control_plane_answers_only_its_four_actions() {
+    async fn the_control_plane_answers_only_catalogued_actions() {
         let dir = temp_data_dir("actions");
         let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
-        let error = lifecycle(
-            &mut admin,
-            &dir,
-            &DaemonRequest::new("t-1", "daemon.update"),
-        )
-        .await
-        .expect_err("a forwarded daemon action must not pass");
-        assert!(
-            error.contains("not daemon.update"),
-            "the refusal names the action: {error}"
-        );
-        for action in ["status", "start", "stop", "restart"] {
-            assert!(ACTIONS.contains(&action), "{action} belongs to the plane");
+        for action in ["daemon.update", "restart", "start"] {
+            match lifecycle(&mut admin, &dir, &DaemonRequest::new("t-1", action)).await {
+                Ok(_) => panic!("{action} must be refused"),
+                Err(error) => assert!(
+                    error.contains(&format!("not {action}")),
+                    "the refusal names {action}: {error}"
+                ),
+            }
         }
+        for action in ACTIONS {
+            assert!(
+                openbutler_protocol::is_known(action),
+                "{action} must exist in the protocol catalog"
+            );
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `stop` with `restart: true` walks the restart path: the spawn is
+    /// attempted and the name guard refuses the test binary - proof the
+    /// flag reached the lifecycle.
+    #[tokio::test]
+    async fn stop_with_the_restart_flag_takes_the_restart_path() {
+        let dir = temp_data_dir("restart-flag");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let mut request = DaemonRequest::new("t-1", "stop");
+        request
+            .payload
+            .insert("restart".to_owned(), Value::Bool(true));
+        let error = lifecycle(&mut admin, &dir, &request)
+            .await
+            .expect_err("the test binary refuses to spawn as a host");
+        assert!(
+            error.contains("not openbutlerd"),
+            "the restart path was taken and the guard answered: {error}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

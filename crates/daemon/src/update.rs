@@ -226,10 +226,12 @@ pub fn describe(outcome: &Outcome, current: &str) -> String {
 
 /// Start this same binary as the next host. The child blocks on the
 /// start lock this host holds and boots the moment the shutdown releases
-/// it; it is detached, because its exit status belongs to the new host's
-/// own boot, not to this one's. Only the daemon's own binary may be
-/// relaunched - anything else (a renamed host, a test binary) refuses
-/// with a sentence instead of starting the wrong program.
+/// it; its status is reaped on a thread of its own, because a long-lived
+/// caller (the control plane) must not leave a zombie behind, while a
+/// caller that exits first hands the child to the operating system.
+/// Only the daemon's own binary may be relaunched - anything else (a
+/// renamed host, a test binary) refuses with a sentence instead of
+/// starting the wrong program.
 pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
     let is_daemon = exe
         .file_stem()
@@ -244,7 +246,11 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
     std::process::Command::new(exe)
         .arg("run")
         .spawn()
-        .map(|_child| ())
+        .map(|mut child| {
+            std::thread::spawn(move || {
+                let _ = child.wait();
+            });
+        })
         .map_err(|error| format!("Could not start the replacement host: {error}"))
 }
 

@@ -27,8 +27,8 @@ fn main() -> ExitCode {
     }
 }
 
-/// `supervise`: the control plane on port 45281 - start, stop, restart,
-/// status for the host, through an API that outlives every stop.
+/// `supervise`: the control plane - status, start, stop, restart for the
+/// host, through an API that outlives every stop.
 fn supervise() -> ExitCode {
     let runtime = match tokio::runtime::Builder::new_multi_thread()
         .enable_all()

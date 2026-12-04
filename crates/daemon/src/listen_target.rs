@@ -20,7 +20,10 @@ pub struct ListenTarget {
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 /// Why a listen target was refused (shape, range, or host).
 pub enum ListenTargetError {
-    #[error("--listen needs an IPv4 address and port, e.g. 100.64.0.5:45280 (got \"{spec}\").")]
+    #[error(
+        "--listen needs an IPv4 address and port, e.g. 100.64.0.5:{} (got \"{spec}\").",
+        openbutler_protocol::DEFAULT_LISTEN_PORT
+    )]
     NotAnIpv4Literal { spec: String },
     #[error("Listen port {port} is out of range 1-65535.")]
     PortOutOfRange { port: u32 },
