@@ -15,6 +15,7 @@ fn main() -> ExitCode {
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("run") => run(&mut args),
+        Some("supervise") => supervise(),
         _ => {
             println!(
                 "openbutlerd {} (daemon) protocol v{}",
@@ -24,6 +25,30 @@ fn main() -> ExitCode {
             ExitCode::SUCCESS
         }
     }
+}
+
+/// `supervise`: the control plane on port 45281 - start, stop, restart,
+/// status for the host, through an API that outlives every stop.
+fn supervise() -> ExitCode {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("openbutlerd: could not start the supervisor runtime: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    runtime.block_on(async {
+        match openbutler_daemon::supervisor::serve(config::data_dir()).await {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("openbutlerd: {message}");
+                ExitCode::FAILURE
+            }
+        }
+    })
 }
 
 /// `run [--listen <addr:port>]`: serve the local IPC endpoint and, when an

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `openbutlerd supervise`: the control plane on port 45281 - a separate
+  process from the host that outlives every stop and answers `status`,
+  `start`, `stop` and `restart` behind the same auth plane and the host's
+  own `host.manage` capability key. Boot entries register `supervise`
+  now, and an entry an older build wrote is rewritten on the next boot
+  without any manual step.
+
 ## [0.0.19] - 2026-12-04
 
 ### Fixed

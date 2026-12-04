@@ -27,13 +27,13 @@ pub struct Entry {
 
 impl Entry {
     /// An entry for `program` with no extra flags.
-    /// The entry every supervisor records. It always carries `run`: the
-    /// registered command must start a serving host, not a binary that
-    /// prints a banner and exits (which is what the bare executable does).
+    /// The entry every supervisor records. It always carries `supervise`:
+    /// the registered command starts the control plane, which lives on
+    /// past every stop and starts the serving host itself.
     pub fn new(program: PathBuf) -> Self {
         Self {
             program,
-            arguments: vec!["run".to_owned()],
+            arguments: vec!["supervise".to_owned()],
         }
     }
 
@@ -474,26 +474,37 @@ pub fn removed_sentence() -> String {
     }
 }
 
-/// Whether a login entry this product owns is present.
+/// Whether a login entry this product owns is present AND carries the
+/// current command. An entry an older build wrote (the bare `run` of
+/// W4-pre-supervisor days) does not count, so the next boot rewrites it
+/// into the control plane - an idempotent upgrade, never a manual step.
 pub fn installed(program: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
         windows::read()
-            .map(|value| windows::belongs_to(&value, program))
+            .map(|value| value.contains("supervise") && windows::belongs_to(&value, program))
             .unwrap_or(false)
     }
     #[cfg(target_os = "linux")]
     {
         let _ = program;
         config_dir()
-            .map(|dir| linux::unit_path(&dir).is_file())
+            .map(|dir| {
+                std::fs::read_to_string(linux::unit_path(&dir))
+                    .map(|text| text.contains("supervise"))
+                    .unwrap_or(false)
+            })
             .unwrap_or(false)
     }
     #[cfg(target_os = "macos")]
     {
         let _ = program;
         macos::plist_path()
-            .map(|path| path.is_file())
+            .map(|path| {
+                std::fs::read_to_string(path)
+                    .map(|text| text.contains("<string>supervise</string>"))
+                    .unwrap_or(false)
+            })
             .unwrap_or(false)
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -556,7 +567,7 @@ mod tests {
     fn the_command_line_quotes_the_program_and_keeps_its_flags() {
         assert_eq!(
             entry().command_line(),
-            "\"C:/Program Files/OpenButler/bin/openbutlerd.exe\" run"
+            "\"C:/Program Files/OpenButler/bin/openbutlerd.exe\" supervise"
         );
         let flagged = Entry {
             program: PathBuf::from("openbutlerd"),
@@ -573,13 +584,13 @@ mod tests {
     }
 
     #[test]
-    fn a_boot_entry_always_starts_the_host_with_run() {
-        // A registered command that lacks `run` exits immediately, so the
-        // supervisor looks installed while the host never serves.
+    fn a_boot_entry_boots_the_supervisor() {
+        // A registered command without `supervise` boots nothing that can
+        // answer a restart, so the entry always carries it.
         let entry = entry();
-        assert_eq!(entry.arguments, vec!["run".to_owned()]);
+        assert_eq!(entry.arguments, vec!["supervise".to_owned()]);
         assert!(
-            entry.command_line().ends_with(" run"),
+            entry.command_line().ends_with(" supervise"),
             "{}",
             entry.command_line()
         );

@@ -31,6 +31,7 @@ pub mod skills;
 pub mod start_lock;
 pub mod state;
 pub(crate) mod store;
+pub mod supervisor;
 pub mod tailnet;
 pub mod team;
 pub mod tool_runtime;
