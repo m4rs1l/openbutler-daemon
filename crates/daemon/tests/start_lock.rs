@@ -21,6 +21,7 @@ fn temp_dir(tag: &str) -> PathBuf {
 fn options(wait_ms: u64) -> StartLockOptions {
     StartLockOptions {
         wait: Duration::from_millis(wait_ms),
+        handover: false,
     }
 }
 

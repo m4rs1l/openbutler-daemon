@@ -245,6 +245,7 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
     }
     std::process::Command::new(exe)
         .arg("run")
+        .arg("--handover")
         .spawn()
         .map(|mut child| {
             std::thread::spawn(move || {

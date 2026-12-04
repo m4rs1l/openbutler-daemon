@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The replacement host now takes the start lock in handover mode: an
+  update swap or a warm restart arrives while the previous host is
+  still leaving the lock, and the contender waits out that shutdown
+  instead of refusing with "already running" - which aborted the swap
+  and rolled the update back. A normal start still refuses at once: the
+  mode is asked for only by the spawn that replaces a live host.
+
 ## [0.0.21] - 2026-12-04
 
 ### Fixed

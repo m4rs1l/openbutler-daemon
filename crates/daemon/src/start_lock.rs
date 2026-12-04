@@ -16,12 +16,17 @@ use serde_json::json;
 /// How long a contender waits for a starting host.
 pub struct StartLockOptions {
     pub wait: Duration,
+    /// A handover (the update swap, a warm restart): the live host is
+    /// expected to leave the lock, so the contender waits out its
+    /// shutdown instead of reporting it as "already running".
+    pub handover: bool,
 }
 
 impl Default for StartLockOptions {
     fn default() -> Self {
         Self {
             wait: Duration::from_secs(30),
+            handover: false,
         }
     }
 }
@@ -41,6 +46,20 @@ impl Drop for StartLock {
 /// Acquires the lock with the default startup deadline.
 pub async fn acquire(data_dir: &Path) -> Result<StartLock, String> {
     acquire_with(data_dir, StartLockOptions::default()).await
+}
+
+/// Acquires the lock for a handover (the replacement host an update or a
+/// warm restart spawned): the live host is leaving on purpose, so this
+/// waits out its shutdown instead of refusing.
+pub async fn acquire_handover(data_dir: &Path) -> Result<StartLock, String> {
+    acquire_with(
+        data_dir,
+        StartLockOptions {
+            handover: true,
+            ..StartLockOptions::default()
+        },
+    )
+    .await
 }
 
 /// Acquires the OS lock, waiting for a starting host when necessary.
@@ -85,16 +104,21 @@ pub async fn acquire_with(data_dir: &Path, options: StartLockOptions) -> Result<
                 return Ok(StartLock { file });
             }
             Err(_) => {
-                if let Some(pid) = host_pid(data_dir).await {
+                let live = host_pid(data_dir).await;
+                if live.is_some() && !options.handover {
                     return Err(format!(
-                        "An OpenButler host is already running (pid {pid})."
+                        "An OpenButler host is already running (pid {}).",
+                        live.unwrap_or_default()
                     ));
                 }
                 if tokio::time::Instant::now() >= deadline {
-                    return Err(
+                    return Err(if options.handover {
+                        "The previous host is still shutting down; it did not leave the start lock in time."
+                            .to_owned()
+                    } else {
                         "Another OpenButler host is still starting. Retry after its startup finishes."
-                            .to_owned(),
-                    );
+                            .to_owned()
+                    });
                 }
                 tokio::time::sleep(Duration::from_millis(100)).await;
             }
@@ -170,5 +194,116 @@ pub async fn host_status(data_dir: &Path) -> Option<serde_json::Value> {
                 DaemonResponse::Failure { .. } => None,
             };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    #[cfg(unix)]
+    use super::*;
+
+    #[cfg(unix)]
+    fn temp_dir(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ob-lock-{}-{}-{}",
+            tag,
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// The OS lock exactly as a running host holds it.
+    #[cfg(unix)]
+    fn hold_lock(dir: &Path) -> std::fs::File {
+        let path = dir.join("daemon.start.lock");
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .unwrap();
+        file.try_lock_exclusive().unwrap();
+        file
+    }
+
+    /// A live host answering `status` on this directory's pipe, so
+    /// `host_pid` reports a running pid - the only condition that tells
+    /// the modes apart.
+    #[cfg(unix)]
+    fn fake_live_host(dir: &Path) -> tokio::task::JoinHandle<()> {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let endpoint = openbutler_protocol::endpoint::endpoint_for(dir);
+        let path = match endpoint.target() {
+            openbutler_protocol::endpoint::Endpoint::UnixSocket(path) => path.to_owned(),
+            other => panic!("expected a unix pipe, got {other:?}"),
+        };
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0u8; 2048];
+                let _ = stream.read(&mut buffer).await;
+                let _ = stream
+                    .write_all(b"{\"ok\":true,\"id\":\"t\",\"result\":{\"pid\":999999}}\n")
+                    .await;
+            }
+        })
+    }
+
+    /// A normal start refuses at once while a live host holds the lock:
+    /// the rule for someone typing `daemon start` twice.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_normal_start_refuses_when_a_live_host_holds_the_lock() {
+        let dir = temp_dir("fail-fast");
+        let held = hold_lock(&dir);
+        let host = fake_live_host(&dir);
+
+        let error = acquire(&dir)
+            .await
+            .expect_err("the live host refuses a second start");
+        assert!(
+            error.contains("already running (pid 999999)"),
+            "the refusal names the live host: {error}"
+        );
+
+        drop(held);
+        let _ = host.await;
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A handover waits instead of refusing: the update swap and the warm
+    /// restart both arrive while the previous host is still leaving the
+    /// lock - refusing aborts the swap right there.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_handover_waits_for_the_lock_instead_of_refusing() {
+        let dir = temp_dir("handover");
+        let held = hold_lock(&dir);
+        let host = fake_live_host(&dir);
+
+        let contender_dir = dir.clone();
+        let contender = tokio::spawn(async move { acquire_handover(&contender_dir).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !contender.is_finished(),
+            "the handover waits while the previous host holds the lock"
+        );
+
+        drop(held);
+        let lock = contender
+            .await
+            .unwrap()
+            .expect("the handover takes the lock once it is free");
+        drop(lock);
+        let _ = host.abort();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

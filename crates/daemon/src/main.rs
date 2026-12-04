@@ -56,8 +56,13 @@ fn supervise() -> ExitCode {
 fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
     let mut listen: Option<String> = None;
     let mut no_listen = false;
+    let mut handover = false;
     while let Some(arg) = args.next() {
         match arg.as_str() {
+            // The update swap and the warm restart spawn this mode: the
+            // live host is leaving the lock on purpose, so the contender
+            // waits out its shutdown instead of refusing.
+            "--handover" => handover = true,
             "--listen" => match args.next() {
                 Some(addr) => listen = Some(addr),
                 None => {
@@ -92,7 +97,12 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // the host's own answer, before anything is built. The binding
         // lives to the end of this block, so every path out — failure,
         // refusal, or a clean stop — releases it through `Drop`.
-        let _start_lock = match openbutler_daemon::start_lock::acquire(&config::data_dir()).await {
+        let acquisition = if handover {
+            openbutler_daemon::start_lock::acquire_handover(&config::data_dir()).await
+        } else {
+            openbutler_daemon::start_lock::acquire(&config::data_dir()).await
+        };
+        let _start_lock = match acquisition {
             Ok(lock) => lock,
             Err(message) => {
                 eprintln!("openbutlerd: {message}");
