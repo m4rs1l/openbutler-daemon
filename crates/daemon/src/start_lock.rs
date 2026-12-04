@@ -204,9 +204,11 @@ mod tests {
     #[cfg(unix)]
     use super::*;
 
+    /// A short path on purpose: macOS refuses unix sockets longer than
+    /// 104 bytes, and the platform temp dir easily overshoots that.
     #[cfg(unix)]
     fn temp_dir(tag: &str) -> std::path::PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = std::path::PathBuf::from("/tmp").join(format!(
             "ob-lock-{}-{}-{}",
             tag,
             std::process::id(),
