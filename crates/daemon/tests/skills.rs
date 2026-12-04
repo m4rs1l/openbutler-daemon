@@ -39,7 +39,7 @@ fn skill_md(name: &str, description: &str) -> String {
 #[test]
 fn a_multibyte_description_under_the_budget_is_accepted() {
     let dir = temp_data_dir("skills-description-units");
-    let description = "\u{11F}".repeat(600);
+    let description = "\u{00E9}".repeat(600);
     write_skill(&dir, "multibyte", &skill_md("multibyte", &description));
     let found = discover_from_roots(&[root(&dir, SkillScope::Global)]);
     assert_eq!(found.len(), 1, "the description fits the 1024-unit budget");
@@ -54,7 +54,7 @@ fn a_multibyte_description_under_the_budget_is_accepted() {
 #[test]
 fn the_prompt_and_the_action_agree_on_what_a_skill_is() {
     let dir = temp_data_dir("skills-agreement");
-    let description = "\u{11F}".repeat(600);
+    let description = "\u{00E9}".repeat(600);
     write_skill(&dir, "multibyte", &skill_md("multibyte", &description));
     let roots = [root(&dir, SkillScope::Global)];
     let prompt_roots = [openbutler_daemon::agent::providers::SkillRoot {
