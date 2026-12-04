@@ -207,6 +207,22 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
         .map_err(|error| format!("Could not start the replacement host: {error}"))
 }
 
+/// Give a freshly written host binary the execute bit. `fs::write` and
+/// `fs::copy` carry no execute permission on unix, and spawning such a
+/// file fails with EPERM; the staged bundle and the swapped-in build both
+/// run through here.
+fn make_executable(path: &std::path::Path) -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755))
+            .map_err(|error| format!("executable bit on {}: {error}", path.display()))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
 /// Swap a staged build into place and start the replacement, then let the
 /// caller shut this host down. The replacement waits on the start lock
 /// until this process exits, so nothing races the port. A failure at any
@@ -222,6 +238,10 @@ pub fn apply(
     if let Err(error) = std::fs::copy(staged, exe) {
         let _ = std::fs::rename(&backup, exe);
         return Err(format!("Could not install the staged build: {error}"));
+    }
+    if let Err(error) = make_executable(exe) {
+        let _ = std::fs::rename(&backup, exe);
+        return Err(error);
     }
     let child = match std::process::Command::new(exe).arg("run").spawn() {
         Ok(child) => child,
@@ -309,6 +329,7 @@ fn extract_binary(bundle: &[u8], directory: &Path) -> Result<PathBuf, String> {
         }
         let target = directory.join(name);
         std::fs::write(&target, &bytes).map_err(|error| format!("extract write: {error}"))?;
+        make_executable(&target)?;
         return Ok(target);
     }
     Err("bundle carries no daemon binary".to_owned())
@@ -495,6 +516,30 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    /// `fs::write` creates a file without the execute bit, and a spawn of
+    /// such a file fails with EPERM (observed live on a linux host: staged
+    /// 664, `Could not start the new build: Permission denied (os error 13)`).
+    #[cfg(unix)]
+    #[test]
+    fn a_host_binary_written_without_the_execute_bit_gains_it() {
+        use std::os::unix::fs::PermissionsExt;
+        let directory = std::env::temp_dir().join(format!("ob-exec-test-{}", std::process::id()));
+        std::fs::create_dir_all(&directory).unwrap();
+        let file = directory.join("openbutlerd");
+        std::fs::write(&file, b"binary").unwrap();
+        assert_eq!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o111,
+            0
+        );
+        make_executable(&file).unwrap();
+        assert_ne!(
+            std::fs::metadata(&file).unwrap().permissions().mode() & 0o111,
+            0,
+            "the staged host must be executable before the spawn"
+        );
+        let _ = std::fs::remove_dir_all(&directory);
+    }
 
     /// The production constant is the ROOT the composer expects: appending
     /// `/releases/latest` once must land on the canonical index URL. A
