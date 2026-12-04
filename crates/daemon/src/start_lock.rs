@@ -252,11 +252,42 @@ mod tests {
             if let Ok((mut stream, _)) = listener.accept().await {
                 let mut buffer = vec![0u8; 2048];
                 let _ = stream.read(&mut buffer).await;
-                let _ = stream
-                    .write_all(b"{\"ok\":true,\"id\":\"t\",\"result\":{\"pid\":999999}}\n")
-                    .await;
+                // The wire envelope carries the protocol version; without
+                // it the response fails to decode and the caller sees
+                // nobody home.
+                let answer = format!(
+                    "{{\"ok\":true,\"version\":{},\"id\":\"t\",\"result\":{{\"pid\":999999}}}}\n",
+                    openbutler_protocol::DAEMON_PROTOCOL_VERSION
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
             }
         })
+    }
+
+    /// The fixture's envelope shape, pinned without any socket: the wire
+    /// response must decode, and the version field is what makes it - a
+    /// fixture without it reads as nobody home (the macOS red showed it).
+    #[test]
+    fn the_live_host_fixture_carries_the_version_field() {
+        let good = serde_json::json!({
+            "ok": true,
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "t",
+            "result": { "pid": 999999 }
+        });
+        let decoded = serde_json::from_value::<openbutler_protocol::DaemonResponse>(good)
+            .expect("the versioned envelope decodes");
+        assert!(matches!(
+            decoded,
+            openbutler_protocol::DaemonResponse::Success { .. }
+        ));
+
+        let without_version =
+            serde_json::json!({ "ok": true, "id": "t", "result": { "pid": 999999 } });
+        assert!(
+            serde_json::from_value::<openbutler_protocol::DaemonResponse>(without_version).is_err(),
+            "an unversioned answer is not a wire answer"
+        );
     }
 
     /// A normal start refuses at once while a live host holds the lock:
