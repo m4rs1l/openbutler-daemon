@@ -13,6 +13,18 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 /// Serves the three endpoints the check reads - the release index, the
 /// chosen asset and `SHA256SUMS` - and returns the index root.
 async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
+    serve_release_with(tag, bundle, digest, usize::MAX).await
+}
+
+/// The same server, but the asset endpoint dies after `serve_asset`
+/// successful answers - a reuse test proves no second retrieval happens
+/// by making the retrieval itself impossible.
+async fn serve_release_with(
+    tag: &str,
+    bundle: &[u8],
+    digest: String,
+    serve_asset: usize,
+) -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();
     let base = format!("http://{address}");
@@ -20,6 +32,8 @@ async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
     let sums_url = format!("{base}/sums");
     let wanted = asset_name(tag.trim_start_matches('v'));
     let bundle = bundle.to_vec();
+    let asset_served = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let asset_served_by_server = asset_served.clone();
     let release = serde_json::json!({
         "tag_name": tag,
         "assets": [
@@ -67,7 +81,15 @@ async fn serve_release(tag: &str, bundle: &[u8], digest: String) -> String {
                     "application/json",
                     serde_json::to_vec(&release).unwrap_or_default(),
                 ),
-                "/asset" => ("application/octet-stream", bundle.to_vec()),
+                "/asset" => {
+                    let hits =
+                        asset_served_by_server.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    if hits >= serve_asset {
+                        ("text/plain", b"asset gone".to_vec())
+                    } else {
+                        ("application/octet-stream", bundle.to_vec())
+                    }
+                }
                 "/sums" => ("text/plain", digest.clone().into_bytes()),
                 _ => ("text/plain", b"not found".to_vec()),
             };
@@ -133,6 +155,11 @@ async fn a_patch_release_is_downloaded_verified_and_staged() {
     };
     assert_eq!(version, "0.0.13");
     assert!(staged.is_file(), "the staged bundle exists");
+    assert_eq!(
+        staged.file_name().unwrap(),
+        "openbutlerd",
+        "apply installs the extracted build, never the archive"
+    );
     let directory = staged.parent().unwrap();
     let binary = directory.join("openbutlerd");
     assert!(
@@ -162,6 +189,39 @@ async fn a_patch_release_is_downloaded_verified_and_staged() {
         1,
         "deduped per version"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The second pass of the same version reuses what the first staged:
+/// the asset endpoint is killed after the first retrieval, so a check
+/// that retrieves again fails the digest and stages nothing - only a
+/// reuse can still answer `Staged`.
+#[tokio::test]
+async fn a_second_check_of_the_same_version_reuses_the_staging() {
+    let dir = temp_data_dir("update-reuse");
+    let bundle = daemon_bundle(b"the new daemon bytes");
+    let wanted = asset_name("0.0.13");
+    let sums = format!("{}  {wanted}\n", sha256_hex(&bundle));
+    let base = serve_release_with("v0.0.13", &bundle, sums, 1).await;
+
+    let first = check_once(&dir, "0.0.12", &base).await;
+    assert!(
+        matches!(first, Outcome::Staged { .. }),
+        "the first pass retrieves and stages: {first:?}"
+    );
+
+    let second = check_once(&dir, "0.0.12", &base).await;
+    let Outcome::Staged { version, staged } = second else {
+        panic!("the second pass must reuse the staging without retrieving: {second:?}");
+    };
+    assert_eq!(version, "0.0.13");
+    assert_eq!(
+        staged.file_name().unwrap(),
+        "openbutlerd",
+        "the reused path is the extracted build"
+    );
+    assert!(staged.is_file());
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

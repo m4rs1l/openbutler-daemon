@@ -20,6 +20,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The synchronized `daemon update` no longer re-downloads a bundle a
+  previous pass already staged: the manifest, the local digest, the
+  release's SHA256SUMS and the extracted build must all agree, then the
+  check skips the retrieval entirely. The staged path now points at the
+  extracted build itself - the swap installs that file, never the
+  archive bytes.
 - Sign-ins on the control plane land on the audit chain (`audit.login`,
   success and refusal) exactly as they do on the host's door; a broken
   settings store no longer takes the door down with it; a replaced host

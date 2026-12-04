@@ -457,6 +457,16 @@ pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outco
         return Outcome::Skipped(format!("release {version} has no SHA256SUMS"));
     };
 
+    // What an earlier pass already staged for this exact release: the
+    // manifest, the local bundle digest and the extracted build must all
+    // agree with the index we just read - then the bundle (the expensive
+    // part) is never retrieved again.
+    let directory = staging_dir(data_dir, &version);
+    if let Some(staged) = reusable_build(&directory, &wanted, sums, &client).await {
+        announce(data_dir, &version, Some(&staged)).await;
+        return Outcome::Staged { version, staged };
+    };
+
     let bundle = match get_bytes(&client, &asset.browser_download_url).await {
         Ok(bundle) => bundle,
         Err(error) => return Outcome::Skipped(format!("download {wanted}: {error}")),
@@ -517,11 +527,57 @@ pub async fn check_once(data_dir: &Path, current: &str, api_base: &str) -> Outco
         serde_json::to_vec_pretty(&manifest).unwrap_or_default(),
     );
 
-    announce(data_dir, &version, Some(&bundle_path)).await;
+    announce(data_dir, &version, Some(&binary)).await;
+    // The staged path is the EXTRACTED BUILD: `apply` installs this file
+    // over the running host. Handing it the archive would make the swap
+    // copy tar bytes over an executable.
     Outcome::Staged {
         version,
-        staged: bundle_path,
+        staged: binary,
     }
+}
+
+/// An earlier pass's staging, reused only when every layer agrees: the
+/// manifest names this asset, the local bundle still hashes to the
+/// manifest's digest, the release index's SHA256SUMS still carries that
+/// same digest, and the extracted build exists. Anything short of that
+/// is a reason to retrieve again.
+async fn reusable_build(
+    directory: &Path,
+    wanted: &str,
+    sums_asset: &Asset,
+    client: &reqwest::Client,
+) -> Option<PathBuf> {
+    let raw = std::fs::read(directory.join("manifest.json")).ok()?;
+    let manifest: serde_json::Value = serde_json::from_slice(&raw).ok()?;
+    if manifest.get("asset").and_then(serde_json::Value::as_str) != Some(wanted) {
+        return None;
+    }
+    let staged_digest = manifest.get("sha256").and_then(serde_json::Value::as_str)?;
+
+    // The release still publishes this exact digest: a staging the
+    // index has moved past is stale, not reusable.
+    let sums_body = get_bytes(client, &sums_asset.browser_download_url)
+        .await
+        .ok()?;
+    if expected_digest(&sums_body, wanted).as_deref() != Some(staged_digest) {
+        return None;
+    }
+
+    // The local layers: the archive must hash as recorded, and the
+    // extracted build must be the file the manifest names.
+    let bundle = std::fs::read(directory.join(wanted)).ok()?;
+    if sha256_hex(&bundle) != staged_digest {
+        return None;
+    }
+    let binary_name = manifest.get("binary").and_then(serde_json::Value::as_str)?;
+    let binary = directory.join(binary_name);
+    if !binary.is_file() {
+        return None;
+    }
+    // An older staging may carry no execute bit; the swap needs one.
+    make_executable(&binary).ok()?;
+    Some(binary)
 }
 
 /// The inbox says it once per version: staged updates name the command,
