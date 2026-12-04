@@ -27,10 +27,13 @@ pub struct Entry {
 
 impl Entry {
     /// An entry for `program` with no extra flags.
+    /// The entry every supervisor records. It always carries `run`: the
+    /// registered command must start a serving host, not a binary that
+    /// prints a banner and exits (which is what the bare executable does).
     pub fn new(program: PathBuf) -> Self {
         Self {
             program,
-            arguments: Vec::new(),
+            arguments: vec!["run".to_owned()],
         }
     }
 
@@ -553,7 +556,7 @@ mod tests {
     fn the_command_line_quotes_the_program_and_keeps_its_flags() {
         assert_eq!(
             entry().command_line(),
-            "\"C:/Program Files/OpenButler/bin/openbutlerd.exe\""
+            "\"C:/Program Files/OpenButler/bin/openbutlerd.exe\" run"
         );
         let flagged = Entry {
             program: PathBuf::from("openbutlerd"),
@@ -566,6 +569,19 @@ mod tests {
         assert_eq!(
             flagged.command_line(),
             "\"openbutlerd\" run --listen 127.0.0.1:1"
+        );
+    }
+
+    #[test]
+    fn a_boot_entry_always_starts_the_host_with_run() {
+        // A registered command that lacks `run` exits immediately, so the
+        // supervisor looks installed while the host never serves.
+        let entry = entry();
+        assert_eq!(entry.arguments, vec!["run".to_owned()]);
+        assert!(
+            entry.command_line().ends_with(" run"),
+            "{}",
+            entry.command_line()
         );
     }
 
@@ -693,9 +709,9 @@ mod tests {
         );
         assert!(text.contains("<key>RunAtLoad</key>"), "{text}");
         assert!(text.contains("<key>SuccessfulExit</key>"), "{text}");
-        // One <string> per argument: a program and its flags never share a
-        // cell.
-        assert_eq!(text.matches("<string>").count(), 2, "{text}");
+        // One <string> per cell: the label, then the program and its flags
+        // in separate cells.
+        assert_eq!(text.matches("<string>").count(), 3, "{text}");
     }
 
     #[test]
