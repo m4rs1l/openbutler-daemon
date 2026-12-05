@@ -310,6 +310,10 @@ where
             drop_connection(outbound, writer_task).await;
             return;
         }
+    } else {
+        // The host pipe carries the machine's own identity: every key,
+        // the same set the status screen shows for an admin session.
+        dispatch_state.trust_machine_identity();
     }
 
     loop {

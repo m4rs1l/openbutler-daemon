@@ -279,3 +279,48 @@ fn an_admin_may_restart_a_host_from_anywhere_and_a_member_may_not() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The host pipe's status reports every key the machine identity holds:
+/// the setup is not the gate (the gate skips the pipe) but the screen -
+/// an empty list there would tell the operator they hold nothing.
+#[test]
+fn the_pipe_status_reports_every_declared_key() {
+    let dir = temp_data_dir("pipe-keys");
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+
+    let mut caps: Vec<String> = state.capabilities();
+    caps.sort();
+    let mut expected: Vec<String> = openbutler_protocol::Capability::ALL
+        .iter()
+        .map(|key| key.as_str().to_owned())
+        .collect();
+    expected.sort();
+    assert_eq!(
+        caps, expected,
+        "the machine identity holds every declared key"
+    );
+
+    let response = dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &openbutler_protocol::DaemonRequest::new("s1", "status"),
+    );
+    let openbutler_protocol::DaemonResponse::Success { result, .. } = response else {
+        panic!("the pipe answers status");
+    };
+    let reported: Vec<String> = result["capabilities"]
+        .as_array()
+        .expect("the key list rides along")
+        .iter()
+        .map(|value| value.as_str().expect("a key").to_owned())
+        .collect();
+    assert_eq!(
+        reported.len(),
+        openbutler_protocol::Capability::ALL.len(),
+        "status renders the full set, not an empty line"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

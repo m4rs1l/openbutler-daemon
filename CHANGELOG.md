@@ -23,6 +23,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `self` key, which every role now holds - a member can always sign out
   of its own sessions.
 
+### Fixed
+
+- The host pipe's status screen now reports every capability key the
+  machine identity holds: the pipe skips the gate by identity, and its
+  connection state now carries the same full key set the screen renders,
+  so a local `status` no longer shows an empty list.
+
 ## [0.0.24] - 2026-12-05
 
 ### Fixed

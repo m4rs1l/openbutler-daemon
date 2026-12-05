@@ -184,6 +184,17 @@ impl DispatchState {
         self.capabilities = capabilities.into_iter().collect();
     }
 
+    /// The host pipe's setup: the machine's own identity holds every
+    /// declared key, so the status screen reports what this connection may
+    /// actually do instead of an empty list the gate never consults.
+    pub fn trust_machine_identity(&mut self) {
+        self.set_capabilities(
+            openbutler_protocol::Capability::ALL
+                .iter()
+                .map(|key| key.as_str().to_owned()),
+        );
+    }
+
     /// Whether this connection acts with admin authority: a remote
     /// account's role says so, and the host pipe carries the machine's own
     /// identity (no account, full trust — the OS already proved who asked).
