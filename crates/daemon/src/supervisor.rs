@@ -480,6 +480,9 @@ pub async fn stop_host(data_dir: &Path) -> Result<Value, String> {
         return Ok(json!({ "sentence": "The host is not running.", "pid": Value::Null }));
     };
     terminate(pid)?;
+    // The operator's stop, on this door too: the health pass must not
+    // undo what this stop just did.
+    mark_user_stopped(data_dir);
     let stopped = wait_for_gone(pid).await;
     if !stopped {
         return Err(format!("The host (pid {pid}) did not stop in time."));

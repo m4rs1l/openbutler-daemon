@@ -11,9 +11,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - An operator's `stop` now sticks: the stop records its intent and the
   health pass leaves a marked stop alone, so the plane no longer brings
-  the host back five seconds after it was asked to shut down. Any start
-  clears the mark - deciding to run again supersedes deciding to stay
-  down - and a crash (no mark) is still recovered.
+  the host back five seconds after it was asked to shut down. The
+  control plane's own stop records the intent the same way - both doors,
+  one rule. Any start clears the mark - deciding to run again
+  supersedes deciding to stay down - and a crash (no mark) is still
+  recovered.
 
 ## [0.0.23] - 2026-12-05
 
