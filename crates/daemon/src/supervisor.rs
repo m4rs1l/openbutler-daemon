@@ -549,8 +549,10 @@ mod tests {
         state
     }
 
+    /// A short path on purpose: macOS refuses unix sockets longer than
+    /// SUN_LEN, and the platform temp dir overshoots it.
     fn temp_data_dir(tag: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
+        let dir = std::path::PathBuf::from("/tmp").join(format!(
             "ob-supervisor-{}-{}-{}",
             tag,
             std::process::id(),

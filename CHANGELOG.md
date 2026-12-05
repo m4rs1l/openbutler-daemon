@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The control plane's health pass keeps a host alive: it probes every
+  few seconds and starts the host when nothing answers, so a boot with
+  nobody home (or a host that crashed) ends with a serving host. The
+  deploy scripts used to supply the first start by hand - a reboot
+  found the plane listening and the door shut.
+
 ## [0.0.22] - 2026-12-04
 
 ### Fixed
