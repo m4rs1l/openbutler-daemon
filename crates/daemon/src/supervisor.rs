@@ -40,7 +40,7 @@ const LIFECYCLE_CAPABILITY: &str = "host.manage";
 /// catalog, so the client's own declaration gate lets them through; a
 /// `stop` with `restart: true` means stop-then-start (the same wire rule
 /// the host's own stop arm follows), which is how a dead host comes back.
-const ACTIONS: [&str; 2] = ["status", "stop"];
+const ACTIONS: [&str; 3] = ["status", "stop", "daemon.uninstall"];
 
 /// Serve the control plane on its pinned port until the process dies
 /// (it should not).
@@ -155,14 +155,17 @@ pub async fn serve_listener(
         });
     }
     loop {
-        let (stream, _peer) = listener
+        let (stream, peer) = listener
             .accept()
             .await
             .map_err(|error| format!("the control plane lost its listener: {error}"))?;
+        // Loopback is the machine itself, the way the host pipe is: the
+        // operating system already proved who is asking.
+        let loopback = peer.ip().is_loopback();
         let data_dir = data_dir.clone();
         let host = host.clone();
         tokio::spawn(async move {
-            let _ = handle_connection(stream, host, data_dir).await;
+            let _ = handle_connection(stream, host, data_dir, loopback).await;
         });
     }
 }
@@ -174,6 +177,7 @@ async fn handle_connection(
     stream: tokio::net::TcpStream,
     host: Arc<Host>,
     data_dir: PathBuf,
+    loopback: bool,
 ) -> Result<(), ()> {
     let mut ws = tokio_tungstenite::accept_async(stream)
         .await
@@ -190,7 +194,7 @@ async fn handle_connection(
     )
     .await
     {
-        Ok(Some(frame)) => admit(&auth, &frame, &data_dir).await,
+        Ok(Some(frame)) => admit(&auth, &frame, &data_dir, loopback).await,
         _ => Admitted::Denied {
             nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
         },
@@ -209,7 +213,9 @@ async fn handle_connection(
     // The gate rides the connection: the account's role and keys, empty
     // on store failure so the gate denies by default.
     let mut state = DispatchState::new();
-    state.set_remote(true);
+    // A loopback peer carries the machine's own identity, never a remote
+    // account's: the gate skips it exactly as it skips the host pipe.
+    state.set_remote(!loopback);
     state.set_actor(identity.session.id.clone());
     state.set_user(identity.session.user_id.clone());
     if let Ok((role, capabilities)) =
@@ -223,10 +229,13 @@ async fn handle_connection(
         let Some(frame) = read_ws_frame(&mut ws, &mut decoder, &mut pending).await else {
             break;
         };
-        // Revalidate the session per request, the way the host's door does.
-        match auth.verify(&identity.token).await {
-            Ok(Some(current)) if current.id == identity.session.id => {}
-            _ => break,
+        // Revalidate the session per request, the way the host's door
+        // does - a loopback connection has no session to revalidate.
+        if !loopback {
+            match auth.verify(&identity.token).await {
+                Ok(Some(current)) if current.id == identity.session.id => {}
+                _ => break,
+            }
         }
         let Ok(request) = serde_json::from_slice::<DaemonRequest>(&frame) else {
             let _ = send_frame(
@@ -282,7 +291,7 @@ async fn read_ws_frame(
     }
 }
 
-/// The four actions, gated by the host's own capability key.
+/// The plane's actions, gated by the host's own capability key.
 async fn lifecycle(
     state: &mut DispatchState,
     data_dir: &Path,
@@ -290,7 +299,7 @@ async fn lifecycle(
 ) -> Result<Value, String> {
     if !ACTIONS.contains(&request.action.as_str()) {
         return Err(format!(
-            "The control plane answers status, start, stop and restart - not {}.",
+            "The control plane answers status, stop and daemon.uninstall - not {}.",
             request.action
         ));
     }
@@ -326,6 +335,55 @@ async fn lifecycle(
                 stop_host(data_dir).await
             }
         }
+        "daemon.uninstall" => {
+            // The plane owns the machine change: remove the login entry,
+            // answer, then take the supervision down with it - the removal
+            // never lives in the host's dispatch.
+            let program = std::env::current_exe().map_err(|error| error.to_string())?;
+            match crate::autostart::uninstall(&program) {
+                Ok(sentence) => {
+                    crate::audit::note(
+                        data_dir,
+                        crate::audit::Evidence {
+                            event: "audit.autostart_changed",
+                            actor: state.actor(),
+                            user: state.user(),
+                            target: "uninstall",
+                            result: "ok",
+                            code: "",
+                            source: "tcp",
+                        },
+                    );
+                    // The response travels first; the plane exits after it.
+                    // The exit belongs to production: a unit test that
+                    // reached this arm would otherwise kill its own runner.
+                    #[cfg(not(test))]
+                    tokio::spawn(async {
+                        tokio::time::sleep(Duration::from_millis(500)).await;
+                        std::process::exit(0);
+                    });
+                    Ok(json!({
+                        "sentence": sentence,
+                        "supervisorPid": std::process::id(),
+                    }))
+                }
+                Err(error) => {
+                    crate::audit::note(
+                        data_dir,
+                        crate::audit::Evidence {
+                            event: "audit.autostart_changed",
+                            actor: state.actor(),
+                            user: state.user(),
+                            target: "uninstall",
+                            result: "failed",
+                            code: &error,
+                            source: "tcp",
+                        },
+                    );
+                    Err(error)
+                }
+            }
+        }
         _ => unreachable!("the action set is closed"),
     }
 }
@@ -346,7 +404,7 @@ enum Admitted {
 /// password, auth presents the stored token. Sign-ins and refusals land
 /// on the chain exactly as they do on the host's door - the plane is a
 /// door, and a door that does not record who knocked is half a door.
-async fn admit(auth: &AuthService, frame: &[u8], data_dir: &Path) -> Admitted {
+async fn admit(auth: &AuthService, frame: &[u8], data_dir: &Path, loopback: bool) -> Admitted {
     if openbutler_protocol::payload::check_json_budget(frame).is_err() {
         return Admitted::Denied {
             nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
@@ -415,6 +473,25 @@ async fn admit(auth: &AuthService, frame: &[u8], data_dir: &Path) -> Admitted {
                 }
             }
         }
+        FirstFrame::Auth { id, token: _ } if loopback => Admitted::Ok {
+            // The machine knocked on its own door: no session to verify,
+            // the peer address is the identity.
+            identity: Identity {
+                token: String::new(),
+                session: ClientSession {
+                    id: "local".to_owned(),
+                    user_id: String::new(),
+                    expires_at_ms: u64::MAX,
+                },
+            },
+            ack: dispatch::envelope_success(
+                id,
+                serde_json::to_value(AuthSuccess {
+                    authenticated: true,
+                })
+                .unwrap_or(Value::Null),
+            ),
+        },
         FirstFrame::Auth { id, token } => {
             let Ok(Some(session)) = auth.verify(token).await else {
                 crate::audit::note(
@@ -607,6 +684,71 @@ mod tests {
             .await
             .expect("the key opens the door");
         assert_eq!(result["running"], false, "no host in a fresh data dir");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The machine's own door: loopback admits without a session - the
+    /// peer address is the identity, the same trust the host pipe carries.
+    /// A remote peer with the same empty token is refused unchanged.
+    #[tokio::test]
+    async fn loopback_admits_the_machine_and_a_remote_peer_still_authenticates() {
+        let dir = temp_data_dir("loopback");
+        let auth = AuthService::new(dir.clone(), crate::auth::SignInGate::default());
+        let frame = serde_json::to_vec(&serde_json::json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "a1",
+            "action": "auth",
+            "token": "local",
+        }))
+        .unwrap();
+
+        match admit(&auth, &frame, &dir, true).await {
+            Admitted::Ok { identity, .. } => {
+                assert_eq!(identity.session.id, "local", "the machine's own id");
+                assert!(
+                    identity.session.user_id.is_empty(),
+                    "no account rides a loopback connection"
+                );
+            }
+            Admitted::Denied { nack } => panic!("loopback must admit: {nack:?}"),
+        }
+
+        match admit(&auth, &frame, &dir, false).await {
+            Admitted::Denied { nack } => {
+                let text = serde_json::to_string(&nack).unwrap();
+                assert!(
+                    text.contains("Sign-in needed"),
+                    "a remote empty token is refused: {text}"
+                );
+            }
+            Admitted::Ok { .. } => panic!("a remote peer must authenticate"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The plane's own removal: the entry sentence travels in the payload,
+    /// and the supervisor names itself so the caller can wait for the exit.
+    /// (The delayed exit itself is production-only; see the arm.)
+    #[tokio::test]
+    async fn uninstall_carries_the_sentence_and_the_supervisor_pid() {
+        let dir = temp_data_dir("plane-uninstall");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let result = lifecycle(
+            &mut admin,
+            &dir,
+            &DaemonRequest::new("u-1", "daemon.uninstall"),
+        )
+        .await
+        .expect("the machine's own removal answers");
+        assert!(
+            result.get("sentence").and_then(Value::as_str).is_some(),
+            "the plane's own sentence rides along: {result}"
+        );
+        assert_eq!(
+            result.get("supervisorPid").and_then(Value::as_u64),
+            Some(std::process::id() as u64),
+            "the caller learns which process is about to exit"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

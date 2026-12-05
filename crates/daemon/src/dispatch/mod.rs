@@ -1213,30 +1213,13 @@ fn route(
                 }
             }
         }
-        "daemon.uninstall" => match autostart::uninstall(request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.autostart_changed",
-                    "uninstall",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.autostart_changed",
-                    "uninstall",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        // The machine change lives on the control plane now; this door
+        // only points there (a stale client may still ask).
+        "daemon.uninstall" => failure(
+            request,
+            "The login entry is removed through the control plane: openbutler daemon uninstall."
+                .to_owned(),
+        ),
         // The snapshot writes host files, so the host writes them — the
         // same boundary as the login entry, one directory per ask.
         "admin.backup" => match crate::backup::run(data_dir) {

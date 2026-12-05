@@ -745,3 +745,24 @@ fn a_sign_out_without_a_session_says_so_instead_of_pretending() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_stale_uninstall_ask_points_at_the_control_plane() {
+    let dir = scratch("stale-uninstall");
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &DaemonRequest::new("t1", "daemon.uninstall"),
+    );
+    match response {
+        DaemonResponse::Failure { error, .. } => assert!(
+            error.contains("control plane") && error.contains("openbutler daemon uninstall"),
+            "the door points at the plane, never at an unknown action: {error}"
+        ),
+        other => panic!("a stale ask is refused with the pointer: {other:?}"),
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

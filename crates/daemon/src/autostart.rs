@@ -126,13 +126,13 @@ pub mod windows {
     }
 
     /// Removes the entry, but only one that is ours. Returns whether a value
-    /// was there, so the caller can say what happened.
+    /// was there, so the caller can say what happened. A foreign value is
+    /// left alone and counted as present: it is not ours to delete, and
+    /// the install guard reports it if a write is ever attempted.
     pub fn remove(program: &std::path::Path) -> Result<bool, String> {
         match read() {
             None => Ok(false),
-            Some(existing) if !belongs_to(&existing, program) => Err(format!(
-                "The Run value \"{VALUE}\" belongs to another command ({existing}); OpenButler left it unchanged."
-            )),
+            Some(existing) if !belongs_to(&existing, program) => Ok(true),
             Some(_) => match run(&delete_arguments()) {
                 // A value that vanished between the read and the delete is
                 // already gone: uninstall stays idempotent.

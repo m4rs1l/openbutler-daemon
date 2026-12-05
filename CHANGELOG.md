@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The machine's removal moved to the control plane: `daemon.uninstall`
+  is served by the supervisor, which removes the login entry and then
+  takes itself down - the host's dispatch only points at the new door.
+  The plane's loopback peer is the machine's own identity (the same
+  trust the host pipe carries), so a local removal needs no session.
+
 ### Added
 
 - `auth.logout` signs the acting connection out: the host revokes the
