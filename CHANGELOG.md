@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-05
+
 ### Fixed
 
 - The control plane's health pass keeps a host alive: it probes every
