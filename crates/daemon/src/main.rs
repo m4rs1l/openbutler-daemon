@@ -135,6 +135,9 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                 eprintln!("openbutlerd: start-at-sign-in was not registered: {error}");
             }
         }
+        // The host is up: any earlier operator stop no longer applies -
+        // starting is itself the decision to run again.
+        openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir());
         let host = Arc::new(Host::new());
         // The host-wide log: every subsystem reaches it through
         // `host.logger()`; this process keeps its own clone for the

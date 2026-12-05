@@ -68,11 +68,32 @@ pub async fn bind_plane(port: u16) -> Result<(tokio::net::TcpListener, u16), Str
     Ok((listener, bound))
 }
 
+/// The operator's stop, written when a host is stopped on purpose so the
+/// health pass does not undo the decision. `start`/`restart` clear it: a
+/// decision to run again supersedes the decision to stay down.
+pub fn user_stopped_path(data_dir: &Path) -> std::path::PathBuf {
+    data_dir.join("user_stopped")
+}
+
+/// Records an operator stop (the `stop` arm, ordinary stop only).
+pub fn mark_user_stopped(data_dir: &Path) {
+    let _ = std::fs::write(user_stopped_path(data_dir), b"stopped by the operator\\n");
+}
+
+/// Forgets the operator stop (any start path).
+pub fn clear_user_stopped(data_dir: &Path) {
+    let _ = std::fs::remove_file(user_stopped_path(data_dir));
+}
+
 /// One health pass: a missing host is (re)started, an answering host is
 /// left alone. The plane runs this forever, so a missed boot or a crash
 /// still ends with a serving host - the deploy scripts used to provide
-/// the first start by hand, and a reboot would find nobody home.
+/// the first start by hand, and a reboot would find nobody home. An
+/// operator's stop is a decision, not a crash: the pass leaves it alone.
 async fn heal_once(data_dir: &Path) -> Result<(), String> {
+    if user_stopped_path(data_dir).exists() {
+        return Ok(());
+    }
     if start_lock::host_pid(data_dir).await.is_none() {
         start_host(data_dir).await.map(|_| ())?;
     }
@@ -439,6 +460,8 @@ struct Identity {
 /// Start the host if it is down. The spawn is the same guarded primitive
 /// the update swap uses: this binary, `run`, name-checked.
 pub async fn start_host(data_dir: &Path) -> Result<Value, String> {
+    // Any start supersedes a previous operator stop.
+    clear_user_stopped(data_dir);
     if let Some(pid) = start_lock::host_pid(data_dir).await {
         return Ok(
             json!({ "sentence": format!("The host is already running (pid {pid})."), "pid": pid }),
@@ -762,6 +785,40 @@ mod tests {
         heal_once(&dir)
             .await
             .expect("an answering host is not an error, and nothing is spawned");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The operator's stop is a decision: with the marker in place the
+    /// health pass must not bring the host back - that was the `stop`
+    /// that never stuck.
+    #[tokio::test]
+    async fn the_health_pass_respects_an_operator_stop() {
+        let dir = temp_data_dir("stopped");
+        mark_user_stopped(&dir);
+        assert!(user_stopped_path(&dir).exists(), "the marker is written");
+
+        heal_once(&dir)
+            .await
+            .expect("a marked stop is not an error");
+        assert!(
+            user_stopped_path(&dir).exists(),
+            "the pass leaves the decision alone"
+        );
+
+        // Any start clears it - and the spawn attempt itself proves the
+        // start path ran (the guard refuses the test binary).
+        let error = start_host(&dir)
+            .await
+            .expect_err("the test binary refuses to spawn as a host");
+        assert!(
+            error.contains("not openbutlerd"),
+            "the start reached the spawn: {error}"
+        );
+        assert!(
+            !user_stopped_path(&dir).exists(),
+            "a start supersedes the stop"
+        );
 
         let _ = std::fs::remove_dir_all(&dir);
     }

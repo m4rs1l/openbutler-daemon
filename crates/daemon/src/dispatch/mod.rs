@@ -720,6 +720,15 @@ fn route(
             // reads it in its own response. The source's restart-only
             // reattach state keys (`host.restart.workspace:<key>`) belong to
             // the attach runtime this build does not have yet.
+            if restarting {
+                // A warm restart carries the host over itself: any earlier
+                // operator stop no longer applies.
+                crate::supervisor::clear_user_stopped(data_dir);
+            } else {
+                // An ordinary stop is a decision the health pass must not
+                // undo five seconds later.
+                crate::supervisor::mark_user_stopped(data_dir);
+            }
             let requester = state.sink.clone();
             host.clients().broadcast_notification(
                 if restarting {
