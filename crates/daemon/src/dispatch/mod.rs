@@ -62,6 +62,7 @@ const PRE_ATTACH: &[&str] = &[
     "auto_review.approve",
     "usage.report",
     "stop",
+    "auth.logout",
     "settings.reload",
     "settings.setup",
     "settings.setup.review",
@@ -906,6 +907,48 @@ fn route(
         },
         // The account directory: one read that records nothing, four
         // mutations whose ok/failed line names the account that asked.
+        "auth.logout" => {
+            // A session exists only on a remote connection (admission mints
+            // it); the pipe signs in nowhere, so there is nothing to revoke.
+            if !state.remote {
+                failure(
+                    request,
+                    "This connection has no session to sign out.".to_owned(),
+                )
+            } else {
+                let actor = state.actor().to_owned();
+                match crate::auth::SessionStore::new(data_dir).revoke(&actor, crate::auth::now_ms())
+                {
+                    Ok(revoked) => {
+                        let sentence = if revoked {
+                            "Signed out; this device's session is revoked.".to_owned()
+                        } else {
+                            "Signed out; this device's session was already gone.".to_owned()
+                        };
+                        audit_event(data_dir, state, "audit.session_revoked", &actor, "ok", "");
+                        success(
+                            request,
+                            json!({
+                                "revoked": revoked,
+                                "lines": [crate::shape::screen_line("success", sentence)],
+                            }),
+                        )
+                    }
+                    Err(error) => {
+                        let text = error.to_string();
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.session_revoked",
+                            &actor,
+                            "failed",
+                            &text,
+                        );
+                        failure(request, text)
+                    }
+                }
+            }
+        }
         "user.list" => match users::list(data_dir) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),

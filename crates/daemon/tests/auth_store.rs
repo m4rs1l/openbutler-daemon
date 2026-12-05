@@ -719,6 +719,8 @@ fn the_role_seeds_match_the_capability_catalog() {
         "catalog.read",
         "status.read",
         "notifications",
+        // Every account signs out of its own sessions (`auth.logout`).
+        "self",
     ]
     .iter()
     .map(|key| (*key).to_owned())
@@ -727,7 +729,7 @@ fn the_role_seeds_match_the_capability_catalog() {
     assert_eq!(
         keys("member"),
         expected_member,
-        "member holds exactly the approved five"
+        "member holds exactly the approved set, identity included"
     );
     drop(connection);
 

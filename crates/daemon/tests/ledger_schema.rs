@@ -226,7 +226,10 @@ fn a_database_stamped_at_version_four_gains_the_identity_tables() {
         openbutler_protocol::Capability::ALL.len(),
         "the admin bundle seeds every capability key"
     );
-    assert_eq!(member, 5, "the member bundle seeds the safe five");
+    assert_eq!(
+        member, 6,
+        "the member bundle seeds the safe five plus identity for sign-out"
+    );
 }
 
 fn has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> bool {

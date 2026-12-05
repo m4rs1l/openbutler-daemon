@@ -215,11 +215,12 @@ fn status_carries_the_acting_accounts_capability_keys() {
         [
             "catalog.read",
             "notifications",
+            "self",
             "sessions.read",
             "sessions.write",
             "status.read"
         ],
-        "the member's approved five, sorted"
+        "the member's approved set, sorted (identity included for sign-out)"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

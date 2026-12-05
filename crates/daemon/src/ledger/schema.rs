@@ -84,7 +84,8 @@ pub fn schema_sql() -> String {
         .collect::<Vec<_>>()
         .join(", ");
     // Role data as seed rows: admin holds every declared capability key,
-    // member the approved five. Generated from the catalog, so a key added
+    // member the approved set (identity included — every account signs out
+    // of its own sessions). Generated from the catalog, so a key added
     // to the protocol cannot leave the admin bundle behind.
     let mut identity_seeds: Vec<String> = Capability::ALL
         .iter()
@@ -97,6 +98,9 @@ pub fn schema_sql() -> String {
             Capability::CatalogRead,
             Capability::StatusRead,
             Capability::Notifications,
+            // Every account signs out of its own sessions; without the
+            // identity key a member could never call `auth.logout`.
+            Capability::Identity,
         ]
         .iter()
         .copied()

@@ -11,10 +11,11 @@ use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
 use openbutler_daemon::auth::{SessionStore, UserStore};
-use openbutler_daemon::dispatch::Host;
+use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_daemon::server;
 use openbutler_protocol::{
-    LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT, REMOTE_FIRST_FRAME_REFUSED, SESSION_REFUSED,
+    DaemonRequest, DaemonResponse, LOGIN_FAILED, LOGIN_THROTTLED, NO_ACCOUNT,
+    REMOTE_FIRST_FRAME_REFUSED, SESSION_REFUSED,
 };
 use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
@@ -646,5 +647,101 @@ async fn an_emit_pushes_the_frame_to_every_other_connection() {
     assert_eq!(frame["message"], "v0.0.12 is out.");
 
     host.request_shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_sign_out_revokes_the_session_and_the_token_stops_admitting() {
+    let dir = scratch("logout");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let host = std::sync::Arc::new(Host::new());
+    let addr = server::http::serve_ws("127.0.0.1:0", host, dir.clone(), Duration::from_secs(5))
+        .await
+        .expect("bind");
+
+    // Sign in once and keep the token.
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({
+            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+            "id": "l1",
+            "action": "login",
+            "username": "owner",
+            "password": "correct horse battery",
+            "device": "test-laptop"
+        }),
+    )
+    .await;
+    let issued = recv(&mut lines).await;
+    assert_eq!(issued["ok"], true, "sign-in succeeds");
+    let token = issued["result"]["token"]
+        .as_str()
+        .expect("login carries the session token")
+        .to_owned();
+    drop(write);
+
+    // Authenticate a fresh connection and sign out over it.
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "a1", "action": "auth", "token": token}),
+    )
+    .await;
+    assert_eq!(
+        recv(&mut lines).await["result"]["authenticated"],
+        true,
+        "the session admits before the sign-out"
+    );
+    send(
+        &mut write,
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "o1", "action": "auth.logout"}),
+    )
+    .await;
+    let signed_out = recv(&mut lines).await;
+    assert_eq!(signed_out["ok"], true, "the sign-out is accepted");
+    assert_eq!(
+        signed_out["result"]["revoked"], true,
+        "the session row is revoked"
+    );
+    drop(write);
+
+    // The same token no longer admits anyone.
+    let (mut write2, mut lines2) = connect(addr).await;
+    send(
+        &mut write2,
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "a2", "action": "auth", "token": token}),
+    )
+    .await;
+    let refused = recv(&mut lines2).await;
+    assert_eq!(refused["ok"], false, "the revoked token is refused");
+    assert_eq!(
+        refused["error"], SESSION_REFUSED,
+        "the fixed sign-in sentence is what a revoked session hears"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_sign_out_without_a_session_says_so_instead_of_pretending() {
+    let dir = scratch("logout-none");
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = dispatch::handle(
+        &host,
+        &dir,
+        &mut state,
+        &DaemonRequest::new("t1", "auth.logout"),
+    );
+    match response {
+        DaemonResponse::Failure { error, .. } => assert!(
+            error.contains("no session to sign out"),
+            "the pipe has no session to revoke: {error}"
+        ),
+        other => panic!("a session-less sign-out must be refused: {other:?}"),
+    }
     let _ = std::fs::remove_dir_all(&dir);
 }

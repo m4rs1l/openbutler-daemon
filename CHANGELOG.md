@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- `auth.logout` signs the acting connection out: the host revokes the
+  device session behind its token in the same call and answers with its
+  own sentence. The action is remote, pre-attach, and sits behind the
+  `self` key, which every role now holds - a member can always sign out
+  of its own sessions.
+
 ## [0.0.24] - 2026-12-05
 
 ### Fixed
