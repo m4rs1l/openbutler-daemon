@@ -68,6 +68,17 @@ pub async fn bind_plane(port: u16) -> Result<(tokio::net::TcpListener, u16), Str
     Ok((listener, bound))
 }
 
+/// One health pass: a missing host is (re)started, an answering host is
+/// left alone. The plane runs this forever, so a missed boot or a crash
+/// still ends with a serving host - the deploy scripts used to provide
+/// the first start by hand, and a reboot would find nobody home.
+async fn heal_once(data_dir: &Path) -> Result<(), String> {
+    if start_lock::host_pid(data_dir).await.is_none() {
+        start_host(data_dir).await.map(|_| ())?;
+    }
+    Ok(())
+}
+
 /// Accepts on an already-bound socket, one WebSocket connection at a
 /// time, until the process dies.
 pub async fn serve_listener(
@@ -106,6 +117,21 @@ pub async fn serve_listener(
             json!(format!("control plane listening: 0.0.0.0:{bound}")),
         );
         logger.info("host.log", fields);
+    }
+    // The host is this plane's reason to exist: boot with it and bring it
+    // back whenever it goes missing. The pass is cheap (one probe) and
+    // idempotent - a host that is starting refuses noisily and the next
+    // pass simply finds it answering.
+    {
+        let health_dir = data_dir.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(Duration::from_secs(5)).await;
+                if let Err(error) = heal_once(&health_dir).await {
+                    eprintln!("openbutlerd: supervisor could not bring the host up: {error}");
+                }
+            }
+        });
     }
     loop {
         let (stream, _peer) = listener
@@ -687,6 +713,53 @@ mod tests {
             answer["result"]["running"], false,
             "no host in a fresh data dir: {answer}"
         );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A missing host is started - the pass reaches the spawn (the name
+    /// guard refuses the test binary, which is the proof).
+    #[tokio::test]
+    async fn the_health_pass_reaches_the_spawn_when_no_host_answers() {
+        let dir = temp_data_dir("heal-down");
+        let error = heal_once(&dir)
+            .await
+            .expect_err("no host answers in a fresh data dir, so the pass spawns one");
+        assert!(
+            error.contains("not openbutlerd"),
+            "the pass reached the spawn: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A host that answers is left alone: the pass probes, hears it, and
+    /// spawns nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_health_pass_leaves_an_answering_host_alone() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let dir = temp_data_dir("heal-up");
+        let endpoint = openbutler_protocol::endpoint::endpoint_for(&dir);
+        let path = match endpoint.target() {
+            openbutler_protocol::endpoint::Endpoint::UnixSocket(path) => path.to_owned(),
+            other => panic!("expected a unix pipe, got {other:?}"),
+        };
+        let listener = tokio::net::UnixListener::bind(path).unwrap();
+        tokio::spawn(async move {
+            if let Ok((mut stream, _)) = listener.accept().await {
+                let mut buffer = vec![0u8; 2048];
+                let _ = stream.read(&mut buffer).await;
+                let answer = format!(
+                    "{{\"ok\":true,\"version\":{},\"id\":\"t\",\"result\":{{\"pid\":999999}}}}\n",
+                    openbutler_protocol::DAEMON_PROTOCOL_VERSION
+                );
+                let _ = stream.write_all(answer.as_bytes()).await;
+            }
+        });
+
+        heal_once(&dir)
+            .await
+            .expect("an answering host is not an error, and nothing is spawned");
 
         let _ = std::fs::remove_dir_all(&dir);
     }
