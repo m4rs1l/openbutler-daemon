@@ -130,6 +130,34 @@ async fn a_wrong_password_answers_the_fixed_sentence() {
 }
 
 #[tokio::test]
+async fn a_login_body_past_the_login_limit_is_refused_on_length() {
+    let dir = scratch("login-limit");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+
+    // Far past any credential shape, well inside the frame cap the
+    // router carries: the unauthenticated door must refuse on length
+    // before any JSON tree is built for it.
+    let filler = "x".repeat(20 * 1024);
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/login",
+        None,
+        Some(&format!(r#"{{"username":"owner","password":"{filler}"}}"#)),
+    )
+    .await;
+    assert_eq!(
+        status, 413,
+        "the login door caps its own body: {status} {body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
 async fn an_action_without_a_token_is_refused() {
     let dir = scratch("no-token");
     UserStore::new(&dir)

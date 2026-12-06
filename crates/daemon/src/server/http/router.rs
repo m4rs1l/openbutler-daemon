@@ -49,6 +49,11 @@ struct AppState {
     auth_timeout: Duration,
 }
 
+/// The unauthenticated login door parses its body before any throttle
+/// or store check runs, so it carries its own small body limit instead
+/// of the frame cap the whole router wears.
+const LOGIN_BODY_LIMIT_BYTES: usize = 16 * 1024;
+
 /// Binds the remote listener and serves it until the host stops.
 pub async fn serve_ws(
     addr: &str,
@@ -66,7 +71,10 @@ pub async fn serve_ws(
         .route("/api/health", get(health))
         .route("/metrics", get(metrics))
         .route("/api/actions", get(actions))
-        .route("/api/login", post(login))
+        .route(
+            "/api/login",
+            post(login).layer(DefaultBodyLimit::max(LOGIN_BODY_LIMIT_BYTES)),
+        )
         .route("/api/{action}", post(run_action))
         .layer(DefaultBodyLimit::max(MAX_DAEMON_FRAME_BYTES))
         .with_state(AppState {
