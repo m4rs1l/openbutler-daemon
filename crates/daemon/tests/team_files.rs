@@ -296,9 +296,14 @@ fn the_default_inbox_lands_by_basename_under_the_team_folder() {
         default_inbox_path(&dir, "team", ""),
         dir.join("team-inbox").join("team")
     );
-    // The team key climbs too — resolve() is lexical across all segments.
+    // A hostile team key must not climb out of the inbox: the answer
+    // stays at the inbox root instead of escaping the directory.
     assert_eq!(
         default_inbox_path(&dir, "..", "report.pdf"),
-        dir.join("report.pdf")
+        dir.join("team-inbox")
+    );
+    assert_eq!(
+        default_inbox_path(&dir, "../..", "report.pdf"),
+        dir.join("team-inbox")
     );
 }

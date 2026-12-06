@@ -260,5 +260,13 @@ fn resolve(base: &Path, rest: &[&str]) -> PathBuf {
 /// basename first, then `resolve()` across every segment.
 pub fn default_inbox_path(data_dir: &Path, team_key: &str, name: &str) -> PathBuf {
     let base = data_dir.join("team-inbox");
-    resolve(&base, &[team_key, basename(name)])
+    let resolved = resolve(&base, &[team_key, basename(name)]);
+    // Fail closed: `resolve` climbs lexically, so a hostile segment can
+    // push the answer past the inbox root — the inbox never hands out
+    // a path outside itself.
+    if resolved.starts_with(&base) {
+        resolved
+    } else {
+        base
+    }
 }
