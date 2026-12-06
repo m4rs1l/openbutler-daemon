@@ -22,6 +22,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   takes itself down - the host's dispatch only points at the new door.
   The plane's loopback peer is the machine's own identity (the same
   trust the host pipe carries), so a local removal needs no session.
+- The session-scope authority is now the `sessions.any` capability key,
+  never the role's name: the admin bundle carries the key (seeded from
+  the catalog, so a new key cannot leave it behind), the member bundle
+  does not, and the host pipe answers by identity as before. One role
+  name no longer grants anything by itself.
 
 ### Added
 
@@ -30,6 +35,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   own sentence. The action is remote, pre-attach, and sits behind the
   `self` key, which every role now holds - a member can always sign out
   of its own sessions.
+- `device.list` and `device.revoke` manage this account's own device
+  sessions: the list renders only the asking account's rows (the current
+  one marked) and the revoke deletes one id the store proves the account
+  owns - the stolen-token recovery a user runs from any device they
+  still hold. Both are remote, pre-attach, behind the `self` key, and
+  both refuse on the host pipe (the machine identity signs in nowhere);
+  a foreign id hears the house refusal, an unknown id its own sentence.
 
 ### Fixed
 

@@ -175,11 +175,48 @@ impl SessionStore {
 
     /// Every live session, oldest creation first.
     pub fn list(&self, now_ms: u64) -> Result<Vec<SessionSummary>, AuthError> {
+        self.summarize(None, now_ms)
+    }
+
+    /// This account's live sessions, oldest first — the rows `device.list`
+    /// renders for the account that asks; other accounts never appear.
+    pub fn list_for_user(
+        &self,
+        user_id: &str,
+        now_ms: u64,
+    ) -> Result<Vec<SessionSummary>, AuthError> {
+        self.summarize(Some(user_id), now_ms)
+    }
+
+    /// The account a session belongs to — the ownership check
+    /// `device.revoke` runs before it deletes anything. An unknown id
+    /// answers `None`.
+    pub fn owner(&self, session_id: &str) -> Result<Option<String>, AuthError> {
+        let connection = self.open()?;
+        connection
+            .query_row(
+                "SELECT user_id FROM device_sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| self.database_error(error))
+    }
+
+    /// The live rows (optionally one account's), oldest first.
+    fn summarize(
+        &self,
+        user_id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<Vec<SessionSummary>, AuthError> {
         let connection = self.open()?;
         let mut summaries: Vec<SessionSummary> = self
             .read_records(&connection)?
             .into_iter()
-            .filter(|record| record.expires_at_ms > now_ms)
+            .filter(|record| {
+                record.expires_at_ms > now_ms
+                    && user_id.is_none_or(|wanted| record.user_id == wanted)
+            })
             .map(|record| SessionSummary {
                 id: record.id,
                 device: record.device,

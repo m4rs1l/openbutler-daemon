@@ -201,13 +201,6 @@ impl DispatchState {
         );
     }
 
-    /// Whether this connection acts with admin authority: a remote
-    /// account's role says so, and the host pipe carries the machine's own
-    /// identity (no account, full trust — the OS already proved who asked).
-    pub fn is_admin(&self) -> bool {
-        !self.remote || self.role == "admin"
-    }
-
     /// The role behind this connection (`""` on the pipe or for an
     /// unknown account).
     pub fn role(&self) -> &str {
