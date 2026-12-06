@@ -62,7 +62,8 @@ pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
         use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
         let mut builder = std::fs::DirBuilder::new();
         builder.mode(0o700);
-        builder.create_all(dir)?;
+        builder.recursive(true);
+        builder.create(dir)?;
         let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
         Ok(())
     }
