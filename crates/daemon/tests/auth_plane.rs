@@ -755,7 +755,7 @@ fn a_stale_uninstall_ask_points_at_the_control_plane() {
         &host,
         &dir,
         &mut state,
-        &DaemonRequest::new("t1", "daemon.uninstall"),
+        &DaemonRequest::new("t1", "daemon.disable"),
     );
     match response {
         DaemonResponse::Failure { error, .. } => assert!(

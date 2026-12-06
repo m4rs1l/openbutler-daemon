@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- `daemon.install` / `daemon.uninstall` are renamed to `daemon.enable`
+  / `daemon.disable`: `install` reads as "fetch and set up the program",
+  while this pair only writes or removes the sign-in entry. The verbs
+  now match the service manager vocabulary the rest of the family
+  already speaks (`start`, `stop`, `restart`, `status`), the audit
+  target follows the action, and no alias carries the old names.
+
 ### Added
 
 - `whoami` answers who the acting connection is: the account and its

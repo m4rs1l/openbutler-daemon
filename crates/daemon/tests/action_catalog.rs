@@ -106,7 +106,7 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         &host,
         &data_dir,
         &mut state,
-        &request("daemon.install"),
+        &request("daemon.enable"),
     ));
     assert_eq!(
         error,
@@ -117,7 +117,7 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         &host,
         &data_dir,
         &mut state,
-        &request("daemon.uninstall"),
+        &request("daemon.disable"),
     ));
     assert_eq!(
         error,

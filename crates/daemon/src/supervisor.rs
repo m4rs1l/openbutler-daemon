@@ -40,7 +40,7 @@ const LIFECYCLE_CAPABILITY: &str = "host.manage";
 /// catalog, so the client's own declaration gate lets them through; a
 /// `stop` with `restart: true` means stop-then-start (the same wire rule
 /// the host's own stop arm follows), which is how a dead host comes back.
-const ACTIONS: [&str; 3] = ["status", "stop", "daemon.uninstall"];
+const ACTIONS: [&str; 3] = ["status", "stop", "daemon.disable"];
 
 /// Serve the control plane on its pinned port until the process dies
 /// (it should not).
@@ -299,7 +299,7 @@ async fn lifecycle(
 ) -> Result<Value, String> {
     if !ACTIONS.contains(&request.action.as_str()) {
         return Err(format!(
-            "The control plane answers status, stop and daemon.uninstall - not {}.",
+            "The control plane answers status, stop and daemon.disable - not {}.",
             request.action
         ));
     }
@@ -335,7 +335,7 @@ async fn lifecycle(
                 stop_host(data_dir).await
             }
         }
-        "daemon.uninstall" => {
+        "daemon.disable" => {
             // The plane owns the machine change: remove the login entry,
             // answer, then take the supervision down with it - the removal
             // never lives in the host's dispatch.
@@ -348,7 +348,7 @@ async fn lifecycle(
                             event: "audit.autostart_changed",
                             actor: state.actor(),
                             user: state.user(),
-                            target: "uninstall",
+                            target: "disable",
                             result: "ok",
                             code: "",
                             source: "tcp",
@@ -374,7 +374,7 @@ async fn lifecycle(
                             event: "audit.autostart_changed",
                             actor: state.actor(),
                             user: state.user(),
-                            target: "uninstall",
+                            target: "disable",
                             result: "failed",
                             code: &error,
                             source: "tcp",
@@ -736,7 +736,7 @@ mod tests {
         let result = lifecycle(
             &mut admin,
             &dir,
-            &DaemonRequest::new("u-1", "daemon.uninstall"),
+            &DaemonRequest::new("u-1", "daemon.disable"),
         )
         .await
         .expect("the machine's own removal answers");

@@ -6,7 +6,7 @@
 //! be a bug. This module lives in the host for the same reason the local-only
 //! actions do: the guard that refuses a foreign value, the unit text and the
 //! command line are the host's answers, and the client asks for them over the
-//! local pipe (`daemon.install`, `daemon.uninstall`) instead of touching the
+//! local pipe (`daemon.enable`, `daemon.disable`) instead of touching the
 //! machine itself.
 //!
 //! Every string the platform receives is built by a pure function here, so the
@@ -672,10 +672,7 @@ mod tests {
     #[test]
     fn the_install_sentence_says_how_to_undo_it() {
         let sentence = super::installed_sentence();
-        assert!(
-            sentence.contains("openbutler daemon uninstall"),
-            "{sentence}"
-        );
+        assert!(sentence.contains("openbutler daemon disable"), "{sentence}");
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

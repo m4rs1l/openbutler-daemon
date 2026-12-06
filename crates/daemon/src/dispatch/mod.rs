@@ -92,8 +92,8 @@ const PRE_ATTACH: &[&str] = &[
     "notifications.emit",
     "notifications.list",
     "notifications.mark-read",
-    "daemon.install",
-    "daemon.uninstall",
+    "daemon.enable",
+    "daemon.disable",
     "daemon.update",
     "telegram.status",
     "telegram.pair",
@@ -1366,13 +1366,13 @@ fn route(
         // The login entry: a machine change the host owns, so the host
         // writes it - the foreign-value guard, the unit text and the Run
         // command line all live beside the process that registers them.
-        "daemon.install" => match autostart::install(request) {
+        "daemon.enable" => match autostart::install(request) {
             Ok(payload) => {
                 audit_event(
                     data_dir,
                     state,
                     "audit.autostart_changed",
-                    "install",
+                    "enable",
                     "ok",
                     "",
                 );
@@ -1383,7 +1383,7 @@ fn route(
                     data_dir,
                     state,
                     "audit.autostart_changed",
-                    "install",
+                    "enable",
                     "failed",
                     &error,
                 );
@@ -1415,7 +1415,7 @@ fn route(
         }
         // The machine change lives on the control plane now; this door
         // only points there (a stale client may still ask).
-        "daemon.uninstall" => failure(
+        "daemon.disable" => failure(
             request,
             "The login entry is removed through the control plane: openbutler daemon uninstall."
                 .to_owned(),
@@ -2062,8 +2062,8 @@ fn local_refusal(name: &str) -> String {
         "settings.set-listen" => {
             "The listening address is set on the host machine only.".to_owned()
         }
-        "daemon.install" => "The login entry is written on the host machine only.".to_owned(),
-        "daemon.uninstall" => "The login entry is removed on the host machine only.".to_owned(),
+        "daemon.enable" => "The login entry is written on the host machine only.".to_owned(),
+        "daemon.disable" => "The login entry is removed on the host machine only.".to_owned(),
         other => format!("{other} runs on the host machine only."),
     }
 }
