@@ -80,6 +80,12 @@ pub struct DispatchState {
     /// the account is the trust boundary for content, never for the
     /// machine credentials.
     pub remote: bool,
+    /// This connection's roster handle (server wiring): the id
+    /// `register` minted, so a request that restates `clientName` can
+    /// fill this entry and the status arm can read the identity back.
+    /// `None` on doors that never join the roster (the per-request
+    /// HTTP action door).
+    pub(super) roster_id: Option<u64>,
     /// This connection's own pace: one token bucket, answered as a
     /// refusal when a stream outpaces the host.
     pub(super) rate: crate::dispatch::rate::RateGate,
@@ -211,6 +217,12 @@ impl DispatchState {
     /// Marks the connection as remote (the server, before the first frame).
     pub fn set_remote(&mut self, remote: bool) {
         self.remote = remote;
+    }
+
+    /// Records the roster entry this connection registered as (server
+    /// wiring, right after `Clients::register`).
+    pub fn set_roster_id(&mut self, id: u64) {
+        self.roster_id = Some(id);
     }
 }
 
@@ -644,21 +656,42 @@ impl Host {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
-    /// The current status view (`status` action).
+    /// The current status view (`status` action): the host-owned rows of
+    /// the status screen. The program and its doors, then the process and
+    /// its start stamp — facts only the host knows. The status arm appends
+    /// the connection-scoped rows (session, attached clients).
     pub fn status(&self) -> DaemonStatus {
         let connected_clients = self.connected_clients.load(Ordering::SeqCst);
-        // The status screen, composed here: the rows the source printed,
-        // label-padded to fourteen columns, with the optional rows only when
-        // the host actually reports them. A client prints it.
-        // The row names the daemon that answered and its version: a support
-        // conversation needs both, and the name is read from the running
-        // executable so a renamed or forked build reports itself.
         let version = env!("CARGO_PKG_VERSION");
+        // The doors this host listens on: the pipe always, the configured
+        // remote address when one is saved, and the control plane port.
+        let mut doors = vec!["pipe".to_owned()];
+        if let Some(listen) = self.listen_address() {
+            doors.push(listen);
+        }
+        doors.push(format!(
+            "plane {}",
+            openbutler_protocol::DEFAULT_CONTROL_PLANE_PORT
+        ));
+        let host_row = format!(
+            "{} {version} \u{2014} listening on {}",
+            program_name(),
+            doors.join(", ")
+        );
+        // The start stamp at second precision: the screen never shows
+        // sub-second noise, and the trailing `Z` stays.
+        let since = match self.started_at.split_once('.') {
+            Some((head, tail)) if tail.ends_with('Z') => format!("{head}Z"),
+            _ => self.started_at.clone(),
+        };
+        let state_row = format!(
+            "running \u{2014} pid {}, since {}",
+            std::process::id(),
+            since
+        );
         let lines = vec![
-            ScreenLine::plain(format!("{:<14} {}", "pid:", std::process::id())),
-            ScreenLine::plain(format!("{:<14} {}", "started:", self.started_at)),
-            ScreenLine::plain(format!("{:<14} {connected_clients}", "clients:")),
-            ScreenLine::plain(format!("{:<14} {} {version}", "build:", program_name())),
+            ScreenLine::plain(format!("{:<10} {}", "host:", host_row)),
+            ScreenLine::plain(format!("{:<10} {}", "state:", state_row)),
         ];
         DaemonStatus {
             pid: std::process::id(),
@@ -676,6 +709,17 @@ impl Host {
             capabilities: Vec::new(),
             lines,
         }
+    }
+
+    /// The saved remote-listener preference, when one is configured — the
+    /// `host:` row's address door. `None` before `reload_settings` ran or
+    /// when no listener is saved.
+    fn listen_address(&self) -> Option<String> {
+        let live = self.settings();
+        live.as_ref()
+            .and_then(|loaded| loaded.store.daemon.as_ref())
+            .map(|daemon| daemon.listen.clone())
+            .filter(|text| !text.is_empty())
     }
 
     /// Live IPC connections are counted by RAII guards in the server.

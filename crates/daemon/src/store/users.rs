@@ -336,6 +336,25 @@ impl UserStore {
         Ok((role, capabilities))
     }
 
+    /// The username behind a user id — what admission states for a returning
+    /// connection. An unknown id is `UserNotFound`; the caller decides the
+    /// fallback it shows.
+    pub fn username(&self, user_id: &str) -> Result<String, AuthError> {
+        if user_id.is_empty() {
+            return Ok(String::new());
+        }
+        let connection = self.open()?;
+        let name: Option<String> = connection
+            .query_row(
+                "SELECT username FROM users WHERE id = ?1",
+                [user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        name.ok_or(AuthError::UserNotFound)
+    }
+
     /// Adds an account with a role: the admin surface beside [`Self::create`],
     /// which stays the bootstrap (first row only).
     pub fn add(

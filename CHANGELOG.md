@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The status screen now answers with host, state, session and attached
+  clients rows composed from the facts each side owns: the daemon
+  states its program and doors, the connection states its identity, and
+  the attached list shows only what each client stated about itself
+  (the optional `clientName`/`clientVersion` request payload). The
+  capabilities and version-skew rows left the composed screen; the JSON
+  fields (`capabilities`, `notifications`, and the new `clients` array)
+  stay.
 - The machine's removal moved to the control plane: `daemon.uninstall`
   is served by the supervisor, which removes the login entry and then
   takes itself down - the host's dispatch only points at the new door.

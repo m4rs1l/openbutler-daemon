@@ -47,6 +47,10 @@ pub(crate) enum Admission {
 struct RemoteIdentity {
     token: String,
     session: ClientSession,
+    /// The display identity admission resolved: the account's username
+    /// (raw user id when the lookup fails) and the device label.
+    username: String,
+    device: String,
 }
 
 #[derive(Default)]
@@ -250,7 +254,11 @@ where
     // One sink shared by dispatch and the host roster: the stop broadcast
     // skips the requester by pointer identity, so both must be the same Arc.
     let sink: crate::dispatch::fanout::SharedSink = Arc::new(outbound.clone());
-    let roster_id = host.clients().register(sink.clone());
+    let door = match admission {
+        Admission::Remote { .. } => crate::dispatch::clients::Door::Tcp,
+        Admission::Local => crate::dispatch::clients::Door::Pipe,
+    };
+    let roster_id = host.clients().register(sink.clone(), door);
     let roster = RosterGuard {
         host: host.clone(),
         id: roster_id,
@@ -262,6 +270,7 @@ where
     let mut pending: VecDeque<Vec<u8>> = VecDeque::new();
     // The chat this connection carries between requests (`session.load`).
     let mut dispatch_state = dispatch::DispatchState::new();
+    dispatch_state.set_roster_id(roster_id);
     // Every frame this connection may publish (`attach` subscribes it).
     dispatch_state.set_sink(sink);
 
@@ -302,6 +311,14 @@ where
                 dispatch_state.set_role(&role);
                 dispatch_state.set_capabilities(capabilities);
             }
+            // Admission resolved who this connection is: the roster keeps
+            // it for the status screen's `session` row and attachment list.
+            host.clients().identify(
+                roster_id,
+                Some(&identity.username),
+                Some(&identity.device),
+                None,
+            );
         }
         let tail = admission_decoder.pending().to_vec();
         if !tail.is_empty() && decoder.append(&tail).is_err() {
@@ -314,6 +331,9 @@ where
         // The host pipe carries the machine's own identity: every key,
         // the same set the status screen shows for an admin session.
         dispatch_state.trust_machine_identity();
+        // The pipe states no user or device: the screen shows the machine
+        // identity for it.
+        host.clients().identify(roster_id, Some(""), Some(""), None);
     }
 
     loop {
@@ -489,7 +509,12 @@ async fn admit(
                             source: "tcp",
                         },
                     );
-                    Some(RemoteIdentity { token, session })
+                    Some(RemoteIdentity {
+                        token,
+                        session,
+                        username: username.to_owned(),
+                        device,
+                    })
                 }
                 Err(error) => {
                     let _ = reply(outbound, dispatch::envelope_failure(id, error.message())).await;
@@ -541,9 +566,17 @@ async fn admit(
             // cookie, not evidence. The chain grows on the credential
             // sign-in and on denials; one row per connection would bury
             // both.
+            let username = crate::auth::UserStore::new(data_dir)
+                .username(&session.user_id)
+                .unwrap_or_else(|_| session.user_id.clone());
+            let device = crate::auth::SessionStore::new(data_dir)
+                .device(&session.id)
+                .unwrap_or_default();
             Some(RemoteIdentity {
                 token: token.to_owned(),
                 session,
+                username,
+                device,
             })
         }
         FirstFrame::Pair { id, .. } => {

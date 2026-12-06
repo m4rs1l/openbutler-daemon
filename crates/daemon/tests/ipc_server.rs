@@ -148,7 +148,7 @@ async fn status_reports_this_process_over_the_wire() {
         status
             .lines
             .iter()
-            .any(|line| line.text.starts_with("build:") && line.text.ends_with(&expected)),
+            .any(|line| line.text.starts_with("host:") && line.text.contains(&expected)),
         "the screen names the running program: {:?}",
         status.lines
     );

@@ -1,6 +1,7 @@
-//! The status surface at the wire: the acting account's keys and the
-//! version skew ride in the host's own answer, because the host computes
-//! what a client may show - never the client.
+//! The status surface at the wire: the screen composes only facts each
+//! side owns — the host's own rows, the asking connection's identity,
+//! the attached list — while the keys, the inbox count and the attached
+//! array ride in the JSON answer the host computes.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -8,9 +9,26 @@ use openbutler_protocol::{DaemonRequest, DaemonResponse};
 mod common;
 
 use common::{bound_state, temp_data_dir};
+use openbutler_daemon::dispatch::clients::Door;
+use openbutler_daemon::dispatch::fanout::{EventSink, SharedSink};
+use openbutler_daemon::dispatch::{DispatchState, Host};
+
+/// A sink that accepts every frame: roster filler for the screen tests.
+#[derive(Default)]
+struct QuietSink;
+
+impl EventSink for QuietSink {
+    fn try_send(&self, _frame: Vec<u8>) -> bool {
+        true
+    }
+}
+
+fn quiet_sink() -> SharedSink {
+    std::sync::Arc::new(QuietSink)
+}
 
 fn status_payload(data_dir: &std::path::Path, client_version: Option<&str>) -> serde_json::Value {
-    let host = openbutler_daemon::dispatch::Host::new();
+    let host = Host::new();
     let mut state = bound_state();
     let mut request = DaemonRequest::new("t-1", "status");
     if let Some(version) = client_version {
@@ -30,7 +48,7 @@ fn status_payload_with_actions(
     client_version: Option<&str>,
     actions: Option<serde_json::Value>,
 ) -> serde_json::Value {
-    let host = openbutler_daemon::dispatch::Host::new();
+    let host = Host::new();
     let mut state = bound_state();
     let mut request = DaemonRequest::new("t-1", "status");
     if let Some(version) = client_version {
@@ -56,42 +74,44 @@ fn lines_of(payload: &serde_json::Value) -> Vec<String> {
         .collect()
 }
 
-/// A current client hears no skew; the keys still travel.
+/// The screen never renders the keys or the skew: they stay in the JSON
+/// answer the host computes, and no line tells a client to update.
 #[test]
-fn a_current_client_sees_no_skew_but_the_keys() {
+fn the_screen_keeps_the_keys_and_the_skew_out_of_the_lines() {
     let dir = temp_data_dir("status-current");
-    let lines = lines_of(&status_payload(&dir, Some(env!("CARGO_PKG_VERSION"))));
+    let payload = status_payload(&dir, Some(env!("CARGO_PKG_VERSION")));
+    let lines = lines_of(&payload);
     assert!(
-        lines.iter().any(|line| line.contains("capabilities:")),
-        "the account's keys are rendered: {lines:?}"
+        !lines.iter().any(|line| line.contains("capabilities:")),
+        "the keys ride in the payload, not on the screen: {lines:?}"
+    );
+    assert!(
+        payload["capabilities"].is_array(),
+        "the key list still travels as JSON"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(" / client ")),
+        "no skew line at all: {lines:?}"
     );
     assert!(
         !lines.iter().any(|line| line.contains("update your client")),
         "no command tone on a current client: {lines:?}"
     );
-    assert!(
-        !lines.iter().any(|line| line.contains(" / client ")),
-        "no skew line at all when the versions match: {lines:?}"
-    );
 }
 
-/// An older client hears the skew as plain information - the daemon
-/// states both builds, but never commands an update from version numbers
-/// alone (the catalog decides compatibility, not semver arithmetic).
+/// An older client hears no skew line either: the version rows left the
+/// composed screen, so nothing on it compares builds.
 #[test]
-fn an_older_client_hears_the_informational_skew() {
+fn an_older_client_hears_no_skew_line() {
     let dir = temp_data_dir("status-skew");
     let lines = lines_of(&status_payload(&dir, Some("0.0.12")));
     assert!(
-        lines.iter().any(|line| line.contains(&format!(
-            "daemon {} / client 0.0.12",
-            env!("CARGO_PKG_VERSION")
-        ))),
-        "the older client hears both builds: {lines:?}"
+        !lines.iter().any(|line| line.contains(" / client ")),
+        "the skew row is gone from the screen: {lines:?}"
     );
     assert!(
         !lines.iter().any(|line| line.contains("update your client")),
-        "informational, not a command: {lines:?}"
+        "informational only, and now not even that: {lines:?}"
     );
 }
 
@@ -212,7 +232,7 @@ fn the_host_composes_the_advice_from_the_two_catalogs() {
 #[test]
 fn a_malformed_action_list_is_refused() {
     let dir = temp_data_dir("status-actions-shape");
-    let host = openbutler_daemon::dispatch::Host::new();
+    let host = Host::new();
     let mut state = bound_state();
     let mut request = DaemonRequest::new("t-1", "status");
     request
@@ -223,5 +243,142 @@ fn a_malformed_action_list_is_refused() {
         panic!("a malformed list must be refused, got {response:?}");
     };
     assert_eq!(error, "actions must be an array of action names.");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The composed screen: host, state, session, then the attached list —
+/// each row states only facts its owner knows, and the payload carries
+/// the capabilities array plus the new clients array.
+#[test]
+fn the_screen_lists_the_attached_clients_it_knows() {
+    let dir = temp_data_dir("status-attached");
+    let host = Host::new();
+    // Two connections stated who they are through the roster, the way
+    // admission and a restating request fill it.
+    let first = quiet_sink();
+    let second = quiet_sink();
+    let first_id = host.clients().register(first, Door::Tcp);
+    host.clients().identify(
+        first_id,
+        Some("user-1"),
+        Some("device-a"),
+        Some(("client-1", "1.0.0")),
+    );
+    let second_id = host.clients().register(second, Door::Pipe);
+    host.clients()
+        .identify(second_id, Some("user-2"), Some(""), None);
+
+    let mut state = DispatchState::new();
+    state.set_roster_id(second_id);
+    let mut request = DaemonRequest::new("t-1", "status");
+    request
+        .payload
+        .insert("clientName".to_owned(), serde_json::json!("client-2"));
+    request
+        .payload
+        .insert("clientVersion".to_owned(), serde_json::json!("2.0.0"));
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    let lines = lines_of(&result);
+
+    assert!(
+        lines.iter().any(|line| line == "clients:   2 attached"),
+        "the header counts the attachments: {lines:?}"
+    );
+    assert!(
+        lines.iter().any(|line| line
+            .starts_with("  user-1 (device-a) \u{2014} client-1 1.0.0 \u{2014} tcp, since ")),
+        "the first stated identity appears: {lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|line| line.starts_with("  user-2 \u{2014} client-2 2.0.0 \u{2014} pipe, since ")),
+        "the restated client pair appears: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("capabilities:")),
+        "no key row on the screen: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains(" / client ")),
+        "no skew row on the screen: {lines:?}"
+    );
+    assert!(result["capabilities"].is_array(), "keys travel as JSON");
+
+    let clients = result["clients"]
+        .as_array()
+        .expect("the attached array rides along");
+    assert_eq!(clients.len(), 2);
+    assert_eq!(clients[0]["user"], "user-1");
+    assert_eq!(clients[0]["device"], "device-a");
+    assert_eq!(clients[0]["client"], "client-1");
+    assert_eq!(clients[0]["version"], "1.0.0");
+    assert_eq!(clients[0]["door"], "tcp");
+    assert!(clients[0]["since"].as_str().unwrap().ends_with('Z'));
+    assert_eq!(clients[1]["user"], "user-2");
+    assert_eq!(clients[1]["client"], "client-2");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The session row is connection-scoped: a remote connection names the
+/// identity admission resolved, the pipe speaks for the machine.
+#[test]
+fn the_session_row_names_the_asking_connection() {
+    let dir = temp_data_dir("status-session");
+    let host = Host::new();
+
+    // Remote with a stated user and device.
+    let sink = quiet_sink();
+    let id = host.clients().register(sink, Door::Tcp);
+    host.clients()
+        .identify(id, Some("user-1"), Some("device-a"), None);
+    let mut remote = DispatchState::new();
+    common::admit_as_admin(&mut remote);
+    remote.set_roster_id(id);
+    let request = DaemonRequest::new("t-1", "status");
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut remote, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    assert!(
+        lines_of(&result)
+            .iter()
+            .any(|line| line == "session:   user-1 (device-a) \u{2014} via tcp"),
+        "the remote session line states the resolved identity: {:?}",
+        lines_of(&result)
+    );
+
+    // Remote with an empty device drops the parenthetical.
+    host.clients().identify(id, Some("user-1"), Some(""), None);
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut remote, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    assert!(
+        lines_of(&result)
+            .iter()
+            .any(|line| line == "session:   user-1 \u{2014} via tcp"),
+        "an unstated device is omitted: {:?}",
+        lines_of(&result)
+    );
+
+    // The pipe speaks for the machine.
+    let mut pipe = bound_state();
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut pipe, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    assert!(
+        lines_of(&result)
+            .iter()
+            .any(|line| line == "session:   machine identity \u{2014} via pipe"),
+        "the pipe session line names the machine identity: {:?}",
+        lines_of(&result)
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

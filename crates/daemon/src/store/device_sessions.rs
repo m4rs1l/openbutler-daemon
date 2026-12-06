@@ -192,6 +192,25 @@ impl SessionStore {
         Ok(summaries)
     }
 
+    /// The device label a session was minted with — what admission states
+    /// for a connection that returns with a stored token. An unknown
+    /// session answers empty (the screen then omits the label).
+    pub fn device(&self, session_id: &str) -> Result<String, AuthError> {
+        if session_id.is_empty() {
+            return Ok(String::new());
+        }
+        let connection = self.open()?;
+        let device: Option<String> = connection
+            .query_row(
+                "SELECT device FROM device_sessions WHERE id = ?1",
+                [session_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| self.database_error(error))?;
+        Ok(device.unwrap_or_default())
+    }
+
     /// Removes one session and prunes expired records.
     pub fn revoke(&self, id: &str, now_ms: u64) -> Result<bool, AuthError> {
         let mut connection = self.open()?;

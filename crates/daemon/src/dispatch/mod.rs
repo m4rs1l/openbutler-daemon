@@ -145,6 +145,21 @@ pub fn handle(
     state: &mut DispatchState,
     request: &DaemonRequest,
 ) -> DaemonResponse {
+    // The connection restates who it is with the request (the clientName /
+    // clientVersion convention): fill this entry's client pair before the
+    // action runs, so the status screen shows the stated identity. Only the
+    // pair — user and device stay admission's facts.
+    if let Some(id) = state.roster_id
+        && let Some(name) = request.payload.get("clientName").and_then(Value::as_str)
+    {
+        let version = request
+            .payload
+            .get("clientVersion")
+            .and_then(Value::as_str)
+            .unwrap_or("unknown");
+        host.clients()
+            .identify(id, None, None, Some((name, version)));
+    }
     // The connection's own pace (rate.rs): a stream that outpaces a human
     // client is answered with a refusal instead of being served. The HTTP
     // door opens a fresh state per request, so its semaphore stays the
@@ -285,30 +300,74 @@ fn route(
                     .map(|key| (*key).to_owned())
                     .collect();
                 object.insert("capabilities".to_owned(), json!(keys));
+                // The attached connections as the host knows them: the
+                // roster carries what admission recorded and each request
+                // restated, so both the rows and the array below state
+                // only facts each side owns.
+                let attachments = host.clients().attached();
+                let clients: Vec<Value> = attachments
+                    .iter()
+                    .map(|entry| {
+                        json!({
+                            "user": entry.user,
+                            "device": entry.device,
+                            "client": stated(&entry.client),
+                            "version": stated(&entry.version),
+                            "door": entry.door.as_str(),
+                            "since": iso_seconds(entry.since_ms),
+                        })
+                    })
+                    .collect();
+                object.insert("clients".to_owned(), json!(clients));
                 if let Some(lines) = object
                     .get_mut("lines")
                     .and_then(|value| value.as_array_mut())
                 {
+                    // The session row is connection-scoped: a remote
+                    // connection names the identity admission resolved for
+                    // it (the raw account id when no roster entry exists,
+                    // e.g. the per-request HTTP door), the pipe speaks for
+                    // the machine itself.
+                    let session = if state.remote {
+                        let mut user = state.user().to_owned();
+                        let mut device = String::new();
+                        if let Some(entry) =
+                            state.roster_id.and_then(|id| host.clients().attachment(id))
+                        {
+                            if !entry.user.is_empty() {
+                                user = entry.user;
+                            }
+                            device = entry.device;
+                        }
+                        if device.is_empty() {
+                            format!("{} \u{2014} via tcp", user)
+                        } else {
+                            format!("{} ({}) \u{2014} via tcp", user, device)
+                        }
+                    } else {
+                        "machine identity \u{2014} via pipe".to_owned()
+                    };
                     lines.push(json!({
                         "tone": "plain",
-                        "text": format!("capabilities: {}", keys.join(", ")),
+                        "text": format!("{:<10} {}", "session:", session),
                     }));
-                    // The version skew is the host's calculation too: it
-                    // states its own build against the version the client
-                    // reports, so every client hears the same sentence.
-                    // Informational only - the versions are not compared
-                    // for compatibility (the catalog decides that).
-                    let current = env!("CARGO_PKG_VERSION");
-                    if let Some(client) = request
-                        .payload
-                        .get("clientVersion")
-                        .and_then(|value| value.as_str())
-                        && client != current
-                    {
+                    // The attached list: only when someone is attached,
+                    // one row per connection in registration order.
+                    if !attachments.is_empty() {
                         lines.push(json!({
                             "tone": "plain",
-                            "text": format!("daemon {current} / client {client}"),
+                            "text": format!(
+                                "{:<10} {} attached",
+                                "clients:",
+                                attachments.len()
+                            ),
                         }));
+                        for entry in &attachments {
+                            lines.push(json!({
+                                "tone": "plain",
+                                "text": attachment_row(entry),
+                            }));
+                        }
                     }
                     // Compatibility is the host's decision too: the client
                     // states which actions it knows, the host compares them
@@ -327,7 +386,7 @@ fn route(
                         let unknown_to_host: Vec<&str> =
                             known.difference(&declared).copied().collect();
                         if let Some(advice) = compatibility_advice(
-                            current,
+                            env!("CARGO_PKG_VERSION"),
                             request.payload.get("clientVersion").and_then(Value::as_str),
                             &unknown_to_client,
                             &unknown_to_host,
@@ -1363,6 +1422,54 @@ fn owned_session_ids(
 /// the dispatch layer: the action has already happened, so a chain
 /// write problem is reported, never allowed to rewrite the answer.
 /// `state.actor()` and the door (`pipe`/`tcp`) say who asked from where.
+/// One attachment row of the `clients:` section: who stated it, which
+/// client, which door, since when. An unstated name or version reads
+/// `unknown`; an unstated device drops the parenthetical.
+fn attachment_row(entry: &crate::dispatch::clients::Attachment) -> String {
+    let who = if entry.device.is_empty() {
+        entry.user.clone()
+    } else {
+        format!("{} ({})", entry.user, entry.device)
+    };
+    let client = if entry.client.is_empty() {
+        "unknown".to_owned()
+    } else {
+        format!("{} {}", entry.client, stated(&entry.version))
+    };
+    format!(
+        "  {} \u{2014} {} \u{2014} {}, since {}",
+        who,
+        client,
+        entry.door.as_str(),
+        iso_seconds(entry.since_ms)
+    )
+}
+
+/// A stated value as the screen shows it: an empty one reads `unknown`.
+fn stated(value: &str) -> String {
+    if value.is_empty() {
+        "unknown".to_owned()
+    } else {
+        value.to_owned()
+    }
+}
+
+/// One epoch-millisecond stamp at second precision (UTC, `Z` suffix) —
+/// the shape every `since` on the status screen uses.
+fn iso_seconds(ms: u64) -> String {
+    let stamp = time::OffsetDateTime::from_unix_timestamp_nanos(i128::from(ms) * 1_000_000)
+        .unwrap_or(time::OffsetDateTime::UNIX_EPOCH);
+    format!(
+        "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
+        stamp.year(),
+        u8::from(stamp.month()),
+        stamp.day(),
+        stamp.hour(),
+        stamp.minute(),
+        stamp.second()
+    )
+}
+
 /// The status advice for a catalog mismatch: the catalogs decide
 /// WHETHER to speak, the versions pick WHICH side is behind, and without
 /// usable versions only the direction the catalogs prove is stated

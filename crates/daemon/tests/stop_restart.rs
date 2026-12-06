@@ -14,6 +14,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::temp_data_dir;
+use openbutler_daemon::dispatch::clients::Door;
 use openbutler_daemon::dispatch::fanout::{EventSink, SharedSink};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::envelope::DaemonEvent;
@@ -93,7 +94,8 @@ fn a_restart_stop_notifies_every_other_connection() {
     let dir = temp_data_dir("stop-restart-notify");
     let host = Host::new();
     let other = sink();
-    host.clients().register(other.clone() as SharedSink);
+    host.clients()
+        .register(other.clone() as SharedSink, Door::Tcp);
     let requester = sink();
     let mut state = DispatchState::new();
     state.set_sink(requester.clone() as SharedSink);
@@ -128,7 +130,8 @@ fn a_plain_stop_uses_the_stopping_wording() {
     let dir = temp_data_dir("stop-plain-wording");
     let host = Host::new();
     let other = sink();
-    host.clients().register(other.clone() as SharedSink);
+    host.clients()
+        .register(other.clone() as SharedSink, Door::Tcp);
     let mut state = DispatchState::new();
 
     let response = stop(&host, &dir, &mut state, json!({}));
