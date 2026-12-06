@@ -252,6 +252,36 @@ fn device_revoke_takes_its_own_session_and_refuses_the_rest() {
 }
 
 #[test]
+fn the_session_cap_counts_per_account_not_the_whole_table() {
+    let dir = temp_data_dir("device-cap");
+    let admin = UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row and seeds");
+    insert_member(&dir);
+
+    let store = SessionStore::new(&dir);
+    let stamp = now_ms();
+    // Fill this account to the cap.
+    for index in 0..openbutler_protocol::constants::MAX_SESSIONS_PER_ACCOUNT {
+        store
+            .mint("usr-MEMBER0001", &format!("PHONE-{index}"), stamp)
+            .expect("at the cap");
+    }
+    // The cap is this account's: its next mint is refused...
+    assert!(
+        store.mint("usr-MEMBER0001", "PHONE-EXTRA", stamp).is_err(),
+        "the cap still holds for the account that filled it"
+    );
+    // ...while another account still signs in — a whole-table count
+    // would refuse here and lock every other account out.
+    store
+        .mint(&admin.id, "MACBOOK", stamp)
+        .expect("another account signs in");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_session_scope_follows_the_key_not_the_role_name() {
     let dir = temp_data_dir("scope-key");
     let admin = UserStore::new(&dir)

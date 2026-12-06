@@ -78,7 +78,11 @@ impl SessionStore {
             )
             .map_err(|error| self.database_error(error))?;
         let count: i64 = transaction
-            .query_row("SELECT COUNT(*) FROM device_sessions", [], |row| row.get(0))
+            .query_row(
+                "SELECT COUNT(*) FROM device_sessions WHERE user_id = ?1",
+                [user_id],
+                |row| row.get(0),
+            )
             .map_err(|error| self.database_error(error))?;
         if count >= MAX_SESSIONS_PER_ACCOUNT as i64 {
             return Err(AuthError::TooManySessions);
