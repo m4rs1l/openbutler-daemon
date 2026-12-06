@@ -7,7 +7,42 @@
 //! it, the local gate enforces it, and a stale topic fails the next local
 //! `cargo test` instead of quietly drifting.
 
-use openbutler_protocol::ACTIONS;
+use openbutler_protocol::{ACTIONS, Exposure};
+
+/// Exposure truth: a `Local` action's row says it is host-only, and no
+/// row promises view-only reach the catalog does not grant.
+#[test]
+fn rows_state_exposure_and_view_only_truthfully() {
+    let Some(text) = api_surface() else {
+        return;
+    };
+    let row_for = |action: &str| -> Option<&str> {
+        text.lines().find(|line| {
+            line.split(" | ")
+                .next()
+                .is_some_and(|first| first.contains(&format!("`{action}`")))
+        })
+    };
+    for action in ACTIONS {
+        let Some(row) = row_for(action.name) else {
+            continue;
+        };
+        if action.exposure == Exposure::Local {
+            assert!(
+                row.contains("Local-only"),
+                "`{}` is Local but its row does not say Local-only: {row}",
+                action.name
+            );
+        }
+        if row.contains("view-only attachments may call it") {
+            assert!(
+                action.view_only,
+                "`{}` is not view-only but its row says it is: {row}",
+                action.name
+            );
+        }
+    }
+}
 
 /// The untracked topic file, when this checkout has it.
 fn api_surface() -> Option<String> {

@@ -120,7 +120,7 @@ The listen address also answers:
 
 | Route | Answer |
 |---|---|
-| `POST /api/login` | `{deviceId, token, expiresAt}` for the admin account, through the same session store, attempt lock and device limit the framed door uses |
+| `POST /api/login` | `{deviceId, token, expiresAt}` for any enabled account, through the same session store, attempt lock and device limit the framed door uses |
 | `POST /api/{action}` | The action's envelope; `404` for a name the catalog does not declare; `409` for a streaming action, which belongs on `/ws` |
 | `GET /api/actions` | The catalog: name, exposure, whether it mutates, whether it is view-only, whether it streams |
 | `GET /api/health` | Readiness (`200`/`503`) plus `protocolVersion` and `buildId` |
