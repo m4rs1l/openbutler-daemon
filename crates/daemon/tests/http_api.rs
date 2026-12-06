@@ -217,13 +217,74 @@ async fn a_local_action_is_refused_with_the_socket_sentence() {
     let (_, body) = login(addr, "correct horse battery").await;
     let token = json(&body)["token"].as_str().unwrap().to_owned();
     let (status, body) = call(addr, "POST", "/api/logs.tail", Some(&token), None).await;
-    assert_eq!(status, 200, "an action refusal is an envelope");
+    assert_eq!(status, 403, "a host-only refusal is a forbidden status");
     let answer = json(&body);
     assert_eq!(answer["ok"], false);
     assert_eq!(
         answer["error"],
         "Log files are read on the host machine only."
     );
+}
+
+#[tokio::test]
+async fn a_member_action_without_the_capability_is_forbidden() {
+    let dir = scratch("member-forbidden");
+    let users = UserStore::new(&dir);
+    users
+        .create("owner", "correct horse battery")
+        .expect("account");
+    users
+        .add("guest", "another adequately long password", "member")
+        .expect("member");
+    let addr = serve(&dir).await;
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/login",
+        None,
+        Some(
+            r#"{"username":"guest","password":"another adequately long password","device":"test"}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+
+    // `user.list` needs `users.manage`, which the member bundle lacks.
+    let (status, body) = call(addr, "POST", "/api/user.list", Some(&token), None).await;
+    assert_eq!(status, 403, "{body}");
+    let answer = json(&body);
+    assert_eq!(answer["ok"], false);
+    assert_eq!(answer["error"], "Permission denied.");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_refused_payload_answers_bad_request() {
+    let dir = scratch("bad-request");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve(&dir).await;
+    let (_, body) = login(addr, "correct horse battery").await;
+    let token = json(&body)["token"].as_str().unwrap().to_owned();
+
+    // `user.add` without a username: the dispatch refuses the payload.
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/user.add",
+        Some(&token),
+        Some(
+            r#"{"version":2,"id":"r1","action":"user.add","payload":{"password":"long enough password","role":"member"}}"#,
+        ),
+    )
+    .await;
+    assert_eq!(status, 400, "{body}");
+    assert_eq!(json(&body)["ok"], false);
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]

@@ -37,15 +37,15 @@ pub use host::{DispatchState, Host, program_name};
 
 /// Fixed sentences (verbatim): the custodian refusal on load and the miss
 /// every read of an unopened or vanished chat reports.
-const CHAT_NOT_FOUND: &str = "Chat not found.";
+pub(crate) const CHAT_NOT_FOUND: &str = "Chat not found.";
 /// The refusal for a session the acting account does not own: scope is a
 /// property of the row (`session_owners`), so the sentence speaks for load,
 /// attach and every read path alike.
-const SESSION_NOT_YOURS: &str = "That session belongs to another account.";
+pub(crate) const SESSION_NOT_YOURS: &str = "That session belongs to another account.";
 const CUSTODIAN_LOAD_ERROR: &str =
     "The machine custodian is the host's own conversation; it is not a chat to open.";
 /// The sentence a connection hears when it outpaces the host's pace.
-const RATE_LIMITED: &str = "Too many requests. Retry shortly.";
+pub(crate) const RATE_LIMITED: &str = "Too many requests. Retry shortly.";
 
 /// The pre-attach partition (daemon-host.ts L3179-3311): host-wide
 /// actions that answer with no attachment and need no bindingKey.

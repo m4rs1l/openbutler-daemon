@@ -24,6 +24,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The HTTP action door now carries a refusal's class in the status code
+  instead of answering every failure with `200`: `403` for permission
+  and scope refusals, `429` for the connection's pace, `404` for a
+  missing target, `409` for a conflict, `400` for anything else the
+  dispatch refuses. The envelope itself is unchanged and the framed
+  door is unaffected, so `curl -f`, proxies and monitors see the
+  failure the body already carried.
 - The status screen now answers with host, state, session and attached
   clients rows composed from the facts each side owns: the daemon
   states its program and doors, the connection states its identity, and

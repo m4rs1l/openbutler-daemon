@@ -307,7 +307,13 @@ async fn run_action(
     })
     .await;
     match answered {
-        Ok(answer) => envelope_status(StatusCode::OK, answer),
+        Ok(answer) => {
+            let status = match &answer {
+                DaemonResponse::Failure { error, .. } => failure_status(error),
+                DaemonResponse::Success { .. } => StatusCode::OK,
+            };
+            envelope_status(status, answer)
+        }
         Err(_) => json_error(
             StatusCode::INTERNAL_SERVER_ERROR,
             "The host could not answer that request.",
@@ -354,6 +360,42 @@ fn bridge_request(action: &str, body: &[u8]) -> Result<DaemonRequest, String> {
     Ok(request)
 }
 
+/// The status behind a refusal envelope. The dispatch owns the
+/// sentence; this door reads its class so `curl -f`, proxies and
+/// monitors see what the envelope already carries: a permission
+/// refusal is 403, a throttled connection 429, a missing target 404,
+/// a conflicting one 409, and every other refusal is the request's
+/// own fault at 400. The door's own failures are built with their
+/// status above this layer.
+fn failure_status(error: &str) -> StatusCode {
+    if error == "Permission denied."
+        || error == dispatch::SESSION_NOT_YOURS
+        || error == "This subagent session is view-only."
+        || error == "This IPC client is not attached to that workspace."
+        || error.contains("on the host machine only")
+    {
+        return StatusCode::FORBIDDEN;
+    }
+    if error == dispatch::RATE_LIMITED {
+        return StatusCode::TOO_MANY_REQUESTS;
+    }
+    if error == dispatch::CHAT_NOT_FOUND
+        || error.starts_with("Unknown IPC action")
+        || error.contains("No such")
+        || error.contains("does not belong")
+        || error.contains("not a subagent worker")
+    {
+        return StatusCode::NOT_FOUND;
+    }
+    if error == "That username is already taken."
+        || error.starts_with("An admin account already exists")
+        || error == "Wait for the current run before creating a new chat."
+    {
+        return StatusCode::CONFLICT;
+    }
+    StatusCode::BAD_REQUEST
+}
+
 fn envelope_status(status: StatusCode, answer: DaemonResponse) -> Response {
     match serde_json::to_value(&answer) {
         Ok(value) => (status, Json(value)).into_response(),
@@ -366,4 +408,62 @@ fn envelope_status(status: StatusCode, answer: DaemonResponse) -> Response {
 
 fn json_error(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::failure_status;
+    use axum::http::StatusCode;
+
+    #[test]
+    fn refusal_sentences_map_to_their_status_class() {
+        // Permission and scope refusals.
+        assert_eq!(failure_status("Permission denied."), StatusCode::FORBIDDEN);
+        assert_eq!(
+            failure_status(crate::dispatch::SESSION_NOT_YOURS),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            failure_status("This subagent session is view-only."),
+            StatusCode::FORBIDDEN
+        );
+        assert_eq!(
+            failure_status("The listening address is set on the host machine only."),
+            StatusCode::FORBIDDEN
+        );
+        // The connection's own pace.
+        assert_eq!(
+            failure_status("Too many requests. Retry shortly."),
+            StatusCode::TOO_MANY_REQUESTS
+        );
+        // Missing targets.
+        assert_eq!(failure_status("Chat not found."), StatusCode::NOT_FOUND);
+        assert_eq!(
+            failure_status("Unknown IPC action: nope"),
+            StatusCode::NOT_FOUND
+        );
+        assert_eq!(failure_status("No such user."), StatusCode::NOT_FOUND);
+        assert_eq!(
+            failure_status("The schedule does not belong to the requested workspace."),
+            StatusCode::NOT_FOUND
+        );
+        // Conflicts.
+        assert_eq!(
+            failure_status("That username is already taken."),
+            StatusCode::CONFLICT
+        );
+        assert_eq!(
+            failure_status("Wait for the current run before creating a new chat."),
+            StatusCode::CONFLICT
+        );
+        // Everything else a dispatch arm refuses is the request's own fault.
+        assert_eq!(
+            failure_status("username must be a non-empty string under 256 bytes."),
+            StatusCode::BAD_REQUEST
+        );
+        assert_eq!(
+            failure_status("Choose a chat or a session to attach."),
+            StatusCode::BAD_REQUEST
+        );
+    }
 }
