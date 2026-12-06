@@ -670,9 +670,12 @@ mod tests {
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
     #[test]
-    fn the_install_sentence_says_how_to_undo_it() {
+    fn the_enable_sentence_says_how_to_undo_it() {
         let sentence = super::installed_sentence();
-        assert!(sentence.contains("openbutler daemon disable"), "{sentence}");
+        assert!(
+            sentence.contains("openbutler daemon uninstall"),
+            "{sentence}"
+        );
     }
 
     #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
