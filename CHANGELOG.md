@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `whoami` answers who the acting connection is: the account and its
+  role on a remote door, the machine identity on the pipe, the door
+  itself, and the keys that connection holds - the host composes the
+  line, the client renders it. Pre-attach and behind the `self` key.
+
 ### Removed
 
 - `admin.create` is gone: account creation is one surface. `user.add`
@@ -60,6 +67,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   machine identity holds: the pipe skips the gate by identity, and its
   connection state now carries the same full key set the screen renders,
   so a local `status` no longer shows an empty list.
+
+- `attach` now carries the same session scope `session.list` applies:
+  a member's answer contains only the rows it owns in `savedSessions`.
+- A schedule attachment is refused for a connection that does not own
+  the schedule's persistent session, the rule the chat path already
+  applied — a member can no longer open another account's schedule
+  conversation by id.
+- The login door caps its own body at 16 KiB and refuses on length
+  before any JSON is parsed, instead of letting the unauthenticated
+  endpoint parse the router's full frame cap.
+- The first named-pipe instance claims the endpoint exclusively, so a
+  name held by another process fails the server closed instead of
+  sharing clients with it.
+- `default_inbox_path` never answers with a path outside the team
+  inbox, whatever segments a team key carries.
+- Every password write path enforces the sign-in ceiling: `create`,
+  `user.add` and the password change now refuse anything past the
+  protocol cap, so an account can no longer be created with a password
+  sign-in would reject.
+- `remove` and `disable` take their admin count inside the same write
+  transaction as the change, so concurrent admin operations serialize
+  and the last enabled admin survives; `disable` performs its account
+  update and session revocation in one transaction.
+- Session verification reads the account's state: a disabled account's
+  token stops verifying even when its session row survived a partial
+  disable.
+- Sign-in throttling is per identity: five wrong passwords shut only
+  that account's door, a successful sign-in clears only the signer's
+  own failure count, and the concurrency count is released slot by
+  slot instead of wholesale.
+- `revoke` answers for the session it was asked about: pruning expired
+  rows beside a miss no longer reads as a revoked session.
 
 ## [0.0.24] - 2026-12-05
 

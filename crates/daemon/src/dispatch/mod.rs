@@ -53,6 +53,7 @@ const RATE_LIMITED: &str = "Too many requests. Retry shortly.";
 /// only while the connection is unattached (L3303).
 const PRE_ATTACH: &[&str] = &[
     "status",
+    "whoami",
     "about.report",
     "config.report",
     "catalog.listProviders",
@@ -269,6 +270,50 @@ fn route(
         return failure(request, "This subagent session is view-only.".to_owned());
     }
     match action {
+        // Who this connection is: the host states it - the account (or
+        // the machine on the pipe), its role, the door it came through,
+        // and the keys it holds. The client renders the line; the flags
+        // add the rest.
+        "whoami" => {
+            let (line, user, role, door) = if state.remote {
+                let mut user = state.user().to_owned();
+                let mut device = String::new();
+                if let Some(entry) = state.roster_id.and_then(|id| host.clients().attachment(id)) {
+                    if !entry.user.is_empty() {
+                        user = entry.user;
+                    }
+                    device = entry.device;
+                }
+                let who = if device.is_empty() {
+                    user.clone()
+                } else {
+                    format!("{user} ({device})")
+                };
+                (
+                    format!("{who} — {} — via tcp", state.role()),
+                    user,
+                    state.role().to_owned(),
+                    "tcp",
+                )
+            } else {
+                (
+                    "machine identity — via pipe".to_owned(),
+                    String::new(),
+                    String::new(),
+                    "pipe",
+                )
+            };
+            success(
+                request,
+                json!({
+                    "line": line,
+                    "user": user,
+                    "role": role,
+                    "door": door,
+                    "keys": state.capabilities(),
+                }),
+            )
+        }
         "status" => {
             // The client states the actions it knows; a malformed list is
             // refused before the answer is built.
