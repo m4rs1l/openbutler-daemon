@@ -6,7 +6,7 @@
 //! the daemon's here, so `keys list` answers display fragments (…tails,
 //! never a key) and `keys add`/`keys remove` are the only writers — and
 //! session is the trust boundary: a signed-in remote session may write them,
-//! while the credential-free surfaces (`admin.create`, `logs.tail`,
+//! while the credential-free surfaces (`logs.tail`,
 //! `sessions.prune`) stay local-only.
 //!
 //! Keys arrive in the payload because the masked prompt runs where the

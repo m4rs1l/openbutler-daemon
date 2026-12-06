@@ -86,12 +86,9 @@ fn a_local_action_is_refused_over_a_remote_connection() {
         &host,
         &data_dir,
         &mut state,
-        &request("admin.create"),
+        &request("logs.tail"),
     ));
-    assert_eq!(
-        error,
-        "The admin account is created on the host machine only."
-    );
+    assert_eq!(error, "Log files are read on the host machine only.");
 
     let error = failure_text(dispatch::handle(
         &host,

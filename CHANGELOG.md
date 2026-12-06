@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Removed
+
+- `admin.create` is gone: account creation is one surface. `user.add`
+  creates accounts under a role, and on an empty host its first row
+  becomes the admin whatever role the payload asks for — the bootstrap
+  rule `create` enforces. The no-account message points at
+  `openbutler user add`.
+
 ### Changed
 
 - The status screen now answers with host, state, session and attached
@@ -45,6 +53,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The per-account device-session cap now counts that account's own live
+  sessions instead of the whole table: ten sessions across other
+  accounts no longer lock every new sign-in out of the host.
 - The host pipe's status screen now reports every capability key the
   machine identity holds: the pipe skips the gate by identity, and its
   connection state now carries the same full key set the screen renders,

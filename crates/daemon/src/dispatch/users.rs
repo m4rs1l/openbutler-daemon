@@ -39,14 +39,29 @@ pub fn list(data_dir: &Path) -> Result<Value, String> {
 }
 
 /// Adds an account under a role; the answer carries the host's line and
-/// the new `usr-` id, never the verifier.
+/// the new `usr-` id, never the verifier. The first account on an empty
+/// host is its admin whatever the payload asks for — an empty host needs
+/// someone who can manage it, and `create` enforces that rule.
 pub fn add(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
     let password = super::require(request.get("password"), "password", MAX_PASSWORD_LENGTH * 4)?;
     let role = super::require(request.get("role"), "role", 64)?;
-    let summary = UserStore::new(data_dir)
-        .add(&username, &password, &role)
-        .map_err(|error| error.to_string())?;
+    let store = UserStore::new(data_dir);
+    let (summary, role) = if store.is_empty().map_err(|error| error.to_string())? {
+        (
+            store
+                .create(&username, &password)
+                .map_err(|error| error.to_string())?,
+            "admin",
+        )
+    } else {
+        (
+            store
+                .add(&username, &password, &role)
+                .map_err(|error| error.to_string())?,
+            role.as_str(),
+        )
+    };
     let sentence = format!("Account {} added with the {} role.", summary.username, role);
     Ok(json!({
         "id": summary.id,

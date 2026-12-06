@@ -136,6 +136,13 @@ impl UserStore {
         })
     }
 
+    /// Whether the directory holds no account yet — the bootstrap
+    /// question `user.add` asks before it picks the first row's role.
+    pub fn is_empty(&self) -> Result<bool, AuthError> {
+        let connection = self.open()?;
+        Ok(self.count_on(&connection)? == 0)
+    }
+
     /// Whether `username` + `password` names an enabled account — and its
     /// id, which every later decision (session mint, audit, ownership)
     /// hangs from.

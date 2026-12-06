@@ -188,13 +188,13 @@ async fn a_local_action_is_refused_with_the_socket_sentence() {
     let addr = serve(&dir).await;
     let (_, body) = login(addr, "correct horse battery").await;
     let token = json(&body)["token"].as_str().unwrap().to_owned();
-    let (status, body) = call(addr, "POST", "/api/admin.create", Some(&token), None).await;
+    let (status, body) = call(addr, "POST", "/api/logs.tail", Some(&token), None).await;
     assert_eq!(status, 200, "an action refusal is an envelope");
     let answer = json(&body);
     assert_eq!(answer["ok"], false);
     assert_eq!(
         answer["error"],
-        "The admin account is created on the host machine only."
+        "Log files are read on the host machine only."
     );
 }
 

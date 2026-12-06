@@ -8,7 +8,6 @@
 //! `permissions.rs`, `schedule.rs` and `session_send.rs`.
 
 mod about;
-mod admin;
 mod approve;
 mod attach;
 mod autostart;
@@ -69,7 +68,6 @@ const PRE_ATTACH: &[&str] = &[
     "settings.setup",
     "settings.setup.review",
     "admin.backup",
-    "admin.create",
     "user.list",
     "user.add",
     "user.remove",
@@ -835,7 +833,7 @@ fn route(
         // open to a signed-in remote session: the admin account is the trust
         // boundary, so a remote admin configures the host it owns. The
         // local-only rule that remains covers identity and process control
-        // (`admin.create`, `logs.tail`, `mcp.manage` add, `sessions.prune`).
+        // (`logs.tail`, `mcp.manage` add, `sessions.prune`).
         "settings.setup" => match crate::settings::setup::handle(host, data_dir, request) {
             Ok(payload) => {
                 audit_event(data_dir, state, "audit.settings_changed", "setup", "ok", "");
@@ -948,23 +946,6 @@ fn route(
         "keys.list" => match keys::list(host) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
-        },
-        "admin.create" => match admin::create(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(data_dir, state, "audit.admin_created", "admin", "ok", "");
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.admin_created",
-                    "admin",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
         },
         // The account directory: one read that records nothing, four
         // mutations whose ok/failed line names the account that asked.
@@ -2031,7 +2012,6 @@ fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), St
 /// The copy lives here, not in the protocol: the host owns its answers.
 fn local_refusal(name: &str) -> String {
     match name {
-        "admin.create" => admin::REMOTE_REFUSAL.to_owned(),
         "logs.tail" => "Log files are read on the host machine only.".to_owned(),
         "sessions.prune" => "Session files are pruned on the host machine only.".to_owned(),
         "settings.set-listen" => {

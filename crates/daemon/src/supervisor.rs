@@ -823,12 +823,14 @@ mod tests {
 
         let dir = temp_data_dir("roundtrip");
 
-        // An admin account through the host's own dispatch.
+        // An account through the host's own dispatch (the empty store
+        // makes this first row the admin whatever role it asks for).
         let host = Host::new();
         let mut state = DispatchState::new();
-        let admin = DaemonRequest::new("t-admin", "admin.create")
+        let admin = DaemonRequest::new("t-admin", "user.add")
             .with("username", "admin")
-            .with("password", "roundtrip-secret-1");
+            .with("password", "roundtrip-secret-1")
+            .with("role", "admin");
         let answer = dispatch::handle(&host, &dir, &mut state, &admin);
         assert!(
             matches!(answer, DaemonResponse::Success { .. }),

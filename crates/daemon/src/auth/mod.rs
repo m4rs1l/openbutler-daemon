@@ -24,7 +24,7 @@ pub enum AuthError {
     Io(#[from] std::io::Error),
     /// There is no admin account yet.
     #[error(
-        "This host has no admin account yet. Create one on the host machine with: openbutler admin create"
+        "This host has no admin account yet. Create one on the host machine with: openbutler user add"
     )]
     NoAccount,
     /// Several accounts exist and the current-password form does not name one.

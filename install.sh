@@ -217,5 +217,5 @@ say "Use it right now with: $BIN/openbutlerd"
 if [ "$modify_path" = "yes" ]; then
   say "Open a new terminal (or source your profile) so openbutlerd is on PATH."
 fi
-say "Next: install the CLI from m4rs1l/openbutler-cli, then create this machine's account with: openbutler admin create <username>"
+say "Next: install the CLI from m4rs1l/openbutler-cli, then create this machine's account with: openbutler user add <username>"
 say "No connect is needed on this machine: local commands reach the daemon over its pipe."
