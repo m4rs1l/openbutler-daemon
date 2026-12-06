@@ -64,7 +64,7 @@ impl AuthService {
             return Err(LoginFailure::Invalid);
         }
         let now = now_ms();
-        let Some(permit) = self.gate.try_begin(now) else {
+        let Some(permit) = self.gate.try_begin(username, now) else {
             return Err(LoginFailure::Throttled);
         };
         let data_dir = self.data_dir.clone();

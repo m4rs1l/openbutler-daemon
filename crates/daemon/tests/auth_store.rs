@@ -12,7 +12,9 @@ use std::sync::{Arc, Barrier};
 use argon2::password_hash::PasswordHasher;
 use openbutler_daemon::auth::SESSION_TTL_MS;
 use openbutler_daemon::auth::throttle::{MAX_SIGN_IN_FAILURES, SIGN_IN_LOCK_MS};
-use openbutler_daemon::auth::{AuthError, SessionStore, SignInGate, UserStore};
+use openbutler_daemon::auth::{
+    AuthError, AuthService, LoginFailure, SessionStore, SignInGate, UserStore,
+};
 use rusqlite::Connection;
 use sha2::{Digest, Sha256};
 
@@ -577,32 +579,119 @@ fn the_session_store_caps_the_account() {
 // --- The lock ----------------------------------------------------------------
 
 #[test]
-fn the_lock_arms_after_five_failures_and_clears_on_success() {
+fn the_lock_arms_after_five_failures_on_one_identity_and_expires_on_time() {
     let gate = SignInGate::new();
     let now = 1_700_000_000_000;
 
-    assert!(!gate.is_locked(now), "a fresh gate is open");
+    assert!(!gate.is_locked("alice", now), "a fresh gate is open");
     for _ in 0..MAX_SIGN_IN_FAILURES {
-        gate.record_failure(now);
+        gate.try_begin("alice", now).expect("permit").failure();
     }
-    assert!(gate.is_locked(now), "five failures shut the door");
     assert!(
-        gate.is_locked(now + SIGN_IN_LOCK_MS - 1),
+        gate.is_locked("alice", now),
+        "five failures shut alice's door"
+    );
+    assert!(
+        gate.is_locked("alice", now + SIGN_IN_LOCK_MS - 1),
         "the door stays shut for the window"
     );
     assert!(
-        !gate.is_locked(now + SIGN_IN_LOCK_MS),
+        !gate.is_locked("alice", now + SIGN_IN_LOCK_MS),
         "the door reopens when the window ends"
     );
 
-    gate.record_success();
-    assert!(!gate.is_locked(now), "a success clears the armed lock");
+    // Another identity's success leaves alice's history alone; after
+    // the window her own counter starts fresh.
+    gate.try_begin("bob", now).expect("permit").success();
+    assert!(
+        gate.is_locked("alice", now + SIGN_IN_LOCK_MS - 1),
+        "bob's success never reopens alice's door"
+    );
+    let later = now + SIGN_IN_LOCK_MS;
     for _ in 0..(MAX_SIGN_IN_FAILURES - 1) {
-        gate.record_failure(now);
+        gate.try_begin("alice", later).expect("permit").failure();
     }
-    assert!(!gate.is_locked(now), "four fresh failures do not lock");
-    gate.record_failure(now);
-    assert!(gate.is_locked(now), "the fifth does");
+    assert!(
+        !gate.is_locked("alice", later),
+        "four fresh failures do not lock"
+    );
+    gate.try_begin("alice", later).expect("permit").failure();
+    assert!(gate.is_locked("alice", later), "the fifth does");
+}
+
+// --- Per-identity admission ---------------------------------------------------
+
+/// Five failures on one account shut only that account's door: the lock
+/// is the identity's, never the host's.
+#[tokio::test]
+async fn failures_on_one_account_do_not_lock_another() {
+    let dir = scratch("lock-identity");
+    let accounts = UserStore::new(&dir);
+    accounts
+        .create("alice", "correct horse battery")
+        .expect("alice");
+    accounts
+        .add("bob", "another adequately long password", "member")
+        .expect("bob");
+    let auth = AuthService::new(dir.clone(), SignInGate::new());
+
+    for _ in 0..MAX_SIGN_IN_FAILURES {
+        let result = auth.login("alice", "wrong password", "test").await;
+        assert!(
+            matches!(result, Err(LoginFailure::Failed)),
+            "a wrong password fails: {result:?}"
+        );
+    }
+    let locked = auth.login("alice", "correct horse battery", "test").await;
+    assert!(
+        matches!(locked, Err(LoginFailure::Throttled)),
+        "alice is locked out: {locked:?}"
+    );
+    let bob = auth
+        .login("bob", "another adequately long password", "test")
+        .await;
+    assert!(bob.is_ok(), "bob must not inherit alice's lock: {bob:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A successful sign-in clears only its own account's failure count:
+/// another account's near-lock survives it.
+#[tokio::test]
+async fn a_success_does_not_clear_another_accounts_failures() {
+    let dir = scratch("lock-success");
+    let accounts = UserStore::new(&dir);
+    accounts
+        .create("alice", "correct horse battery")
+        .expect("alice");
+    accounts
+        .add("bob", "another adequately long password", "member")
+        .expect("bob");
+    let auth = AuthService::new(dir.clone(), SignInGate::new());
+
+    for _ in 0..MAX_SIGN_IN_FAILURES - 1 {
+        let result = auth.login("alice", "wrong password", "test").await;
+        assert!(
+            matches!(result, Err(LoginFailure::Failed)),
+            "a wrong password fails: {result:?}"
+        );
+    }
+    auth.login("bob", "another adequately long password", "test")
+        .await
+        .expect("bob signs in");
+    // The fifth failure still lands on alice's own counter.
+    let fifth = auth.login("alice", "wrong password", "test").await;
+    assert!(
+        matches!(fifth, Err(LoginFailure::Failed)),
+        "the fifth failure lands: {fifth:?}"
+    );
+    let locked = auth.login("alice", "correct horse battery", "test").await;
+    assert!(
+        matches!(locked, Err(LoginFailure::Throttled)),
+        "alice's counter survived bob's success: {locked:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 // --- The multi-account foundation ---------------------------------------
