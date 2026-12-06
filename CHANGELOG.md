@@ -93,6 +93,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Session verification reads the account's state: a disabled account's
   token stops verifying even when its session row survived a partial
   disable.
+- `execute_command` scope resolves every path token the way a shell
+  groups it: an embedded `..`, a variable prefix (`$PWD`, `%CD%`) or a
+  bare parent reference no longer reads as inside the workspace, and
+  an unknown variable fails closed.
 - Sign-in throttling is per identity: five wrong passwords shut only
   that account's door, a successful sign-in clears only the signer's
   own failure count, and the concurrency count is released slot by

@@ -236,7 +236,125 @@ fn command_may_access_outside_workspace(command: &str, cwd: &Path, roots: &[Path
             }
         }
     }
+
+    // The regex layers see absolute shapes and fixed prefixes; the
+    // token pass sees everything else a shell would expand — an
+    // embedded `..`, a variable prefix, a bare parent reference.
+    for token in path_tokens(command) {
+        if token_is_outside(&token, cwd, roots) {
+            return true;
+        }
+    }
     false
+}
+
+/// The command as a shell groups it: whitespace and metacharacters
+/// separate, quotes keep words together and never survive into the
+/// token, and a backslash is an ordinary character — a path separator
+/// on Windows and a harmless fragment elsewhere.
+fn path_tokens(command: &str) -> Vec<String> {
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut quote: Option<char> = None;
+    for ch in command.chars() {
+        match quote {
+            Some(delimiter) => {
+                if ch == delimiter {
+                    quote = None;
+                } else {
+                    current.push(ch);
+                }
+            }
+            None => match ch {
+                '\'' | '"' => quote = Some(ch),
+                ch if ch.is_whitespace()
+                    || matches!(ch, '&' | '|' | ';' | '<' | '>' | '(' | ')') =>
+                {
+                    if !current.is_empty() {
+                        tokens.push(std::mem::take(&mut current));
+                    }
+                }
+                _ => current.push(ch),
+            },
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+    tokens
+}
+
+/// Whether one token names a path that lands outside every root. The
+/// answer expands what a shell would expand first: `~` is the home,
+/// `$PWD` and `%CD%` are this directory, and any other variable is an
+/// unknown value that must not read as inside.
+fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
+    let token = token.trim();
+    if token.is_empty() {
+        return false;
+    }
+    let expanded: PathBuf = if token == "~" || token.starts_with("~/") || token.starts_with("~\\") {
+        home_dir().join(&token[1..])
+    } else if token.starts_with('~') {
+        // `~someone`: another account's home is unknown from here.
+        return true;
+    } else if let Some(rest) = strip_variable(token, "$PWD") {
+        match rest {
+            None => cwd.to_path_buf(),
+            Some(rest) => cwd.join(rest),
+        }
+    } else if let Some(rest) = strip_variable(token, "%CD%") {
+        match rest {
+            None => cwd.to_path_buf(),
+            Some(rest) => cwd.join(rest),
+        }
+    } else if token.starts_with('$') || token.starts_with('%') {
+        return true;
+    } else if token.contains(['/', '\\']) || token == ".." {
+        PathBuf::from(token)
+    } else {
+        return false;
+    };
+    let joined = if expanded.is_absolute() || expanded.has_root() {
+        expanded
+    } else {
+        cwd.join(expanded)
+    };
+    // Collapse `.`/`..` first: the classifier's walk reads parents
+    // lexically, and a `..` sitting in an intermediate segment would
+    // otherwise make it give up as `Unknown`.
+    classify_trusted_path(&collapse(&joined), roots) != WorkspaceScope::Workspace
+}
+
+/// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`
+/// followed by a path separator; `None` when the token only starts
+/// with the letters (`$PWDfoo` is a different variable).
+fn strip_variable<'a>(token: &'a str, prefix: &str) -> Option<Option<&'a str>> {
+    let rest = token.strip_prefix(prefix)?;
+    if rest.is_empty() {
+        return Some(None);
+    }
+    rest.starts_with(['/', '\\']).then_some(Some(&rest[1..]))
+}
+
+/// Lexical `.`/`..` resolution over the joined path: the target may
+/// not exist yet, so the segments collapse before the classifier
+/// walks the filesystem.
+fn collapse(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for component in path.components() {
+        match component {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if !out.pop() {
+                    out.push("..");
+                }
+            }
+            other => out.push(other.as_os_str()),
+        }
+    }
+    out
 }
 
 /// `command.split(/&&|\|\||[;&|\n]/)` — the segment boundaries the cd

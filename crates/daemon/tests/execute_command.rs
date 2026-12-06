@@ -96,6 +96,48 @@ fn scope_classification_flags_the_dangerous_shapes() {
         WorkspaceScope::Outside,
         "paths escaping the workspace"
     );
+
+    // The bypass shapes: a `..` that does not start its token, a
+    // variable prefix on either platform, and a bare parent reference
+    // — none may read as inside the workspace.
+    assert_eq!(
+        classify("cat src/../../etc/passwd"),
+        WorkspaceScope::Outside,
+        "an embedded traversal"
+    );
+    assert_eq!(
+        classify("cp $PWD/../secret ./leak"),
+        WorkspaceScope::Outside,
+        "a variable-prefixed traversal"
+    );
+    assert_eq!(
+        classify("type %CD%\\..\\secret.txt"),
+        WorkspaceScope::Outside,
+        "a Windows variable-prefixed traversal"
+    );
+    assert_eq!(
+        classify("cat foo/../../../Users/Public/data.txt"),
+        WorkspaceScope::Outside,
+        "a deep relative traversal"
+    );
+    assert_eq!(
+        classify("ls .."),
+        WorkspaceScope::Outside,
+        "a bare parent reference"
+    );
+
+    // Staying inside stays automatic: plain relative files, a traversal
+    // that lands back inside, and a variable that names the workspace.
+    assert_eq!(
+        classify("cat src/main.rs"),
+        WorkspaceScope::Workspace,
+        "a plain relative file"
+    );
+    assert_eq!(
+        classify("cat a/b/../c.md"),
+        WorkspaceScope::Workspace,
+        "a traversal that lands back inside"
+    );
 }
 
 #[test]
