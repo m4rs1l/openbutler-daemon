@@ -64,7 +64,7 @@ pub async fn acquire_handover(data_dir: &Path) -> Result<StartLock, String> {
 
 /// Acquires the OS lock, waiting for a starting host when necessary.
 pub async fn acquire_with(data_dir: &Path, options: StartLockOptions) -> Result<StartLock, String> {
-    std::fs::create_dir_all(data_dir).map_err(|error| {
+    crate::config::ensure_private_dir(data_dir).map_err(|error| {
         format!(
             "Could not prepare the data directory {}: {error}",
             data_dir.display()

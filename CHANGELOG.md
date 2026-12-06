@@ -84,6 +84,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The login door caps its own body at 16 KiB and refuses on length
   before any JSON is parsed, instead of letting the unauthenticated
   endpoint parse the router's full frame cap.
+- The data and log directories are created private (`0700`) on POSIX
+  and an existing host tightens in place; log files land with `0600`,
+  so a socket or a log never sits in another user's reach while its
+  permissions catch up.
 - The first named-pipe instance claims the endpoint exclusively, so a
   name held by another process fails the server closed instead of
   sharing clients with it.

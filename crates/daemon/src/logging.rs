@@ -130,7 +130,7 @@ impl Logger {
     pub fn for_data_dir(data_dir: &Path) -> Self {
         let path = log_path(data_dir);
         if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _ = crate::config::ensure_private_dir(parent);
         }
         let writer = start_writer(path);
         let tx = writer.tx.clone();
@@ -446,7 +446,7 @@ fn start_writer(path: PathBuf) -> LogWriter {
 /// fails the caller.
 fn append_rotated(path: &Path, line: &str, rotation: Rotation) {
     if let Some(parent) = path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _ = crate::config::ensure_private_dir(parent);
     }
     let too_big = std::fs::metadata(path)
         .map(|meta| meta.len() + line.len() as u64 + 1 > rotation.max_bytes)
@@ -467,11 +467,19 @@ fn append_rotated(path: &Path, line: &str, rotation: Rotation) {
         }
     }
     use std::io::Write;
-    if let Ok(mut file) = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(path)
+    let mut options = std::fs::OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
     {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600);
+    }
+    if let Ok(mut file) = options.open(path) {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = file.set_permissions(std::fs::Permissions::from_mode(0o600));
+        }
         let _ = writeln!(file, "{line}");
     }
 }
@@ -699,6 +707,36 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn append_rotated_keeps_the_file_and_its_directory_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ob-log-mode-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let path = dir.join("daemon.log");
+        append_rotated(
+            &path,
+            "hello",
+            Rotation {
+                max_bytes: 4096,
+                keep: 1,
+            },
+        );
+        let file_mode = std::fs::metadata(&path)
+            .expect("the log file")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(file_mode, 0o600, "the log stays the account's own");
+        let dir_mode = std::fs::metadata(&dir)
+            .expect("the log directory")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(dir_mode, 0o700, "and so does its directory");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 
     fn wrapped(level: Level) -> (Logger, Arc<std::sync::Mutex<Vec<String>>>) {
         let lines = Arc::new(std::sync::Mutex::new(Vec::<String>::new()));

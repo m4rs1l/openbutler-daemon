@@ -51,6 +51,27 @@ pub fn session_scratch_root(session_id: &str) -> PathBuf {
     dir
 }
 
+/// Creates a directory only this account may enter: 0700 on POSIX, so
+/// a socket or a log inside it stays out of other users' reach during
+/// and after creation; the platform default elsewhere. An existing
+/// directory is tightened to the same mode — a host that ran under
+/// looser rules upgrades in place, best effort.
+pub fn ensure_private_dir(dir: &Path) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+        let mut builder = std::fs::DirBuilder::new();
+        builder.mode(0o700);
+        builder.create_all(dir)?;
+        let _ = std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700));
+        Ok(())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::create_dir_all(dir)
+    }
+}
+
 fn default_data_dir() -> PathBuf {
     #[cfg(windows)]
     {
@@ -175,6 +196,25 @@ mod tests {
             PathBuf::from("node"),
             "a source build has no runtime beside it"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_private_directory_is_0700_and_tightens_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = std::env::temp_dir().join(format!("ob-private-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        // A directory that already exists under loose rules upgrades.
+        std::fs::create_dir_all(&dir).expect("a loose directory");
+        std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).expect("loose mode");
+        super::ensure_private_dir(&dir).expect("private");
+        let mode = std::fs::metadata(&dir)
+            .expect("metadata")
+            .permissions()
+            .mode()
+            & 0o777;
+        assert_eq!(mode, 0o700, "the data directory is the account's own");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
