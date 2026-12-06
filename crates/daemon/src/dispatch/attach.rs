@@ -176,6 +176,13 @@ fn attach_session(
     // The connection's binding (L3461: bindingKey = workspace.root):
     // the key the response hands out and every later action must echo.
     state.binding_key = workspace_root.clone();
+    // The picker rides the answer, so it takes the same scope
+    // `session.list` applies: a member's attach carries only its rows.
+    let mut saved_sessions =
+        state::list_sessions(data_dir, &WorkspaceFilter::Any).unwrap_or_default();
+    if let Some(ids) = super::owned_session_ids(data_dir, state) {
+        saved_sessions.retain(|summary| ids.contains(&summary.id));
+    }
     let result = AttachResult {
         host_entry: std::env::current_exe()
             .ok()
@@ -186,7 +193,7 @@ fn attach_session(
         client_kind: Some(client_kind),
         snapshot: snapshot.clone(),
         runtime: runtime.clone(),
-        saved_sessions: state::list_sessions(data_dir, &WorkspaceFilter::Any).unwrap_or_default(),
+        saved_sessions,
     };
     if let Some(sink) = state.sink.clone() {
         let baseline = crate::agent::events::PublishSnapshot {
@@ -306,6 +313,15 @@ fn attach_non_chat(
                 crate::ledger::LedgerWriter::open(data_dir).map_err(|error| error.to_string())?;
             crate::schedule::pump::persistent_session_id(&writer, data_dir, schedule)?
         };
+        // Ownership scope on the schedule path, the same rule the chat
+        // path applies: a connection scoped to its own sessions never
+        // reaches a schedule's conversation, and the record creation
+        // below stays out of its hands.
+        if let Some(ids) = super::owned_session_ids(data_dir, state)
+            && !ids.contains(&session_id)
+        {
+            return Err(super::SESSION_NOT_YOURS.to_owned());
+        }
         // The record opens on first use exactly as the runner creates it
         // (pump.rs): same helper, same workspace, same hidden shape —
         // whichever side arrives first writes the same record.

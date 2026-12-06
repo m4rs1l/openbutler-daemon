@@ -174,6 +174,77 @@ fn a_member_cannot_load_or_attach_a_session_it_does_not_own() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The attach answer carries the picker too: `session.list` is scoped,
+/// so the same rows must not ride along unscoped in `savedSessions`.
+#[test]
+fn a_member_attaches_with_only_its_own_picker() {
+    let dir = temp_data_dir("scope-attach-picker");
+    let (_admin_id, own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    let request = DaemonRequest::new("r1", "attach").with("chatSessionId", json!(own));
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("the member attaches its own session");
+    };
+    let saved: Vec<String> = result["savedSessions"]
+        .as_array()
+        .expect("the answer carries the picker")
+        .iter()
+        .map(|row| row["id"].as_str().expect("an id").to_owned())
+        .collect();
+    assert!(
+        saved.contains(&own),
+        "the member keeps its own session: {saved:?}"
+    );
+    assert!(
+        !saved.contains(&theirs),
+        "a foreign session must not ride the attach answer: {saved:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The schedule ladder opens the schedule's persistent session; a
+/// member that cannot manage schedules must not reach that conversation.
+#[test]
+fn a_member_cannot_attach_a_schedule_session() {
+    let dir = temp_data_dir("scope-sched");
+    fixture(&dir);
+    let workspace = dir.join("ws-sched");
+    std::fs::create_dir_all(&workspace).unwrap();
+    openbutler_daemon::state::schedules::save(
+        &dir,
+        &[openbutler_daemon::state::schedules::ScheduleState {
+            id: "sched-1".to_owned(),
+            name: "Scoped schedule".to_owned(),
+            enabled: true,
+            workspace_root: workspace.to_string_lossy().into_owned(),
+            origin_session_id: String::new(),
+            instruction: "Report the result.".to_owned(),
+            trigger: openbutler_daemon::state::schedules::ScheduleTrigger {
+                adapter: "interval".to_owned(),
+                options: json!({ "everySeconds": 3600 }),
+            },
+        }],
+    )
+    .expect("schedule store write");
+    let host = Host::new();
+
+    let mut state = signed_in(&dir, "usr-MEMBER0001");
+    let request = DaemonRequest::new("r1", "attach")
+        .with("scheduleId", json!("sched-1"))
+        .with("workspaceRoot", json!(workspace.to_string_lossy()));
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Failure { error, .. } = response else {
+        panic!("the member must not attach a schedule session");
+    };
+    assert_eq!(error, NOT_YOURS);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn the_admin_keeps_the_whole_picker() {
     let dir = temp_data_dir("scope-admin");
