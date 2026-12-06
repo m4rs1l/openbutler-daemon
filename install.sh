@@ -125,7 +125,11 @@ download() { # url, output
   curl -fsSL -o "$2" "$1" &
   pid=$!
   while kill -0 "$pid" 2>/dev/null; do
-    size="$(wc -c < "$2" 2>/dev/null || printf '0')"
+    # The file appears only once curl opens it; reading before that is a
+    # shell redirection error (`cannot open`), not wc's, so the guard has
+    # to run first. The fallback still covers a wc failure on a real file.
+    size=0
+    [ -f "$2" ] && size="$(wc -c < "$2" 2>/dev/null || printf '0')"
     percent=0
     if [ -n "$total" ] && [ "$total" -gt 0 ] 2>/dev/null; then
       percent=$((size * 100 / total))
@@ -209,7 +213,9 @@ if [ "$modify_path" = "yes" ]; then
 fi
 
 say "openbutlerd $version installed at $BIN/$APP"
+say "Use it right now with: $BIN/openbutlerd"
 if [ "$modify_path" = "yes" ]; then
-  say "Restart the terminal (or source your profile) so the updated PATH applies."
+  say "Open a new terminal (or source your profile) so openbutlerd is on PATH."
 fi
-say "Next: install the CLI from m4rs1l/openbutler-cli, then create the account with: openbutler admin create <username>"
+say "Next: install the CLI from m4rs1l/openbutler-cli, then create this machine's account with: openbutler admin create <username>"
+say "No connect is needed on this machine: local commands reach the daemon over its pipe."
