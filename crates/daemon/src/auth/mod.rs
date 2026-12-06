@@ -71,6 +71,11 @@ pub enum AuthError {
     /// The password is under the floor.
     #[error("The password needs at least 8 characters.")]
     PasswordTooShort,
+    #[error(
+        "The password needs at most {} characters.",
+        openbutler_protocol::constants::MAX_PASSWORD_LENGTH
+    )]
+    PasswordTooLong,
     /// The current password of `admin passwd` did not match.
     #[error("That is not the current admin password.")]
     WrongPassword,

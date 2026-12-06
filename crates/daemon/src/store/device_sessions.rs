@@ -161,6 +161,26 @@ impl SessionStore {
                 .map_err(|error| self.database_error(error))?;
             return Ok(None);
         };
+        // The account itself must still be live: a disabled or removed
+        // account keeps no valid session even when its session row
+        // survived the disable. Legacy rows without an account link
+        // predate per-account sessions and carry no state to check.
+        if !session.user_id.is_empty() {
+            let enabled: Option<i64> = transaction
+                .query_row(
+                    "SELECT enabled FROM users WHERE id = ?1",
+                    [&session.user_id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|error| self.database_error(error))?;
+            if enabled != Some(1) {
+                transaction
+                    .commit()
+                    .map_err(|error| self.database_error(error))?;
+                return Ok(None);
+            }
+        }
         if let Some(record) = records.iter().find(|record| record.id == session.id)
             && now_ms.saturating_sub(record.last_seen_at_ms) >= LAST_SEEN_REFRESH_MS
         {
@@ -252,22 +272,27 @@ impl SessionStore {
         Ok(device.unwrap_or_default())
     }
 
-    /// Removes one session and prunes expired records.
+    /// Removes one session and prunes expired records. The answer is
+    /// about the session asked for: expired-row cleanup beside a miss
+    /// never reads as a revoked session.
     pub fn revoke(&self, id: &str, now_ms: u64) -> Result<bool, AuthError> {
         let mut connection = self.open()?;
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|error| self.database_error(error))?;
-        let changed = transaction
+        let removed = transaction
+            .execute("DELETE FROM device_sessions WHERE id = ?1", [id])
+            .map_err(|error| self.database_error(error))?;
+        transaction
             .execute(
-                "DELETE FROM device_sessions WHERE id = ? OR expires_at_ms <= ?",
-                params![id, self.db_timestamp(now_ms)?],
+                "DELETE FROM device_sessions WHERE expires_at_ms <= ?1",
+                [self.db_timestamp(now_ms)?],
             )
             .map_err(|error| self.database_error(error))?;
         transaction
             .commit()
             .map_err(|error| self.database_error(error))?;
-        Ok(changed > 0)
+        Ok(removed > 0)
     }
 
     /// Revokes every device session.

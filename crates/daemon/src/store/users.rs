@@ -19,9 +19,9 @@ use std::path::{Path, PathBuf};
 use argon2::Argon2;
 use argon2::password_hash::phc::PasswordHash;
 use argon2::password_hash::{PasswordHasher, PasswordVerifier};
-use openbutler_protocol::constants::MAX_USERNAME_LENGTH;
+use openbutler_protocol::constants::{MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH};
 use openbutler_protocol::envelope::js_length;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
 use super::device_sessions::SessionStore;
@@ -114,6 +114,9 @@ impl UserStore {
         if js_length(password) < MIN_PASSWORD_LENGTH {
             return Err(AuthError::PasswordTooShort);
         }
+        if js_length(password) > MAX_PASSWORD_LENGTH {
+            return Err(AuthError::PasswordTooLong);
+        }
         let connection = self.open()?;
         if self.count_on(&connection)? > 0 {
             return Err(AuthError::AccountExists);
@@ -201,6 +204,9 @@ impl UserStore {
         }
         if js_length(next) < MIN_PASSWORD_LENGTH {
             return Err(AuthError::PasswordTooShort);
+        }
+        if js_length(next) > MAX_PASSWORD_LENGTH {
+            return Err(AuthError::PasswordTooLong);
         }
         let (id, hash): (String, String) = connection
             .query_row(
@@ -380,6 +386,9 @@ impl UserStore {
         if js_length(password) < MIN_PASSWORD_LENGTH {
             return Err(AuthError::PasswordTooShort);
         }
+        if js_length(password) > MAX_PASSWORD_LENGTH {
+            return Err(AuthError::PasswordTooLong);
+        }
         let connection = self.open()?;
         let id = crate::id::USER.mint();
         let stamp = creation_stamp();
@@ -440,19 +449,27 @@ impl UserStore {
         if target == requester_user_id {
             return Err(AuthError::SelfRemoval);
         }
+        // One write transaction holds the count and the deletes: a
+        // concurrent removal sees this one's result instead of the same
+        // pre-removal picture, and only a live admin counts — the rule
+        // `disable` applies, so removing the last enabled admin is
+        // refused even when a disabled admin exists.
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
         if role == "admin" {
-            let admins: i64 = connection
+            let admins: i64 = transaction
                 .query_row(
-                    "SELECT COUNT(*) FROM users WHERE role = 'admin'",
-                    [],
+                    "SELECT COUNT(*) FROM users
+                     WHERE role = 'admin' AND enabled = 1 AND id != ?1",
+                    [&target],
                     |row| row.get(0),
                 )
                 .map_err(db_error)?;
-            if admins <= 1 {
+            if admins < 1 {
                 return Err(AuthError::LastAdminRemoval);
             }
         }
-        let transaction = connection.transaction().map_err(db_error)?;
         transaction
             .execute("DELETE FROM session_owners WHERE user_id = ?1", [&target])
             .map_err(db_error)?;
@@ -469,10 +486,17 @@ impl UserStore {
     /// Signs an account off: sign-in stops and every device session it
     /// holds is revoked in the same call. The last enabled admin survives.
     pub fn disable(&self, username: &str) -> Result<(), AuthError> {
-        let connection = self.open()?;
+        let mut connection = self.open()?;
         let (target, role) = self.identity(&connection, username)?;
+        // The count, the sign-off and the session revocation share one
+        // write transaction: a concurrent admin operation sees this
+        // one's result, and a partial disable — account off, sessions
+        // still live — cannot exist.
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(db_error)?;
         if role == "admin" {
-            let enabled: i64 = connection
+            let enabled: i64 = transaction
                 .query_row(
                     "SELECT COUNT(*) FROM users WHERE role = 'admin' AND enabled = 1",
                     [],
@@ -483,15 +507,16 @@ impl UserStore {
                 return Err(AuthError::LastAdminDisable);
             }
         }
-        connection
+        transaction
             .execute(
                 "UPDATE users SET enabled = 0, updated_at = ?2 WHERE id = ?1",
                 params![target, creation_stamp()],
             )
             .map_err(db_error)?;
-        connection
+        transaction
             .execute("DELETE FROM device_sessions WHERE user_id = ?1", [&target])
             .map_err(db_error)?;
+        transaction.commit().map_err(db_error)?;
         Ok(())
     }
 

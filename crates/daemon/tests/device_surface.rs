@@ -328,3 +328,60 @@ fn the_session_scope_follows_the_key_not_the_role_name() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A disabled account keeps no valid session even when its session row
+/// survived — the window between a disable's two writes must fail
+/// closed at verification, not only at the delete.
+#[test]
+fn verification_fails_for_a_disabled_account_whose_session_row_survived() {
+    let dir = temp_data_dir("device-disabled");
+    let admin = UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row");
+    let store = SessionStore::new(&dir);
+    let issued = store.mint(&admin.id, "PHONE", now_ms()).expect("session");
+
+    // The partial state a crash between the two writes leaves behind.
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    connection
+        .execute("UPDATE users SET enabled = 0 WHERE id = ?1", [&admin.id])
+        .unwrap();
+    drop(connection);
+
+    let found = store
+        .verify(&issued.token, now_ms())
+        .expect("the store answers");
+    assert!(
+        found.is_none(),
+        "a disabled account's token must not verify"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `revoke` answers for the id it was asked about: pruning expired
+/// rows beside a miss must not read as a revoked session.
+#[test]
+fn revoke_answers_false_when_only_expired_rows_were_cleaned() {
+    let dir = temp_data_dir("device-revoke-expired");
+    let store = SessionStore::new(&dir);
+    let stamp = now_ms();
+    store
+        .mint("usr-EXPIRED0001", "OLD-PHONE", stamp)
+        .expect("a row to expire");
+
+    // Past the row's thirty-day lifetime, so the cleanup clause matches.
+    let later = stamp + 31 * 24 * 60 * 60 * 1000;
+    let revoked = store
+        .revoke("no-such-session", later)
+        .expect("the store answers");
+    assert!(!revoked, "only expired rows were cleaned");
+
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    let rows: i64 = connection
+        .query_row("SELECT COUNT(*) FROM device_sessions", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(rows, 0, "the expired row is still cleaned up");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

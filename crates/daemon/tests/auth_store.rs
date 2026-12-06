@@ -30,6 +30,22 @@ fn hex(bytes: &[u8]) -> String {
 /// The account id pure session tests mint under (no store involved).
 const TEST_USER: &str = "usr-TEST00001";
 
+/// The account row `TEST_USER` names: verification reads the account's
+/// state now, so a pure session fixture carries a live account too.
+fn ensure_test_user(dir: &std::path::Path) {
+    let connection = Connection::open(dir.join("openbutler.db")).expect("database");
+    connection
+        .execute(
+            "INSERT OR IGNORE INTO users
+             (id, username, password_hash, role, enabled, created_at, updated_at)
+             VALUES (?1, 'fixture', 'placeholder-not-a-verifier', 'member', 1,
+                     '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z')",
+            [TEST_USER],
+        )
+        .expect("the fixture account row");
+    drop(connection);
+}
+
 // --- Account -----------------------------------------------------------------
 
 #[test]
@@ -223,6 +239,7 @@ fn a_session_mints_verifies_and_revokes() {
         "the token keeps its prefix"
     );
     assert_eq!(issued.expires_at_ms, now + SESSION_TTL_MS);
+    ensure_test_user(&dir);
     assert_eq!(
         store.verify(&issued.token, now).unwrap().as_deref(),
         Some(issued.id.as_str()),
@@ -384,6 +401,7 @@ fn verification_details_and_revoke_all_cover_every_device() {
     let now = 1_700_000_000_000;
     let laptop = store.mint(TEST_USER, "laptop", now).expect("laptop");
     let phone = store.mint(TEST_USER, "phone", now).expect("phone");
+    ensure_test_user(&dir);
 
     let details = store
         .verify_details(&laptop.token, now)
@@ -421,6 +439,7 @@ fn concurrent_store_instances_preserve_mints_verifies_and_revokes() {
         .collect();
     let store = SessionStore::new(&dir);
     assert_eq!(store.list(now).expect("list").len(), 10);
+    ensure_test_user(&dir);
     for session in &issued {
         assert_eq!(
             store

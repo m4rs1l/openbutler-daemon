@@ -343,3 +343,66 @@ fn a_member_is_refused_the_account_surface() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The store's own password ceiling: sign-in refuses anything past the
+/// protocol cap, so every write path must refuse it too — an account
+/// that can never sign in must not become creatable.
+#[test]
+fn every_password_write_path_enforces_the_upper_bound() {
+    let dir = temp_data_dir("password-ceiling");
+    let store = UserStore::new(&dir);
+    let too_long = "x".repeat(openbutler_protocol::constants::MAX_PASSWORD_LENGTH + 1);
+    let ceiling = "The password needs at most 1024 characters.";
+
+    let error = store
+        .create("owner", &too_long)
+        .expect_err("create must refuse a password sign-in would reject");
+    assert_eq!(error.to_string(), ceiling);
+
+    store
+        .create("owner", "correct horse battery")
+        .expect("the real bootstrap");
+    let error = store
+        .add("member", &too_long, "member")
+        .expect_err("add must refuse a password sign-in would reject");
+    assert_eq!(error.to_string(), ceiling);
+
+    let error = store
+        .change_password("correct horse battery", &too_long)
+        .expect_err("change_password must refuse a password sign-in would reject");
+    assert_eq!(error.to_string(), ceiling);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `remove` keeps a live admin on the host: with one enabled admin and
+/// one disabled, taking the enabled one away would leave no account
+/// that can sign in as admin.
+#[test]
+fn removing_the_last_enabled_admin_is_refused_when_a_disabled_admin_exists() {
+    let dir = temp_data_dir("last-enabled-admin");
+    let store = UserStore::new(&dir);
+    store
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap");
+    store
+        .add("second", "another adequately long password", "admin")
+        .expect("a second admin");
+    let second_id = store
+        .verify("second", "another adequately long password")
+        .unwrap()
+        .expect("the second account");
+    store
+        .disable("second")
+        .expect("two enabled admins, so this passes");
+
+    let error = store
+        .remove(&second_id, "owner")
+        .expect_err("the last enabled admin must survive");
+    assert_eq!(
+        error.to_string(),
+        "The last admin account cannot be removed."
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
