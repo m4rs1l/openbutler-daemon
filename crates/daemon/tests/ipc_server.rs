@@ -162,6 +162,38 @@ async fn status_reports_this_process_over_the_wire() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
+// --- Endpoint exclusivity ---------------------------------------------------
+
+/// The first pipe instance claims the name exclusively: a held name must
+/// fail the server closed instead of splitting clients with a squatter.
+#[cfg(windows)]
+#[tokio::test]
+async fn a_held_pipe_name_fails_the_server_closed() {
+    let data_dir = temp_data_dir("ipc-squat");
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let _squatter = tokio::net::windows::named_pipe::ServerOptions::new()
+        .create(endpoint.socket_name())
+        .expect("the squatter holds the name");
+
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(
+        served.is_finished(),
+        "the server must refuse to run beside a held name"
+    );
+    let outcome = served.await.expect("the task answers");
+    assert!(outcome.is_err(), "the refusal is an error, not a split");
+    assert!(!host.is_ready(), "a held name never reads as ready");
+
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 // --- session.list ------------------------------------------------------------
 
 #[tokio::test]

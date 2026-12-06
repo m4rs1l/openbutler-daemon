@@ -48,8 +48,10 @@ pub async fn serve(
     // shutdown branch are identical on both sides.
     #[cfg(windows)]
     {
+        let mut first = true;
         loop {
-            let server = bind(&endpoint)?;
+            let server = bind(&endpoint, first)?;
+            first = false;
             host.mark_ready();
             // `NamedPipeServer::connect` is the accept-equivalent: it waits
             // for a client. The future owns the instance so the branch can
@@ -109,13 +111,17 @@ pub async fn serve(
 }
 
 /// Binds one listener instance for the endpoint (platform transport lives
-/// in this function only).
+/// in this function only). The first Windows instance claims the name
+/// exclusively: a squatter holding it fails the server closed instead of
+/// sharing clients with it. Later instances of this same server need the
+/// name open and must not carry the claim.
 #[cfg(windows)]
 fn bind(
     endpoint: &ResolvedEndpoint,
+    first: bool,
 ) -> std::io::Result<tokio::net::windows::named_pipe::NamedPipeServer> {
     tokio::net::windows::named_pipe::ServerOptions::new()
-        .first_pipe_instance(false)
+        .first_pipe_instance(first)
         .create(endpoint.socket_name())
 }
 
