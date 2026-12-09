@@ -295,3 +295,30 @@ fn the_first_read_backfills_an_unguarded_database() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_timestamp_outside_the_range_reports_the_database_path() {
+    let dir = temp_data_dir("ws-bad-time");
+    let store = WorkspaceStore::new(&dir);
+    let error = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/x",
+            u64::MAX,
+        )
+        .expect_err("a timestamp beyond i64 must fail");
+    match error {
+        openbutler_daemon::auth::AuthError::SessionStoreDatabase { path, message } => {
+            assert!(
+                path.ends_with("openbutler.db"),
+                "the real database path, not a table name: {path}"
+            );
+            assert!(message.contains("timestamp"), "{message}");
+        }
+        other => panic!("a store database error was expected: {other:?}"),
+    }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -15,14 +15,22 @@ use crate::ledger;
 /// the process died the first time (the `device_sessions_migrated` pattern).
 const MIGRATION_KEY: &str = "workspaces_migrated";
 
-/// One workspace an attachment can bind to.
+/// One registered record's fields; the id is what an attachment binds
+/// to, the owner is the account (empty for the machine identity), and
+/// the rest describe where and how the root runs.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceRecord {
+    /// The record id (`wsk-…`), the key an attachment binds to.
     pub id: String,
+    /// The owning account; the empty owner is the machine identity.
     pub owner: String,
+    /// Where this root's tool calls execute.
     pub host: ExecutionHost,
+    /// How the root came to exist.
     pub kind: WorkspaceKind,
+    /// The root directory as stored.
     pub root: String,
+    /// Creation stamp in epoch milliseconds.
     pub created_at_ms: i64,
 }
 
@@ -31,8 +39,9 @@ pub struct WorkspaceStore {
     data_dir: PathBuf,
 }
 
-/// The wire spelling of the host, the same authority as the protocol's
-/// serde renames (pinned by the protocol's workspace view tests).
+/// The database encoding of the host: `host_str` writes what
+/// `parse_host` reads, and this text never reaches the wire — the
+/// protocol's serde renames own that spelling, pinned on their side.
 fn host_str(host: ExecutionHost) -> &'static str {
     match host {
         ExecutionHost::Client => "client",
@@ -47,28 +56,22 @@ fn kind_str(kind: WorkspaceKind) -> &'static str {
     }
 }
 
-/// A stored row's host/kind text decoded; a corrupt value is a store error,
-/// never a silent default.
-fn parse_host(text: &str) -> Result<ExecutionHost, AuthError> {
+/// A stored row's host/kind text decoded; a corrupt value fails the
+/// query that carried it, and that query site names the real database
+/// path — never a silent default, never a table name in a path field.
+fn parse_host(text: &str) -> Result<ExecutionHost, String> {
     match text {
         "client" => Ok(ExecutionHost::Client),
         "container" => Ok(ExecutionHost::Container),
-        other => Err(corrupt(&format!("unknown host `{other}`"))),
+        other => Err(format!("unknown host `{other}`")),
     }
 }
 
-fn parse_kind(text: &str) -> Result<WorkspaceKind, AuthError> {
+fn parse_kind(text: &str) -> Result<WorkspaceKind, String> {
     match text {
         "selected" => Ok(WorkspaceKind::Selected),
         "scratch" => Ok(WorkspaceKind::Scratch),
-        other => Err(corrupt(&format!("unknown kind `{other}`"))),
-    }
-}
-
-fn corrupt(message: &str) -> AuthError {
-    AuthError::SessionStoreDatabase {
-        path: String::from("workspaces"),
-        message: message.to_owned(),
+        other => Err(format!("unknown kind `{other}`")),
     }
 }
 
@@ -85,18 +88,18 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
     Ok(WorkspaceRecord {
         id: row.get(0)?,
         owner: row.get(1)?,
-        host: parse_host(&host).map_err(|error| {
+        host: parse_host(&host).map_err(|message| {
             rusqlite::Error::FromSqlConversionFailure(
                 2,
                 rusqlite::types::Type::Text,
-                Box::new(std::io::Error::other(error.to_string())),
+                Box::new(std::io::Error::other(message)),
             )
         })?,
-        kind: parse_kind(&kind).map_err(|error| {
+        kind: parse_kind(&kind).map_err(|message| {
             rusqlite::Error::FromSqlConversionFailure(
                 3,
                 rusqlite::types::Type::Text,
-                Box::new(std::io::Error::other(error.to_string())),
+                Box::new(std::io::Error::other(message)),
             )
         })?,
         root: row.get(4)?,
@@ -252,8 +255,12 @@ impl WorkspaceStore {
         root: &str,
         now_ms: u64,
     ) -> Result<WorkspaceRecord, AuthError> {
-        let now = i64::try_from(now_ms)
-            .map_err(|_| corrupt("workspace timestamp is outside the database range"))?;
+        let now = i64::try_from(now_ms).map_err(|_| {
+            database_error(
+                &self.data_dir,
+                "workspace timestamp is outside the database range",
+            )
+        })?;
         let mut connection = self.open()?;
         // One transaction: the insert and its read-back are a single
         // unit, the write discipline every store here follows, so a
