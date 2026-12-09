@@ -19,9 +19,20 @@ use crate::sandbox::{
     labels,
 };
 
-/// The host tree every account's container binds: `<data>/sandbox/<id>`.
+/// The host tree every account's container binds: a sibling of the
+/// state directory (`<state>-sandbox`), never a child of it - the
+/// state directory never mounts, and validate refuses a sandbox
+/// rooted inside the state tree as a mis-installation (the spec
+/// tests pin both sides).
 pub fn account_tree(data_dir: &Path) -> PathBuf {
-    data_dir.join("sandbox")
+    let Some(name) = data_dir.file_name() else {
+        return data_dir.join("openbutler-sandbox");
+    };
+    let mut suffixed = name.to_os_string();
+    suffixed.push("-sandbox");
+    let mut sibling = data_dir.to_path_buf();
+    sibling.set_file_name(suffixed);
+    sibling
 }
 
 /// The agent's own root inside that tree, where its workspaces live.

@@ -17,6 +17,26 @@ fn seed_tree(dir: &std::path::Path, account_id: &str) -> std::path::PathBuf {
     tree
 }
 
+/// The sandbox root is a sibling of the state directory, never a
+/// child of it: the state directory never mounts, and validate
+/// refuses a sandbox rooted inside the state tree as a
+/// mis-installation (the spec pins both sides).
+#[test]
+fn the_sandbox_root_is_a_sibling_of_the_state_directory() {
+    let dir = temp_data_dir("lifecycle-root");
+    let tree = account_tree(&dir);
+    assert!(
+        !tree.starts_with(&dir),
+        "the state directory never holds the sandbox: {tree:?}"
+    );
+    assert_eq!(
+        tree.file_name().unwrap().to_string_lossy(),
+        format!("{}-sandbox", dir.file_name().unwrap().to_string_lossy()),
+        "the sibling keeps the state directory's name"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Remove deletes fundamentally: the account's tree is account data
 /// and goes on every install shape, even when the engine cannot
 /// answer. Before this, a native install returned before touching
