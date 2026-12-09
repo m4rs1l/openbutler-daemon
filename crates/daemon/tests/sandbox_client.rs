@@ -51,7 +51,7 @@ fn the_frames_are_pinned() {
     assert_eq!(
         knock_frame(),
         format!(
-            r#"{{"version":{},"id":"sandbox-knock","action":"auth","token":""}}"#,
+            r#"{{"version":{},"id":"sandbox-knock","action":"auth","token":"local"}}"#,
             openbutler_protocol::DAEMON_PROTOCOL_VERSION
         ),
         "the knock shape is the admission contract"

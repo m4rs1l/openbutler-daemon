@@ -859,18 +859,15 @@ mod tests {
 
     /// The machine's own door: loopback admits without a session - the
     /// peer address is the identity, the same trust the host pipe carries.
-    /// A remote peer with the same empty token is refused unchanged.
+    /// A remote peer with the same marker is refused unchanged. The
+    /// frame is the client's own `knock_frame()`, so the client and
+    /// this admission test can never drift apart again (an empty token
+    /// does not classify as `auth` and the real knock was refused).
     #[tokio::test]
     async fn loopback_admits_the_machine_and_a_remote_peer_still_authenticates() {
         let dir = temp_data_dir("loopback");
         let auth = AuthService::new(dir.clone(), crate::auth::SignInGate::default());
-        let frame = serde_json::to_vec(&serde_json::json!({
-            "version": openbutler_protocol::DAEMON_PROTOCOL_VERSION,
-            "id": "a1",
-            "action": "auth",
-            "token": "local",
-        }))
-        .unwrap();
+        let frame = crate::sandbox::client::knock_frame().into_bytes();
 
         match admit(&auth, &frame, &dir, true).await {
             Admitted::Ok { identity, .. } => {

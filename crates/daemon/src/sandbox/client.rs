@@ -123,14 +123,18 @@ impl SandboxClient {
 }
 
 /// The loopback admission frame: the peer address is the identity, so
-/// the knock carries an empty token. Pinned byte-for-byte by the client
-/// tests - the plane's admission parser reads exactly this shape.
+/// the knock carries the marker `local` instead of a secret. The
+/// marker must be non-empty - the admission classifier only reads an
+/// `auth` frame whose token has at least one character, and the
+/// loopback arm never verifies the value (the same marker
+/// `connect_local_plane` presents). Pinned byte-for-byte by the
+/// client tests.
 pub fn knock_frame() -> String {
     serde_json::json!({
         "version": DAEMON_PROTOCOL_VERSION,
         "id": "sandbox-knock",
         "action": "auth",
-        "token": "",
+        "token": "local",
     })
     .to_string()
 }
