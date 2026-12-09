@@ -104,11 +104,16 @@ pub fn ensure_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
         serde_json::json!({ "Disabled": null }),
     );
     // Idempotent on the plane's side too (409 is the reuse path), so a
-    // retried create is never a failure.
+    // retried create is never a failure. The container exists AND runs
+    // from this moment (owner hard rule: never on first use) - a
+    // created-but-stopped box is not a sandbox the agent can use.
     client
         .sandbox_op_sync(payload)
+        .map_err(|error| lifecycle_error("create", account_id, error))?;
+    client
+        .sandbox_op_sync(op_payload("start", account_id))
         .map(|_| ())
-        .map_err(|error| lifecycle_error("create", account_id, error))
+        .map_err(|error| lifecycle_error("start", account_id, error))
 }
 
 /// The account was removed: its container and tree go with it. The

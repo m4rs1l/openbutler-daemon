@@ -81,6 +81,10 @@ async fn the_real_round_trip_when_docker_is_asked_for() {
         let _ = std::fs::remove_dir_all(&root);
         return;
     }
+    // The account's box exists and runs from this moment (the owner's
+    // cold-start rule): start it, then the round trip inspects it.
+    transport.start(&create.name).await.expect("start");
+
     let info = transport.inspect(&create.name).await.expect("inspect");
     assert!(info.contains(&create.name), "inspect names the container");
 
