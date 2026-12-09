@@ -113,6 +113,51 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
 }
 
 impl WorkspaceStore {
+    /// Stamps the informed-root-warning ack on one of the caller's own
+    /// records (owner-scoped: a foreign workspace is not this call's to
+    /// acknowledge). Idempotent: a second ack keeps the first stamp.
+    pub fn acknowledge_root_warning(
+        &self,
+        id: &str,
+        owner: &str,
+        now_ms: i64,
+    ) -> Result<(), AuthError> {
+        let connection = self.open()?;
+        let updated = connection
+            .execute(
+                "UPDATE workspaces SET root_warning_acknowledged_at = ?3
+                 WHERE id = ?1 AND owner = ?2
+                   AND root_warning_acknowledged_at IS NULL",
+                params![id, owner, now_ms],
+            )
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        if updated == 0 {
+            // Either the ack already stands (idempotent no-op) or the
+            // record is someone else's (refused): the row decides.
+            let owner_of_record: Option<String> = connection
+                .query_row("SELECT owner FROM workspaces WHERE id = ?1", [id], |row| {
+                    row.get(0)
+                })
+                .optional()
+                .map_err(|error| database_error(&self.data_dir, error))?;
+            match owner_of_record {
+                None => {
+                    return Err(AuthError::SessionStoreDatabase {
+                        path: ledger::db_path(&self.data_dir).display().to_string(),
+                        message: "no such workspace".to_owned(),
+                    });
+                }
+                Some(owner_of_record) if owner_of_record != owner => {
+                    return Err(AuthError::SessionStoreDatabase {
+                        path: ledger::db_path(&self.data_dir).display().to_string(),
+                        message: "not this account's workspace".to_owned(),
+                    });
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
     /// The store lives beside the rest of the data directory.
     pub fn new(data_dir: &Path) -> Self {
         Self {

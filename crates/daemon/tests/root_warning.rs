@@ -50,9 +50,66 @@ fn a_trailing_slash_is_the_same_root() {
     assert!(needs_root_warning(Path::new("/\\")));
 }
 
-/// The sentence rides the attach answer only for an unacknowledged
-/// warning root; the view's ack field is the single switch (spec: once
-/// per root, never blocking).
+/// The ack lives on the record: owner-scoped, idempotent, and a
+/// foreign workspace is not this call's to acknowledge (plan task 3).
+#[test]
+fn the_ack_is_owner_scoped_and_idempotent() {
+    use openbutler_daemon::WorkspaceStore;
+    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
+
+    let dir = std::env::temp_dir().join(format!("ob-ack-test-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let store = WorkspaceStore::new(&dir);
+    let record = store
+        .upsert(
+            "usr-owner",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "C:\\work\\project",
+            1_700_000_000_000,
+        )
+        .expect("record");
+
+    // The owner acks once; a second ack keeps the first stamp.
+    store
+        .acknowledge_root_warning(&record.id, "usr-owner", 1_700_000_001_000)
+        .expect("owner acks");
+    store
+        .acknowledge_root_warning(&record.id, "usr-owner", 1_700_000_002_000)
+        .expect("a second ack is a no-op");
+    let acked = store.get(&record.id).expect("read").expect("row");
+    assert_eq!(
+        acked.root_warning_acknowledged_at,
+        Some(1_700_000_001_000),
+        "the first stamp stands"
+    );
+
+    // Another account cannot acknowledge this workspace.
+    let error = store
+        .acknowledge_root_warning(&record.id, "usr-other", 1_700_000_003_000)
+        .expect_err("a foreign workspace refuses");
+    assert!(
+        error.to_string().contains("not this account's workspace"),
+        "{error}"
+    );
+    let still = store.get(&record.id).expect("read").expect("row");
+    assert_eq!(
+        still.root_warning_acknowledged_at,
+        Some(1_700_000_001_000),
+        "the refused ack changes nothing"
+    );
+
+    // An unknown id refuses too (never a silent success).
+    let error = store
+        .acknowledge_root_warning("wsk-00000000", "usr-owner", 1)
+        .expect_err("no such row");
+    assert!(error.to_string().contains("no such workspace"), "{error}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _: Option<ApprovalMode> = None;
+}
 #[test]
 fn the_sentence_rides_only_until_the_ack() {
     use openbutler_daemon::workspace_warning::{ROOT_WARNING_SENTENCE, root_warning_for};
