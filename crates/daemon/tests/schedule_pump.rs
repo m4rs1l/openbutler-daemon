@@ -372,3 +372,46 @@ async fn a_stop_bump_is_visible_to_the_stop_generation_reads() {
     assert_eq!(host.stop_generation("schedule:other"), 0);
     assert!(executor.spawned.lock().unwrap().is_empty());
 }
+
+#[tokio::test]
+async fn an_overlapping_workspace_fails_the_event_with_the_refusal() {
+    // The pump must route through the same choke point every selection
+    // flows through: a schedule rooted in the state set fails visibly
+    // with the refusal and never spawns a turn (review Medium).
+    let data_dir = temp_data_dir("overlap");
+    let schedule = daily_schedule("abc123", &data_dir, "origin-gone");
+    state::schedules::save(&data_dir, &[schedule]).expect("save schedule");
+    let writer = LedgerWriter::open(&data_dir).expect("ledger");
+    let event_id = queue_event(
+        &writer,
+        "abc123",
+        json!({ "scheduledAt": "2026-11-18T09:00:00Z" }),
+    );
+
+    let executor = Arc::new(PumpExecutor::default());
+    let host = Host::new();
+    host.set_executor(executor.clone());
+
+    schedule::pump::pump_once(&host, &data_dir)
+        .await
+        .expect("pump runs");
+
+    assert!(
+        executor.spawned.lock().unwrap().is_empty(),
+        "no turn ever spawns with a state root"
+    );
+    let event = writer
+        .get_event(&event_id)
+        .expect("event read")
+        .expect("event exists");
+    assert_eq!(event.status, "failed");
+    assert_eq!(
+        event.error.unwrap_or_default(),
+        openbutler_daemon::self_protected::REFUSAL,
+        "the refusal speaks for itself"
+    );
+    assert_eq!(
+        runtime_status(&writer, "abc123"),
+        ScheduleRuntimeStatus::Error
+    );
+}

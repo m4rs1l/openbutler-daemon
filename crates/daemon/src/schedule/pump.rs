@@ -195,16 +195,26 @@ fn prepare_firing(
     schedule: &ScheduleState,
     stop_snapshot: u32,
 ) -> Result<Option<PreparedFiring>, String> {
-    // The workspace is gone: fail visibly, mark the schedule, never
-    // retry-loop — and return Ok, because the event state is already
-    // final (the source returns before any throw path).
-    let Some(workspace_root) = canonical_workspace(&schedule.workspace_root) else {
-        let message = format!("Workspace is missing: {}", schedule.workspace_root);
-        write_schedule_error(writer, &schedule.id, &message).map_err(|error| error.to_string())?;
-        writer
-            .set_event_state(&event.id, "failed", Some(&message))
-            .map_err(|error| error.to_string())?;
-        return Ok(None);
+    // The workspace gate runs through the same choke point every root
+    // selection flows through: an overlap with the state set fails
+    // with the refusal, a gone workspace keeps the source's sentence.
+    // Either way the event is final — fail visibly, never retry-loop
+    // (the source returns before any throw path).
+    let workspace_root = match state::canonical_scope_root(&schedule.workspace_root, data_dir) {
+        Ok(root) => root,
+        Err(message) => {
+            let message = if message == crate::self_protected::REFUSAL {
+                message
+            } else {
+                format!("Workspace is missing: {}", schedule.workspace_root)
+            };
+            write_schedule_error(writer, &schedule.id, &message)
+                .map_err(|error| error.to_string())?;
+            writer
+                .set_event_state(&event.id, "failed", Some(&message))
+                .map_err(|error| error.to_string())?;
+            return Ok(None);
+        }
     };
     let facts = event.payload.get("facts").cloned().unwrap_or(Value::Null);
     let facts_record = facts.as_object();
@@ -361,22 +371,4 @@ pub(crate) fn persistent_session_id(
         .set_state(&state_key, &session_id)
         .map_err(|error| error.to_string())?;
     Ok(session_id)
-}
-
-/// `canonicalWorkspaceRoot` (workspace-origin.ts): resolve the path,
-/// require a directory. Absent means the workspace is gone.
-fn canonical_workspace(root: &str) -> Option<String> {
-    let resolved = std::fs::canonicalize(root).ok()?;
-    if !resolved.is_dir() {
-        return None;
-    }
-    // Windows canonical paths carry the `\\?\` prefix the source's
-    // realpathSync never produced; strip it so the root reads back the
-    // way the schedule recorded it.
-    let text = resolved.to_string_lossy();
-    let stripped = text
-        .strip_prefix(r"\\?\")
-        .map(str::to_owned)
-        .unwrap_or_else(|| text.into_owned());
-    Some(stripped)
 }
