@@ -12,6 +12,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
+use openbutler_protocol::session::ExecutionHost;
 use serde_json::{Value, json};
 
 use crate::ledger::{LedgerWriter, ToolActionState, ToolActionUpdate};
@@ -59,6 +60,10 @@ pub struct ToolCallContext {
     pub timeout_seconds: u64,
     pub approval_mode: ApprovalMode,
     pub workspace_root: PathBuf,
+    /// Where this call executes: the session workspace's host by
+    /// default, overridable only toward `container` (validated when the
+    /// context is built from model input).
+    pub host: ExecutionHost,
     pub scratch_root: PathBuf,
     pub data_dir: PathBuf,
     pub session_id: String,
@@ -123,6 +128,7 @@ impl ToolCallContext {
             timeout_seconds,
             approval_mode,
             workspace_root,
+            host: ExecutionHost::Client,
             scratch_root,
             data_dir,
             session_id,
@@ -483,6 +489,21 @@ pub async fn run_tool_call(
                     run_stopped: true,
                 }
             }
+        };
+    }
+
+    // The host seam: an approved call whose backend does not exist yet
+    // fails here, before `started` — a Failed record without a Started
+    // one is the ledger's own "never ran the tool" shape.
+    if let Err(error) = crate::tool_runtime::execution::resolve(context.host) {
+        let message = error.to_string();
+        let result = json!({ "status": "failed", "error": message });
+        if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message)) {
+            eprintln!("openbutlerd: ledger action write: {error}");
+        }
+        return CallOutcome {
+            result,
+            run_stopped: false,
         };
     }
 

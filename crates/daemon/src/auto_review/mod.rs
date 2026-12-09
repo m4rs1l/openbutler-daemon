@@ -65,6 +65,7 @@ mod tests {
         GateDecision, ToolCallContext, ToolDefinition, ToolFuture,
     };
     use crate::tool_runtime::workspace_scope::WorkspaceScope;
+    use openbutler_protocol::session::ExecutionHost;
 
     fn definition(scope: WorkspaceScope) -> ToolDefinition {
         fn workspace(_: &ToolCallContext) -> WorkspaceScope {
@@ -102,6 +103,7 @@ mod tests {
             timeout_seconds: 60,
             approval_mode: ApprovalMode::AutoReview,
             workspace_root: PathBuf::from("."),
+            host: ExecutionHost::Client,
             scratch_root: PathBuf::from("."),
             data_dir: PathBuf::from("."),
             session_id: "ses-000000001".to_owned(),

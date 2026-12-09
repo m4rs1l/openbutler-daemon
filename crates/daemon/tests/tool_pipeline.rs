@@ -100,6 +100,55 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
     .expect("plain input carries no timeout field")
 }
 
+// --- the backend seam --------------------------------------------------------
+
+static CONTAINER_SIDE_EFFECT: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// A definition that records whether it ran: the refusal must fire
+/// before this ever gets a chance to.
+fn counting_tool() -> ToolDefinition {
+    ToolDefinition {
+        execute: |_| {
+            CONTAINER_SIDE_EFFECT.store(true, std::sync::atomic::Ordering::SeqCst);
+            Box::pin(async { json!({ "status": "completed" }) })
+        },
+        ..echo_tool()
+    }
+}
+
+#[tokio::test]
+async fn a_container_host_without_a_backend_refuses_before_running() {
+    let dir = temp_data_dir("pipeline-container");
+    let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
+    let mut ctx = context(&dir, ApprovalMode::FullAccess);
+    ctx.host = openbutler_daemon::tool_runtime::execution::ExecutionHost::Container;
+    CONTAINER_SIDE_EFFECT.store(false, std::sync::atomic::Ordering::SeqCst);
+
+    let outcome = run_tool_call(
+        &counting_tool(),
+        &ctx,
+        "req-container",
+        None,
+        ApprovalOutcome::Approved,
+        &mut ledger,
+    )
+    .await;
+
+    assert_eq!(
+        outcome.result["error"],
+        "The container execution backend is not available on this host yet."
+    );
+    assert_eq!(outcome.result["status"], "failed");
+    assert!(
+        !CONTAINER_SIDE_EFFECT.load(std::sync::atomic::Ordering::SeqCst),
+        "the tool never ran"
+    );
+    assert!(!outcome.run_stopped, "a failed host is not a denial");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 fn transitions(data_dir: &Path, request_id: &str) -> Vec<String> {
     let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
     let mut statement = connection
