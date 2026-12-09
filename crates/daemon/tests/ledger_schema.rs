@@ -56,6 +56,7 @@ fn a_missing_database_is_created_with_every_table() {
         "openbutler_state",
         "device_sessions",
         "openbutler_usage",
+        "workspaces",
     ] {
         assert!(
             tables.iter().any(|name| name == expected),
@@ -242,4 +243,33 @@ fn has_column(connection: &rusqlite::Connection, table: &str, column: &str) -> b
         .filter_map(Result::ok)
         .collect();
     names.iter().any(|name| name == column)
+}
+
+#[test]
+fn a_database_stamped_at_the_previous_version_gains_the_workspaces_table() {
+    // The execution-seam review's catch (2026-12-06): an existing file
+    // stamped at the version the previous release shipped, without the
+    // workspaces table. migrate() short-circuits on the stamp, so the
+    // table only lands when the version moves with it — otherwise the
+    // first attach fails with "no such table" on every upgraded host.
+    let root = temp_data_dir("schema-workspaces-upgrade");
+    let path = root.join("openbutler.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                 PRAGMA user_version = 9;",
+            )
+            .unwrap();
+        assert_eq!(user_version(&connection), 9);
+        assert!(!table_exists(&connection, "workspaces"));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert!(
+        table_exists(&connection, "workspaces"),
+        "an upgraded file must gain the workspaces table"
+    );
 }
