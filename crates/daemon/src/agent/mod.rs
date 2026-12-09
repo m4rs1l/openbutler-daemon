@@ -262,25 +262,40 @@ struct CollectedCall {
     arguments: Value,
 }
 
+/// The refusal a bound session gets when its workspace record cannot be
+/// read: the call never falls back to a less contained host.
+const WORKSPACE_READ_FAILURE: &str = "The workspace record could not be read.";
+
+/// The execution host bound to a session's workspace record — the
+/// client default until a record exists (selection stamps one). From the
+/// moment a session IS bound, a store failure or a vanished row answers
+/// an error: the pipeline forbids container-to-client downgrades, and a
+/// transient read error must not smuggle one past that gate.
+fn workspace_host_for(
+    data_root: &std::path::Path,
+    session_id: &str,
+) -> Result<ExecutionHost, String> {
+    let Some(path) = crate::state::record_path(data_root, session_id) else {
+        return Ok(ExecutionHost::Client);
+    };
+    let Some(view) = crate::state::read_session_view(&path, session_id) else {
+        return Ok(ExecutionHost::Client);
+    };
+    let Some(workspace_id) = view.meta.workspace_id else {
+        return Ok(ExecutionHost::Client);
+    };
+    let record = crate::store::workspaces::WorkspaceStore::new(data_root)
+        .get(&workspace_id)
+        .map_err(|_| WORKSPACE_READ_FAILURE.to_owned())?
+        .ok_or_else(|| WORKSPACE_READ_FAILURE.to_owned())?;
+    Ok(record.host)
+}
+
 impl TurnRunner {
     /// The execution host bound to this session's workspace record; the
     /// client default until a record exists (selection stamps one).
-    fn workspace_host(&self) -> ExecutionHost {
-        let Some(path) = crate::state::record_path(&self.data_root, &self.session_id) else {
-            return ExecutionHost::Client;
-        };
-        let Some(view) = crate::state::read_session_view(&path, &self.session_id) else {
-            return ExecutionHost::Client;
-        };
-        let Some(workspace_id) = view.meta.workspace_id else {
-            return ExecutionHost::Client;
-        };
-        crate::store::workspaces::WorkspaceStore::new(&self.data_root)
-            .get(&workspace_id)
-            .ok()
-            .flatten()
-            .map(|record| record.host)
-            .unwrap_or(ExecutionHost::Client)
+    fn workspace_host(&self) -> Result<ExecutionHost, String> {
+        workspace_host_for(&self.data_root, &self.session_id)
     }
 
     /// Opens an existing session record for turns (bounded, id-verified
@@ -606,177 +621,194 @@ impl TurnRunner {
                     &tool_workspace,
                     request.command_shell.as_deref(),
                 ) {
-                    match ToolCallContext::with_ask(
-                        tool_call.arguments.clone(),
-                        request.approval_mode,
-                        tool_workspace.clone(),
-                        self.workspace_host(),
-                        crate::config::scratch_root(),
-                        self.data_root.clone(),
-                        self.session_id.clone(),
-                        request.command_shell.clone(),
-                        Some(Arc::new(self.ask_channel())),
-                    ) {
-                        // Invalid host metadata fails before the proposal —
-                        // no ledger row, the pair still lands (timeout.ts).
+                    match self.workspace_host() {
+                        // A bound session whose record cannot be read fails
+                        // closed: refuse before the proposal instead of
+                        // running the call on a less contained host.
                         Err(message) => (json!({ "status": "error", "error": message }), false),
-                        Ok(context) => {
-                            // A stop pressed during the run reaches the tool:
-                            // a blocking command reads this flag and unwinds.
-                            let context = context.with_stop(Some(Arc::clone(&self.stop)));
-                            let approval = match assess(&definition, &context) {
-                                GateDecision::AutoApproved => ApprovalOutcome::Approved,
-                                GateDecision::NeedsApproval { gate_reason } => {
-                                    // auto-review could not prove this call safe: ask the
-                                    // reviewer. No reviewer, no answer, or an escalation
-                                    // falls through to the owner - never to a silent allow.
-                                    let fingerprint = crate::auto_review::approvals::fingerprint(
-                                        definition.name,
-                                        &context.input,
-                                        &context.workspace_root.display().to_string(),
-                                    );
-                                    // `approve` is a retry, not a standing yes: the
-                                    // marker is taken here and gone next time.
-                                    let reviewed = if gate_reason == GateReason::ManualReview {
-                                        if crate::auto_review::approvals::consume_approval(
-                                            &self.data_root,
-                                            &fingerprint,
-                                        ) {
-                                            Some(crate::auto_review::reviewer::Answer::Allow)
-                                        } else if let Some(answer) =
-                                            step_answers.get(index).and_then(Option::as_ref)
-                                        {
-                                            Some(answer.clone())
-                                        } else {
-                                            self.review_action(
-                                                &request,
-                                                &state,
-                                                &definition,
-                                                &context,
-                                                &fingerprint,
-                                            )
-                                            .await
-                                        }
-                                    } else {
-                                        None
-                                    };
-                                    match reviewed {
-                                        Some(crate::auto_review::reviewer::Answer::Allow) => {
-                                            ApprovalOutcome::Approved
-                                        }
-                                        Some(crate::auto_review::reviewer::Answer::Deny {
-                                            reason,
-                                        }) => {
-                                            let input_preview: String = context
-                                                .input
-                                                .to_string()
-                                                .chars()
-                                                .take(200)
-                                                .collect();
-                                            let _ = crate::auto_review::approvals::record_denial(
+                        Ok(workspace_host) => match ToolCallContext::with_ask(
+                            tool_call.arguments.clone(),
+                            request.approval_mode,
+                            tool_workspace.clone(),
+                            workspace_host,
+                            crate::config::scratch_root(),
+                            self.data_root.clone(),
+                            self.session_id.clone(),
+                            request.command_shell.clone(),
+                            Some(Arc::new(self.ask_channel())),
+                        ) {
+                            // Invalid host metadata fails before the proposal —
+                            // no ledger row, the pair still lands (timeout.ts).
+                            Err(message) => (json!({ "status": "error", "error": message }), false),
+                            Ok(context) => {
+                                // A stop pressed during the run reaches the tool:
+                                // a blocking command reads this flag and unwinds.
+                                let context = context.with_stop(Some(Arc::clone(&self.stop)));
+                                let approval = match assess(&definition, &context) {
+                                    GateDecision::AutoApproved => ApprovalOutcome::Approved,
+                                    GateDecision::NeedsApproval { gate_reason } => {
+                                        // auto-review could not prove this call safe: ask the
+                                        // reviewer. No reviewer, no answer, or an escalation
+                                        // falls through to the owner - never to a silent allow.
+                                        let fingerprint =
+                                            crate::auto_review::approvals::fingerprint(
+                                                definition.name,
+                                                &context.input,
+                                                &context.workspace_root.display().to_string(),
+                                            );
+                                        // `approve` is a retry, not a standing yes: the
+                                        // marker is taken here and gone next time.
+                                        let reviewed = if gate_reason == GateReason::ManualReview {
+                                            if crate::auto_review::approvals::consume_approval(
                                                 &self.data_root,
-                                                crate::auto_review::approvals::Denial {
-                                                    fingerprint: fingerprint.clone(),
-                                                    tool: definition.name.to_owned(),
-                                                    input_preview,
-                                                    workspace: context
-                                                        .workspace_root
-                                                        .display()
-                                                        .to_string(),
-                                                    reason: reason.clone(),
-                                                    denied_at_ms: Utc::now().timestamp_millis(),
-                                                },
-                                            );
-                                            push_notice(
-                                                &mut state,
-                                                &turn_id,
-                                                &format!(
-                                                    "Auto-review denied this action: {reason}"
-                                                ),
-                                                Some(NoticeTone::Warn),
-                                            );
-                                            ApprovalOutcome::AutoReviewDenied { reason }
-                                        }
-                                        Some(crate::auto_review::reviewer::Answer::Escalate)
-                                        | None => {
-                                            let queue_request = ToolCallRequest {
-                                                request_id: tool_call.call_id.clone(),
-                                                provider_id: request.provider_key.clone(),
-                                                name: tool_call.name.clone(),
-                                                title: None,
-                                                input: tool_call
-                                                    .arguments
-                                                    .as_object()
-                                                    .cloned()
-                                                    .unwrap_or_default(),
-                                                effect: serde_json::from_str(
-                                                    definition.effect_json,
+                                                &fingerprint,
+                                            ) {
+                                                Some(crate::auto_review::reviewer::Answer::Allow)
+                                            } else if let Some(answer) =
+                                                step_answers.get(index).and_then(Option::as_ref)
+                                            {
+                                                Some(answer.clone())
+                                            } else {
+                                                self.review_action(
+                                                    &request,
+                                                    &state,
+                                                    &definition,
+                                                    &context,
+                                                    &fingerprint,
                                                 )
-                                                .unwrap_or(ToolEffect {
-                                                    change: ToolChange::Unknown,
-                                                    data: ToolData::Unknown,
-                                                    network: ToolNetwork::Unknown,
-                                                    reversible: ToolReversible::Unknown,
-                                                    outbound: ToolOutbound::Unknown,
-                                                }),
-                                                timeout_seconds: Some(context.timeout_seconds),
-                                                gate_reason: Some(gate_reason.as_str().to_owned()),
-                                            };
-                                            let outcome = self
-                                                .request_manual_approval(
-                                                    &mut state,
-                                                    &turn_id,
-                                                    queue_request,
-                                                    gate_reason.as_str(),
-                                                    request.approval_timeout_seconds.unwrap_or(
-                                                        DEFAULT_APPROVAL_TIMEOUT_SECONDS,
-                                                    ),
-                                                )
-                                                .await;
-                                            if let ApprovalOutcome::TimedOut { seconds } = outcome {
+                                                .await
+                                            }
+                                        } else {
+                                            None
+                                        };
+                                        match reviewed {
+                                            Some(crate::auto_review::reviewer::Answer::Allow) => {
+                                                ApprovalOutcome::Approved
+                                            }
+                                            Some(crate::auto_review::reviewer::Answer::Deny {
+                                                reason,
+                                            }) => {
+                                                let input_preview: String = context
+                                                    .input
+                                                    .to_string()
+                                                    .chars()
+                                                    .take(200)
+                                                    .collect();
+                                                let _ =
+                                                    crate::auto_review::approvals::record_denial(
+                                                        &self.data_root,
+                                                        crate::auto_review::approvals::Denial {
+                                                            fingerprint: fingerprint.clone(),
+                                                            tool: definition.name.to_owned(),
+                                                            input_preview,
+                                                            workspace: context
+                                                                .workspace_root
+                                                                .display()
+                                                                .to_string(),
+                                                            reason: reason.clone(),
+                                                            denied_at_ms: Utc::now()
+                                                                .timestamp_millis(),
+                                                        },
+                                                    );
                                                 push_notice(
                                                     &mut state,
                                                     &turn_id,
                                                     &format!(
-                                                        "No approval decision within {seconds} seconds; the action was not run."
+                                                        "Auto-review denied this action: {reason}"
                                                     ),
                                                     Some(NoticeTone::Warn),
                                                 );
+                                                ApprovalOutcome::AutoReviewDenied { reason }
                                             }
-                                            outcome
+                                            Some(
+                                                crate::auto_review::reviewer::Answer::Escalate,
+                                            )
+                                            | None => {
+                                                let queue_request = ToolCallRequest {
+                                                    request_id: tool_call.call_id.clone(),
+                                                    provider_id: request.provider_key.clone(),
+                                                    name: tool_call.name.clone(),
+                                                    title: None,
+                                                    input: tool_call
+                                                        .arguments
+                                                        .as_object()
+                                                        .cloned()
+                                                        .unwrap_or_default(),
+                                                    effect: serde_json::from_str(
+                                                        definition.effect_json,
+                                                    )
+                                                    .unwrap_or(ToolEffect {
+                                                        change: ToolChange::Unknown,
+                                                        data: ToolData::Unknown,
+                                                        network: ToolNetwork::Unknown,
+                                                        reversible: ToolReversible::Unknown,
+                                                        outbound: ToolOutbound::Unknown,
+                                                    }),
+                                                    timeout_seconds: Some(context.timeout_seconds),
+                                                    gate_reason: Some(
+                                                        gate_reason.as_str().to_owned(),
+                                                    ),
+                                                };
+                                                let outcome = self
+                                                    .request_manual_approval(
+                                                        &mut state,
+                                                        &turn_id,
+                                                        queue_request,
+                                                        gate_reason.as_str(),
+                                                        request.approval_timeout_seconds.unwrap_or(
+                                                            DEFAULT_APPROVAL_TIMEOUT_SECONDS,
+                                                        ),
+                                                    )
+                                                    .await;
+                                                if let ApprovalOutcome::TimedOut { seconds } =
+                                                    outcome
+                                                {
+                                                    push_notice(
+                                                        &mut state,
+                                                        &turn_id,
+                                                        &format!(
+                                                            "No approval decision within {seconds} seconds; the action was not run."
+                                                        ),
+                                                        Some(NoticeTone::Warn),
+                                                    );
+                                                }
+                                                outcome
+                                            }
                                         }
                                     }
-                                }
-                            };
-                            match ledger.as_mut() {
-                                None => (proposal_failure("openbutler.db is unavailable"), true),
-                                Some(writer) => {
-                                    let pending = run_tool_call(
-                                        &definition,
-                                        &context,
-                                        &tool_call.call_id,
-                                        None,
-                                        approval,
-                                        writer,
-                                    );
-                                    tokio::pin!(pending);
-                                    // The tool may queue a question while the
-                                    // turn holds `state`; the roster publish
-                                    // rides this select — a re-entrant call
-                                    // would deadlock on the state lock.
-                                    let call_outcome = loop {
-                                        tokio::select! {
-                                            biased;
-                                            outcome = &mut pending => break outcome,
-                                            _ = self.publish_notify.notified() => {
-                                                self.publish_now(&state, Some(&turn_id), None, true);
+                                };
+                                match ledger.as_mut() {
+                                    None => {
+                                        (proposal_failure("openbutler.db is unavailable"), true)
+                                    }
+                                    Some(writer) => {
+                                        let pending = run_tool_call(
+                                            &definition,
+                                            &context,
+                                            &tool_call.call_id,
+                                            None,
+                                            approval,
+                                            writer,
+                                        );
+                                        tokio::pin!(pending);
+                                        // The tool may queue a question while the
+                                        // turn holds `state`; the roster publish
+                                        // rides this select — a re-entrant call
+                                        // would deadlock on the state lock.
+                                        let call_outcome = loop {
+                                            tokio::select! {
+                                                biased;
+                                                outcome = &mut pending => break outcome,
+                                                _ = self.publish_notify.notified() => {
+                                                    self.publish_now(&state, Some(&turn_id), None, true);
+                                                }
                                             }
-                                        }
-                                    };
-                                    (call_outcome.result, call_outcome.run_stopped)
+                                        };
+                                        (call_outcome.result, call_outcome.run_stopped)
+                                    }
                                 }
                             }
-                        }
+                        },
                     }
                 } else {
                     let message = format!("Unknown tool: {}.", tool_call.name);
@@ -897,11 +929,16 @@ impl TurnRunner {
             else {
                 continue;
             };
+            let Ok(workspace_host) = self.workspace_host() else {
+                // Fail closed: a bound session whose record cannot be
+                // read gets no auto-review probe on a guessed host.
+                continue;
+            };
             let Ok(context) = ToolCallContext::with_ask(
                 call.arguments.clone(),
                 request.approval_mode,
                 workspace.to_path_buf(),
-                self.workspace_host(),
+                workspace_host,
                 crate::config::scratch_root(),
                 self.data_root.clone(),
                 self.session_id.clone(),
@@ -1573,5 +1610,97 @@ mod review_id_tests {
         let second = review_id("ses-CSTDN0000");
         assert_ne!(first, second, "two reviews must not share one route");
         assert!(first.starts_with("ses-CSTDN0000-rv"), "{first}");
+    }
+}
+
+#[cfg(test)]
+mod workspace_host_tests {
+    // Test fixtures speak with expect, the convention every test file
+    // in this crate carries.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::workspace_host_for;
+    use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
+
+    fn scratch(tag: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "ob-test-ws-host-{tag}-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        dir
+    }
+
+    /// A session file bound to `workspace_id`, the shape the dispatch
+    /// tests write (meta fields flat, `workspaceId` among them).
+    fn write_bound_session(dir: &std::path::Path, sid: &str, workspace_id: &str) {
+        let session_dir = dir.join("sessions").join(sid);
+        std::fs::create_dir_all(&session_dir).expect("session dir");
+        let body = format!(
+            "{{\n  \"version\": 1,\n  \"id\": \"{sid}\",\n  \"title\": \"host test\",\n  \"createdAt\": \"2026-12-06T00:00:00.000Z\",\n  \"updatedAt\": \"2026-12-06T00:00:00.000Z\",\n  \"lastActivityAt\": \"2026-12-06T00:05:00.000Z\",\n  \"providerId\": \"p\",\n  \"modelId\": \"m\",\n  \"workspaceRoot\": \"C:/work/ws\",\n  \"workspaceId\": \"{workspace_id}\",\n  \"hasUserMessage\": true,\n  \"preview\": \"x\",\n  \"firstUserMessage\": \"start\",\n  \"lastAssistantMessage\": \"done\",\n  \"entries\": [\n    {{ \"kind\": \"user\", \"text\": \"start\", \"source\": \"terminal\" }}\n  ],\n  \"conversation\": [\n    {{ \"role\": \"user\", \"content\": \"start\" }}\n  ]\n}}\n"
+        );
+        std::fs::write(session_dir.join(format!("{sid}.json")), body).expect("session file");
+    }
+
+    #[test]
+    fn a_bound_session_reads_its_container_host() {
+        let dir = scratch("sanity");
+        let sid = "ses-TEST00001";
+        let record = crate::WorkspaceStore::new(&dir)
+            .upsert(
+                "",
+                ExecutionHost::Container,
+                WorkspaceKind::Selected,
+                "C:/work/ws",
+                1_700_000_000_000,
+            )
+            .expect("upsert");
+        write_bound_session(&dir, sid, &record.id);
+        assert_eq!(
+            workspace_host_for(&dir, sid).expect("read"),
+            ExecutionHost::Container
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_store_failure_fails_closed_instead_of_downgrading_to_client() {
+        let dir = scratch("corrupt");
+        let sid = "ses-TEST00002";
+        let record = crate::WorkspaceStore::new(&dir)
+            .upsert(
+                "",
+                ExecutionHost::Container,
+                WorkspaceKind::Selected,
+                "C:/work/ws",
+                1_700_000_000_000,
+            )
+            .expect("upsert");
+        write_bound_session(&dir, sid, &record.id);
+        // Break the store without SQL (the confinement rule keeps raw
+        // statements inside the store and the ledger): the database
+        // file stops being a database, so every read fails.
+        std::fs::write(dir.join("openbutler.db"), b"not a database").expect("break the store");
+        assert!(
+            workspace_host_for(&dir, sid).is_err(),
+            "a store failure must refuse, never fall back to the client host"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_vanished_workspace_record_fails_closed() {
+        let dir = scratch("missing");
+        let sid = "ses-TEST00003";
+        write_bound_session(&dir, sid, "wsk-ZZZZZZZZZ");
+        assert!(
+            workspace_host_for(&dir, sid).is_err(),
+            "a bound session whose record is gone must refuse"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
