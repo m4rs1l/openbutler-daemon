@@ -1,0 +1,66 @@
+//! The daemon's sandbox client: the RPC frame shape, and the invariant
+//! that the daemon source tree carries no docker socket path outside
+//! the control plane's own transport (spec: "the socket never enters
+//! the daemon process or any container").
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+use openbutler_daemon::sandbox::client::{SandboxClient, plane_url};
+
+#[tokio::test]
+async fn the_loopback_url_is_the_pinned_port() {
+    assert_eq!(plane_url(), "ws://127.0.0.1:8318");
+}
+
+#[tokio::test]
+async fn an_unreachable_plane_answers_a_named_error() {
+    // Port 1 is reserved and never listens: the client must fail with
+    // a sentence that names the plane, never panic.
+    let client = SandboxClient::with_url("ws://127.0.0.1:1");
+    let error = client
+        .sandbox_op(serde_json::Map::new())
+        .await
+        .expect_err("nothing listens on port 1");
+    assert!(error.contains("control plane"), "{error}");
+}
+
+/// The whole daemon source tree must not mention a docker socket path
+/// outside the transport module: the socket lives in the control
+/// plane's door, never in the daemon's own code.
+#[test]
+fn the_daemon_sources_carry_no_docker_socket_path() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let mut hits = Vec::new();
+    walk(&root, &mut hits);
+    assert!(
+        hits.is_empty(),
+        "docker socket paths belong to sandbox::transport only: {hits:?}"
+    );
+}
+
+fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            walk(&path, hits);
+            continue;
+        }
+        if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
+            continue;
+        }
+        // The transport module is the one place a socket path lives.
+        if path.ends_with("sandbox/transport.rs") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for pattern in ["/var/run/docker.sock", "docker_engine", "npipe:"] {
+            if text.contains(pattern) {
+                hits.push(format!("{}: {pattern}", path.display()));
+            }
+        }
+    }
+}

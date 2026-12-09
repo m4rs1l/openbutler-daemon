@@ -1,0 +1,128 @@
+//! The daemon's client to the control plane: a loopback WebSocket
+//! knock plus one request frame (spec: "the daemon's
+//! container-management module issues a narrow RPC to the control
+//! plane over loopback with machine-identity authentication"). The
+//! daemon never opens a docker socket — this client is the whole
+//! outward surface, and the peer address is the identity (the plane's
+//! own loopback admission rule).
+
+use futures_util::{SinkExt, StreamExt};
+use openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+use openbutler_protocol::envelope::{DaemonRequest, DaemonResponse};
+use serde_json::{Map, Value};
+
+/// The loopback control-plane endpoint the client always dials.
+pub fn plane_url() -> String {
+    format!(
+        "ws://127.0.0.1:{}",
+        openbutler_protocol::DEFAULT_CONTROL_PLANE_PORT
+    )
+}
+
+/// One RPC: knock, ask, read the answer, close.
+pub struct SandboxClient {
+    url: String,
+}
+
+impl Default for SandboxClient {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl SandboxClient {
+    pub fn new() -> Self {
+        Self { url: plane_url() }
+    }
+
+    /// The URL under test (the real client always uses [`plane_url`]).
+    pub fn with_url(url: impl Into<String>) -> Self {
+        Self { url: url.into() }
+    }
+
+    /// Sends one action frame over a fresh connection and returns the
+    /// envelope's `result` (or the refusal sentence as `Err`).
+    pub async fn request(
+        &self,
+        action: &str,
+        payload: Map<String, Value>,
+    ) -> Result<Value, String> {
+        let (mut socket, _) = tokio_tungstenite::connect_async(&self.url)
+            .await
+            .map_err(|error| format!("the control plane is not reachable: {error}"))?;
+
+        // The loopback admission: the peer address is the identity, so
+        // the knock carries an empty token and the plane accepts it.
+        let knock = serde_json::json!({
+            "version": DAEMON_PROTOCOL_VERSION,
+            "id": "sandbox-knock",
+            "action": "auth",
+            "token": "",
+        });
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(
+                knock.to_string().into(),
+            ))
+            .await
+            .map_err(|error| format!("the knock did not leave: {error}"))?;
+        let ack = read_answer(&mut socket).await?;
+        if ack.get("ok").and_then(Value::as_bool) != Some(true) {
+            let message = ack
+                .get("error")
+                .and_then(Value::as_str)
+                .unwrap_or("the control plane refused the knock")
+                .to_owned();
+            return Err(message);
+        }
+
+        let request = DaemonRequest {
+            version: DAEMON_PROTOCOL_VERSION,
+            id: format!("sandbox-{}", action),
+            action: action.to_owned(),
+            payload,
+        };
+        let text = serde_json::to_string(&request)
+            .map_err(|error| format!("the request frame is malformed: {error}"))?;
+        socket
+            .send(tokio_tungstenite::tungstenite::Message::Binary(text.into()))
+            .await
+            .map_err(|error| format!("the request did not leave: {error}"))?;
+        let answer = read_answer(&mut socket).await?;
+        let response: DaemonResponse = serde_json::from_value(answer)
+            .map_err(|error| format!("the answer is not an envelope: {error}"))?;
+        match response {
+            DaemonResponse::Success { result, .. } => Ok(result),
+            DaemonResponse::Failure { error, .. } => Err(error),
+        }
+    }
+
+    /// The sandbox lifecycle op: one action, one payload.
+    pub async fn sandbox_op(&self, payload: Map<String, Value>) -> Result<Value, String> {
+        self.request("sandbox", payload).await
+    }
+}
+
+/// Reads one JSON answer off the socket (the plane sends one frame
+/// per answer; both text and binary carry the same JSON).
+async fn read_answer<S>(socket: &mut tokio_tungstenite::WebSocketStream<S>) -> Result<Value, String>
+where
+    S: tokio::io::AsyncRead + tokio::io::AsyncWrite + Unpin,
+{
+    use tokio_tungstenite::tungstenite::Message;
+    loop {
+        let frame = socket
+            .next()
+            .await
+            .ok_or_else(|| "the control plane closed before answering".to_owned())?
+            .map_err(|error| format!("the answer stream broke: {error}"))?;
+        let text = match frame {
+            Message::Text(text) => text.to_string(),
+            Message::Binary(bytes) => String::from_utf8(bytes.to_vec())
+                .map_err(|_| "the answer is not utf-8".to_owned())?,
+            Message::Close(_) => return Err("the control plane closed".to_owned()),
+            _ => continue,
+        };
+        return serde_json::from_str(&text)
+            .map_err(|error| format!("the answer is not json: {error}"));
+    }
+}

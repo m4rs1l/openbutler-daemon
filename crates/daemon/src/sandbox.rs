@@ -7,6 +7,7 @@
 //! and refuses on the first violated rule; the daemon never imports a
 //! socket path, it only builds requests from these constructors.
 
+pub mod client;
 pub mod transport;
 pub use transport::{DockerTransport, UNAVAILABLE};
 
