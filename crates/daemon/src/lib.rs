@@ -39,5 +39,6 @@ pub mod tailnet;
 pub mod tool_runtime;
 pub mod tools;
 pub mod update;
+pub mod workspace_warning;
 
 pub use store::workspaces::{WorkspaceRecord, WorkspaceStore};
