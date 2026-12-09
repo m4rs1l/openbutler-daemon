@@ -407,6 +407,36 @@ fn removing_the_last_enabled_admin_is_refused_when_a_disabled_admin_exists() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A connection with no account cannot change "its own" password: the
+/// machine identity reaches the action through the local admin set, but
+/// there is no row to prove against - the refusal names the sign-in
+/// instead of leaking the store's no-rows error.
+#[test]
+fn a_password_change_without_an_account_refuses_with_the_sign_in_sentence() {
+    let dir = temp_data_dir("users-passwd-anon");
+    bootstrap(&dir);
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+
+    let answer = call(
+        &host,
+        &dir,
+        &mut state,
+        "user.passwd",
+        json!({ "current": "whatever", "next": "a brand new password" }),
+    );
+    let DaemonResponse::Failure { error, .. } = answer else {
+        panic!("an anonymous password change must be refused: {answer:?}");
+    };
+    assert_eq!(
+        error,
+        "Local admin holds no account; sign in first: openbutler login <username>."
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// `user.passwd` changes the caller's row and revokes that account's
 /// device sessions — and nobody else's. The wrong old password changes
 /// nothing.

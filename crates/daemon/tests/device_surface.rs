@@ -174,7 +174,7 @@ fn both_device_arms_refuse_on_the_host_pipe() {
     ));
     assert_eq!(
         error,
-        "This connection has no account to show device sessions for."
+        "Local admin holds no account; sign in first: openbutler login <username>."
     );
 
     // ...and nothing of its own to revoke.
@@ -186,7 +186,7 @@ fn both_device_arms_refuse_on_the_host_pipe() {
     let error = refusal(dispatch::handle(&host, &dir, &mut state, &req));
     assert_eq!(
         error,
-        "This connection has no account to revoke device sessions for."
+        "Local admin holds no account; sign in first: openbutler login <username>."
     );
 
     let _ = std::fs::remove_dir_all(&dir);

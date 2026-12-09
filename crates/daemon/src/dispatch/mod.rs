@@ -35,17 +35,13 @@ mod users;
 
 pub use host::{DispatchState, Host, program_name};
 
-/// Fixed sentences (verbatim): the custodian refusal on load and the miss
-/// every read of an unopened or vanished chat reports.
-pub(crate) const CHAT_NOT_FOUND: &str = "Chat not found.";
-/// The refusal for a session the acting account does not own: scope is a
-/// property of the row (`session_owners`), so the sentence speaks for load,
-/// attach and every read path alike.
-pub(crate) const SESSION_NOT_YOURS: &str = "That session belongs to another account.";
-const CUSTODIAN_LOAD_ERROR: &str =
-    "The machine custodian is the host's own conversation; it is not a chat to open.";
-/// The sentence a connection hears when it outpaces the host's pace.
-pub(crate) const RATE_LIMITED: &str = "Too many requests. Retry shortly.";
+/// Every refusal the host composes lives in one module, keyed by cause:
+/// the gate, a handler and every door answer the same words for the same
+/// reason (see `sentences`).
+mod sentences;
+pub(crate) use sentences::{
+    CHAT_NOT_FOUND, CUSTODIAN_LOAD_ERROR, RATE_LIMITED, SESSION_NOT_YOURS, SIGN_IN_FIRST,
+};
 
 /// The pre-attach partition (daemon-host.ts L3179-3311): host-wide
 /// actions that answer with no attachment and need no bindingKey.
@@ -195,7 +191,7 @@ fn route(
     // The catalog is the surface (protocol `action`): a name it does not
     // declare is not an action, whatever this router happens to implement.
     if !is_known(&request.action) {
-        return failure(request, format!("Unknown IPC action: {}", request.action));
+        return failure(request, sentences::unknown_action(&request.action));
     }
     // The partition (L3179-3311 vs L3478): everything outside the
     // pre-attach set proves this connection is bound to the workspace
@@ -225,7 +221,7 @@ fn route(
     // Resolving a name never leaves the catalog: the target must be a
     // declared action too, and its exposure decides who may call it.
     let Some(entry) = find_action(action) else {
-        return failure(request, format!("Unknown IPC action: {}", request.action));
+        return failure(request, sentences::unknown_action(&request.action));
     };
     if state.remote && entry.exposure == Exposure::Local {
         audit_event(
@@ -236,7 +232,7 @@ fn route(
             "denied",
             "exposure",
         );
-        return failure(request, local_refusal(entry.name));
+        return failure(request, sentences::local_refusal(entry.name));
     }
     // The capability gate, right beside exposure: every connection -
     // the host pipe included - runs only actions its keys carry. The
@@ -254,11 +250,7 @@ fn route(
             "capability",
         );
         if !state.remote && !state.has_session() {
-            return failure(
-                request,
-                "Local admin holds no account; sign in first: openbutler login <username>."
-                    .to_owned(),
-            );
+            return failure(request, SIGN_IN_FIRST.to_owned());
         }
         return failure(request, "Permission denied.".to_owned());
     }
@@ -1089,10 +1081,7 @@ fn route(
             // The account is the gate, not the door: a pipe connection
             // that signed in shows its own sessions too.
             if state.user().is_empty() {
-                failure(
-                    request,
-                    "This connection has no account to show device sessions for.".to_owned(),
-                )
+                failure(request, SIGN_IN_FIRST.to_owned())
             } else {
                 let store = crate::auth::SessionStore::new(data_dir);
                 match store.list_for_user(state.user(), crate::auth::now_ms()) {
@@ -1140,10 +1129,7 @@ fn route(
         "device.revoke" => {
             // The account is the gate, not the door (same as the list).
             if state.user().is_empty() {
-                failure(
-                    request,
-                    "This connection has no account to revoke device sessions for.".to_owned(),
-                )
+                failure(request, SIGN_IN_FIRST.to_owned())
             } else {
                 let session_id = match openbutler_protocol::payload::require_string(
                     request.get("sessionId"),
@@ -1241,6 +1227,7 @@ fn route(
                 failure(request, error)
             }
         },
+        "user.passwd" if state.user().is_empty() => failure(request, SIGN_IN_FIRST.to_owned()),
         "user.passwd" => match users::passwd(data_dir, request, state.user()) {
             Ok(payload) => {
                 audit_event(data_dir, state, "audit.password_changed", "self", "ok", "");
@@ -1691,7 +1678,7 @@ fn route(
         }
         other => {
             let _ = other;
-            failure(request, format!("Unknown IPC action: {}", request.action))
+            failure(request, sentences::unknown_action(&request.action))
         }
     }
 }
@@ -2228,22 +2215,7 @@ fn binding_gate(state: &DispatchState, request: &DaemonRequest) -> Result<(), St
     )?;
     match state.binding_key.as_deref() {
         Some(binding) if binding_key_eq(binding, &key) => Ok(()),
-        _ => Err("This IPC client is not attached to that workspace.".to_owned()),
-    }
-}
-
-/// The sentence a remote connection hears when it asks for a local action.
-/// The copy lives here, not in the protocol: the host owns its answers.
-fn local_refusal(name: &str) -> String {
-    match name {
-        "logs.tail" => "Log files are read on the host machine only.".to_owned(),
-        "sessions.prune" => "Session files are pruned on the host machine only.".to_owned(),
-        "settings.set-listen" => {
-            "The listening address is set on the host machine only.".to_owned()
-        }
-        "daemon.enable" => "The login entry is written on the host machine only.".to_owned(),
-        "daemon.disable" => "The login entry is removed on the host machine only.".to_owned(),
-        other => format!("{other} runs on the host machine only."),
+        _ => Err(sentences::NOT_ATTACHED.to_owned()),
     }
 }
 
