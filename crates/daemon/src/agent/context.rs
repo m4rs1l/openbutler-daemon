@@ -235,7 +235,7 @@ pub struct TurnContext {
 
 /// Resolve the settings half of a request: live settings first (the
 /// guard drops before the secret read, like the source), then the
-/// provider key from `config.yaml`.
+/// provider key from the credential store.
 pub fn resolve_turn_context(
     host: &crate::dispatch::Host,
     data_dir: &std::path::Path,
@@ -270,11 +270,12 @@ pub fn resolve_turn_context(
     let command_shell = loaded.store.command_shell.clone();
     let approval_timeout_seconds = loaded.store.approval_timeout_seconds;
     drop(settings);
-    let secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
-    let provider_api_key = secrets
-        .providers
-        .get(&meta.provider_id)
-        .and_then(|secret| secret.keys.first().cloned());
+    // The credential store is the read source; config.yaml stopped
+    // being one the moment the switch landed (the migration backfills
+    // every unmigrated install at boot).
+    let provider_api_key = crate::keys::backend(data_dir)
+        .get(&crate::keys::account::provider_key(&meta.provider_id, 0))
+        .map_err(|error| error.to_string())?;
     Ok(TurnContext {
         provider_url,
         provider_api_key,

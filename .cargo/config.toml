@@ -1,0 +1,8 @@
+# Test-time backend: every process cargo runs (test binaries included)
+# answers with the legacy file document, because CI runners have no
+# credential store to offer and the native path is judged by the
+# windows-gated suite, which forces the native backend explicitly.
+# Launching the daemon binary directly never reads this file, so
+# production still defaults to the platform store.
+[env]
+OPENBUTLER_KEYS_BACKEND = "file"

@@ -44,3 +44,59 @@ fn the_native_backend_names_the_account_not_the_value_in_errors() {
     );
     let _ = store.delete(&probe);
 }
+
+mod common;
+
+use common::temp_data_dir;
+use openbutler_daemon::agent::context::resolve_turn_context;
+use openbutler_daemon::dispatch::Host;
+use openbutler_protocol::session::SessionMeta;
+use serde_json::json;
+
+#[test]
+fn the_turn_context_reads_the_key_from_the_store_not_the_file() {
+    let dir = temp_data_dir("ctx-store-source");
+    openbutler_daemon::keys::force_backend_for_tests(openbutler_daemon::keys::BackendKind::Native);
+    // The file carries a key the native store does not: after the
+    // switch the context must answer None - config.yaml is no longer
+    // the read source (Review Focus: the store is the authority).
+    let mut file = openbutler_daemon::keys::FileStore::new(&dir);
+    file.set(&account::provider_key("ctx-provider", 0), "sk-from-file")
+        .unwrap();
+
+    let host = Host::new();
+    host.reload_settings(&dir).expect("boot load");
+    let meta: SessionMeta = serde_json::from_value(json!({
+        "version": 1,
+        "id": "ses-CTXTEST01",
+        "title": "Chat",
+        "createdAt": "2026-11-17T20:00:00.000Z",
+        "updatedAt": "2026-11-17T20:00:00.000Z",
+        "providerId": "ctx-provider",
+        "modelId": "test-model",
+    }))
+    .expect("meta fixture");
+
+    let context = resolve_turn_context(&host, &dir, &meta).expect("context");
+    assert_eq!(
+        context.provider_api_key, None,
+        "the file is no longer the read source"
+    );
+
+    // The native store IS: seed it and the context sees that value.
+    let mut native = NativeStore::new();
+    native
+        .set(&account::provider_key("ctx-provider", 0), "sk-from-store")
+        .unwrap();
+    let context = resolve_turn_context(&host, &dir, &meta).expect("context");
+    assert_eq!(
+        context.provider_api_key.as_deref(),
+        Some("sk-from-store"),
+        "the credential store is the source"
+    );
+    native
+        .delete(&account::provider_key("ctx-provider", 0))
+        .unwrap();
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

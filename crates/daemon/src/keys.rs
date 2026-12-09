@@ -314,10 +314,36 @@ impl KeyStore for NativeStore {
     }
 }
 
+/// A test-only override: the windows-gated suite forces the native
+/// backend even though cargo's test environment selects the file
+/// document. Production never calls this.
+static OVERRIDE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
+/// Force the backend for this process (tests only).
+pub fn force_backend_for_tests(kind: BackendKind) {
+    OVERRIDE.store(
+        match kind {
+            BackendKind::File => 1,
+            BackendKind::Native => 2,
+        },
+        std::sync::atomic::Ordering::Relaxed,
+    );
+}
+
+fn override_kind() -> Option<BackendKind> {
+    match OVERRIDE.load(std::sync::atomic::Ordering::Relaxed) {
+        1 => Some(BackendKind::File),
+        2 => Some(BackendKind::Native),
+        _ => None,
+    }
+}
 /// The backend this process uses: `OPENBUTLER_KEYS_BACKEND=file` picks
 /// the legacy document (the CI/headless escape), everything else the
 /// platform store — the spec's default.
 pub fn backend_kind() -> BackendKind {
+    if let Some(kind) = override_kind() {
+        return kind;
+    }
     match std::env::var("OPENBUTLER_KEYS_BACKEND").as_deref() {
         Ok("file") => BackendKind::File,
         _ => BackendKind::Native,
