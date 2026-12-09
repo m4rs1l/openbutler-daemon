@@ -154,19 +154,13 @@ pub fn attach_chat(
 fn stamp_workspace(
     data_dir: &std::path::Path,
     state: &DispatchState,
-    root: Option<&str>,
+    root: &str,
 ) -> Result<WorkspaceView, String> {
-    let root = root.ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
-    // One rule everywhere, the migration's own: a root under the scratch
-    // base is the fallback, never a choice. `create_draft` pre-fills the
-    // scratch path, so root presence alone would mislabel every draft —
-    // and an existing chat that never chose a root must land the same
-    // way the backfill labels it.
-    let kind = if std::path::Path::new(root).starts_with(crate::config::scratch_base()) {
-        WorkspaceKind::Scratch
-    } else {
-        WorkspaceKind::Selected
-    };
+    // One rule everywhere: a chosen directory is a selection. Scratch
+    // is no longer a workspace kind (the owner's model: the junk
+    // drawer never becomes the work surface), so every attach stamps
+    // a selected record.
+    let kind = WorkspaceKind::Selected;
     let record = crate::WorkspaceStore::new(data_dir)
         .upsert(
             state.user(),
@@ -204,19 +198,28 @@ fn attach_session(
 
     // Bind the attachment to its workspace record: one row per
     // (owner, root), stamped before the snapshot so the answer and the
-    // disk carry the same id.
+    // disk carry the same id. No chosen directory means no workspace
+    // at all - nothing to stamp, no id on the session, and the turn
+    // resolves to the sandbox default (scratch is never stamped as a
+    // workspace).
     let effective_root = super::session_write::chat_workspace_root(host, &view);
-    let workspace = stamp_workspace(data_dir, state, effective_root.as_deref())?;
-    view.meta.workspace_id = Some(workspace.id.clone());
-    crate::state::update_session(data_dir, &session_id, true, |record| {
-        if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
-            return Ok(false);
+    let workspace = match effective_root.as_deref() {
+        Some(root) => {
+            let workspace = stamp_workspace(data_dir, state, root)?;
+            view.meta.workspace_id = Some(workspace.id.clone());
+            crate::state::update_session(data_dir, &session_id, true, |record| {
+                if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
+                    return Ok(false);
+                }
+                record.meta.workspace_id = Some(workspace.id.clone());
+                Ok(true)
+            })
+            .map_err(|error| error.to_string())?
+            .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+            Some(workspace)
         }
-        record.meta.workspace_id = Some(workspace.id.clone());
-        Ok(true)
-    })
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+        None => None,
+    };
 
     state.current_session = Some(session_id.clone());
     state.client_kind = Some(match client_kind {
@@ -226,9 +229,14 @@ fn attach_session(
 
     let (snapshot, runtime, workspace_root) =
         super::session_write::chat_snapshot(host, view, entries_window);
+    // The connection binds to its workspace when it has one, and to
+    // the session itself when it does not: the echo must always
+    // exist, or every gated action after a rootless attach would
+    // fail the binding gate.
+    let binding = workspace_root.clone().unwrap_or_else(|| session_id.clone());
     // The connection's binding (L3461: bindingKey = workspace.root):
     // the key the response hands out and every later action must echo.
-    state.binding_key = workspace_root.clone();
+    state.binding_key = Some(binding.clone());
     // The picker rides the answer, so it takes the same scope
     // `session.list` applies: a member's attach carries only its rows.
     let mut saved_sessions =
@@ -242,12 +250,12 @@ fn attach_session(
             .map(|path| path.display().to_string()),
         host_build_id: Some(None), // source run, no build id
         session_attachments: Some(true),
-        binding_key: workspace_root.clone(),
+        binding_key: Some(binding),
         client_kind: Some(client_kind),
         snapshot: snapshot.clone(),
         runtime: runtime.clone(),
         saved_sessions,
-        workspace: Some(workspace),
+        workspace,
     };
     if let Some(sink) = state.sink.clone() {
         let baseline = crate::agent::events::PublishSnapshot {

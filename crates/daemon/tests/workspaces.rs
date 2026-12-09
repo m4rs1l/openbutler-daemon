@@ -225,10 +225,12 @@ fn unowned_sessions_are_skipped() {
 }
 
 #[test]
-fn migration_labels_a_scratch_root_as_scratch() {
+fn migration_skips_scratch_roots_and_records_chosen_ones() {
     let dir = temp_data_dir("ws-migrate-scratch");
     schema_only(&dir);
-    let scratch = openbutler_daemon::config::session_scratch_root(&session_id(47))
+    let scratch = openbutler_daemon::config::scratch_base()
+        .join("2026-12-08")
+        .join(session_id(47))
         .display()
         .to_string();
     let chosen = dir.join("chosen").display().to_string();
@@ -236,24 +238,15 @@ fn migration_labels_a_scratch_root_as_scratch() {
     seed_session(&dir, &session_id(48), Some("usr-A"), Some(&chosen));
     let store = WorkspaceStore::new(&dir);
     let created = store.migrate_owned_session_roots().expect("migrate");
-    assert_eq!(created, 2, "both owned roots get a record");
+    assert_eq!(created, 1, "only the chosen root gets a record");
     let records = store.list_for_owner("usr-A").expect("list");
-    let kind_of = |root: &str| {
-        records
-            .iter()
-            .find(|record| record.root == root)
-            .map(|record| record.kind)
-    };
     assert_eq!(
-        kind_of(&scratch),
-        Some(WorkspaceKind::Scratch),
-        "the fallback was never chosen"
+        records.len(),
+        1,
+        "the scratch root is not a workspace: {records:?}"
     );
-    assert_eq!(
-        kind_of(&chosen),
-        Some(WorkspaceKind::Selected),
-        "a directory the user picked"
-    );
+    assert_eq!(records[0].root, chosen, "a directory the user picked");
+    assert_eq!(records[0].kind, WorkspaceKind::Selected);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

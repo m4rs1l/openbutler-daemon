@@ -282,11 +282,18 @@ fn a_member_never_sees_another_accounts_records() {
             [],
         )
         .unwrap();
+    let root_b = temp_data_dir("scope-ws-b");
+    std::fs::create_dir_all(&root_b).unwrap();
     let own_b = session_id(3);
     write_session(
         &dir,
         &own_b,
-        &pretty_session(&own_b, None, "member b chat", true),
+        &pretty_session(
+            &own_b,
+            Some(&root_b.display().to_string()),
+            "member b chat",
+            true,
+        ),
     );
     connection
         .execute(
@@ -298,6 +305,20 @@ fn a_member_never_sees_another_accounts_records() {
     drop(connection);
 
     let host = Host::new();
+    // Each member's session carries its own chosen directory: the
+    // record exists per owner, and the isolation is what this pins.
+    let root_a = temp_data_dir("scope-ws-a");
+    std::fs::create_dir_all(&root_a).unwrap();
+    write_session(
+        &dir,
+        &own_a,
+        &pretty_session(
+            &own_a,
+            Some(&root_a.display().to_string()),
+            "member a chat",
+            true,
+        ),
+    );
     let attach = |state: &mut DispatchState, chat: &str| -> String {
         let response = dispatch::handle(
             &host,

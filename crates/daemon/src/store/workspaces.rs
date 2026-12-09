@@ -249,11 +249,13 @@ impl WorkspaceStore {
         let scratch_base = crate::config::scratch_base();
         let mut created = 0usize;
         for (owner, root) in pairs {
-            let kind = if Path::new(&root).starts_with(&scratch_base) {
-                WorkspaceKind::Scratch
-            } else {
-                WorkspaceKind::Selected
-            };
+            // Scratch roots are not workspaces (the owner's model: the
+            // junk drawer never becomes the work surface): the old
+            // auto-filled drafts land on the sandbox default instead
+            // of a record.
+            if Path::new(&root).starts_with(&scratch_base) {
+                continue;
+            }
             created += transaction
                 .execute(
                     "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at)
@@ -263,7 +265,7 @@ impl WorkspaceStore {
                         id::WORKSPACE.mint(),
                         owner,
                         host_str(ExecutionHost::Client),
-                        kind_str(kind),
+                        kind_str(WorkspaceKind::Selected),
                         root,
                         ledger::now_ms(),
                         None::<i64>

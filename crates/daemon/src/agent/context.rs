@@ -188,11 +188,13 @@ pub(crate) fn build_turn_system(
     let home = home
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(default_home);
-    // The label travels only when a workspace is known; the assembly
-    // still needs a root, so it falls back to the process directory.
+    // The label travels only when a workspace is known; without a
+    // selection the turn runs in the sandbox, so the assembly's root
+    // is the container's own (a sandboxless install refuses the tool
+    // call long before this text matters).
     let env_workspace = workspace_root
         .map(str::to_owned)
-        .unwrap_or_else(|| crate::config::scratch_root().display().to_string());
+        .unwrap_or_else(|| crate::sandbox::WORKSPACE_TARGET.to_owned());
     let env = PromptEnvironment {
         data_root: data_dir.to_path_buf(),
         workspace_root: PathBuf::from(env_workspace),
@@ -240,13 +242,7 @@ pub fn resolve_turn_context(
         provider_state.and_then(|provider| provider.npm.as_deref()),
         &meta.provider_id,
     );
-    let workspace_root = meta.workspace_root.clone().or_else(|| {
-        Some(
-            crate::config::session_scratch_root(&meta.id)
-                .display()
-                .to_string(),
-        )
-    });
+    let workspace_root = meta.workspace_root.clone();
     let approval_mode = loaded.store.approval_mode;
     let command_shell = loaded.store.command_shell.clone();
     let approval_timeout_seconds = loaded.store.approval_timeout_seconds;

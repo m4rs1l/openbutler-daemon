@@ -237,13 +237,10 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path, owner_user_id: &str) ->
         // stamp): the chat stays unowned, never wrongly visible.
         crate::store::sessions::stamp_owner(data_dir, &id, owner_user_id);
     }
-    // A session that names no directory works in its own scratch: disposable,
-    // dated, and never shared with another session.
-    let workspace_root = Some(
-        crate::config::session_scratch_root(&id)
-            .display()
-            .to_string(),
-    );
+    // No directory is pre-filled: a draft names no workspace, so the
+    // turn resolves to the sandbox default (the owner's rule - scratch
+    // is the junk drawer, never the work surface).
+    let workspace_root: Option<String> = None;
     SessionRecord {
         meta: SessionMeta {
             project: None,
@@ -462,13 +459,10 @@ pub(super) fn chat_workspace_root(
     _host: &Host,
     view: &openbutler_protocol::SessionView,
 ) -> Option<String> {
-    view.meta.workspace_root.clone().or_else(|| {
-        Some(
-            crate::config::session_scratch_root(&view.meta.id)
-                .display()
-                .to_string(),
-        )
-    })
+    // Only a chosen directory counts: a chat that never named one has
+    // no workspace root (the sandbox default takes the turn; scratch
+    // is never substituted for a workspace).
+    view.meta.workspace_root.clone()
 }
 
 /// The attach snapshot + runtime: workspace resolution, the tail window

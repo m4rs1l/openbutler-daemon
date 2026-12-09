@@ -498,7 +498,18 @@ impl TurnRunner {
             .workspace_root
             .as_ref()
             .map(PathBuf::from)
-            .unwrap_or_else(|| self.data_root.clone());
+            .unwrap_or_else(|| {
+                // No selection: the turn runs in the sandbox, so the
+                // tools describe the container's root; a sandboxless
+                // install refuses every call at the binding gate.
+                if crate::sandbox::InstallShape::read(&self.data_root)
+                    == Some(crate::sandbox::InstallShape::Docker)
+                {
+                    PathBuf::from(crate::sandbox::WORKSPACE_TARGET)
+                } else {
+                    self.data_root.clone()
+                }
+            });
         // The catalog the model sees (`sidecar_tool` shapes it with the
         // denotation suffix and the timeout field). Built once per turn
         // from the turn's workspace and shell — the batch loop resolves
@@ -656,7 +667,7 @@ impl TurnRunner {
                             request.approval_mode,
                             tool_workspace.clone(),
                             workspace_host,
-                            crate::config::scratch_root(),
+                            crate::config::session_scratch_root(&owner, &self.session_id),
                             self.data_root.clone(),
                             self.session_id.clone(),
                             request.command_shell.clone(),
@@ -998,7 +1009,7 @@ impl TurnRunner {
             else {
                 continue;
             };
-            let Ok((workspace_host, _owner)) = self.workspace_binding() else {
+            let Ok((workspace_host, owner)) = self.workspace_binding() else {
                 // Fail closed: a bound session whose record cannot be
                 // read gets no auto-review probe on a guessed host.
                 continue;
@@ -1008,7 +1019,7 @@ impl TurnRunner {
                 request.approval_mode,
                 workspace.to_path_buf(),
                 workspace_host,
-                crate::config::scratch_root(),
+                crate::config::session_scratch_root(&owner, &self.session_id),
                 self.data_root.clone(),
                 self.session_id.clone(),
                 request.command_shell.clone(),

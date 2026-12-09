@@ -1348,7 +1348,7 @@ fn a_schedule_attachment_opens_the_persistent_session() {
 // --- the workspace record on the answer --------------------------------------
 
 #[test]
-fn attach_without_a_selection_creates_a_scratch_record_for_the_account() {
+fn attach_without_a_selection_carries_no_workspace() {
     let dir = temp_data_dir("attach-scratch");
     let host = Host::new();
     let mut state = DispatchState::new();
@@ -1359,27 +1359,22 @@ fn attach_without_a_selection_creates_a_scratch_record_for_the_account() {
         request("w1", &[("newChatSession", json!(true))]),
     );
     let result = success_result(response);
-    let session_id = result["snapshot"]["session"]["id"]
-        .as_str()
-        .expect("id")
-        .to_owned();
-    // The pre-change default root: the session's own scratch directory.
-    let expected_root = openbutler_daemon::config::session_scratch_root(&session_id)
-        .display()
-        .to_string();
-    assert_eq!(
-        result["snapshot"]["session"]["workspaceRoot"],
-        json!(expected_root),
-        "the default root is untouched by the stamping"
+    // No chosen directory: no workspace on the answer, none on the
+    // session - the turn resolves to the sandbox default instead of
+    // a scratch record (the owner's model: scratch is never a
+    // workspace).
+    assert!(
+        result.get("workspace").is_none(),
+        "no workspace rides the answer: {result}"
     );
-    assert_eq!(result["workspace"]["kind"], json!("scratch"));
-    assert_eq!(result["workspace"]["host"], json!("client"));
-    assert_eq!(result["workspace"]["root"], json!(expected_root));
+    assert!(
+        result["snapshot"]["session"].get("workspaceRoot").is_none(),
+        "the draft named no directory: {result}"
+    );
     let records = WorkspaceStore::new(&dir)
         .list_for_owner("")
         .expect("records");
-    assert_eq!(records.len(), 1, "the machine identity owns its scratch");
-    assert_eq!(records[0].id, result["workspace"]["id"].as_str().unwrap());
+    assert!(records.is_empty(), "nothing was stamped: {records:?}");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1427,8 +1422,14 @@ fn attach_with_a_root_creates_a_selected_record_owned_by_the_account() {
 #[test]
 fn the_attach_answer_carries_the_workspace_view() {
     let dir = temp_data_dir("attach-view");
+    let chosen = temp_data_dir("attach-view-workspace");
+    std::fs::create_dir_all(&chosen).unwrap();
     let sid = session_id(1);
-    write_session(&dir, &sid, &pretty_session(&sid, None, "view chat", true));
+    write_session(
+        &dir,
+        &sid,
+        &pretty_session(&sid, Some(&chosen.display().to_string()), "view chat", true),
+    );
     let host = Host::new();
     let mut state = DispatchState::new();
     let response = call(
@@ -1527,7 +1528,7 @@ fn a_new_chat_attach_creates_a_fresh_draft_and_binds_the_connection() {
 }
 
 #[test]
-fn an_existing_chat_without_a_root_attaches_as_scratch() {
+fn an_existing_chat_without_a_root_carries_no_workspace_and_binds_to_itself() {
     let dir = temp_data_dir("attach-existing-scratch");
     let sid = session_id(50);
     write_session(
@@ -1544,10 +1545,17 @@ fn an_existing_chat_without_a_root_attaches_as_scratch() {
         request("w50", &[("chatSessionId", json!(sid))]),
     );
     let result = success_result(response);
+    // Scratch is never stamped as a workspace: the answer carries no
+    // view, and the rootless connection binds to its own session so
+    // the gated actions still have an echo to match.
+    assert!(
+        result.get("workspace").is_none(),
+        "no workspace rides the answer: {result}"
+    );
     assert_eq!(
-        result["workspace"]["kind"],
-        json!("scratch"),
-        "an existing chat that never chose a root opens in its scratch"
+        result["bindingKey"].as_str(),
+        Some(sid.as_str()),
+        "a rootless attach binds to the session"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

@@ -45,13 +45,18 @@ pub fn scratch_root() -> PathBuf {
     scratch_base().join(chrono::Local::now().format("%Y-%m-%d").to_string())
 }
 
-/// A session's own scratch directory: `<dated root>/<session-id>`. A session
-/// that names no directory works here, so two sessions never share a file and
-/// the whole day's scratch can be discarded without touching anything worth
-/// keeping. Created on demand; a failure surfaces at the tool call that needs
-/// the directory, with the filesystem's own error.
-pub fn session_scratch_root(session_id: &str) -> PathBuf {
-    let dir = scratch_root().join(session_id);
+/// A session's own scratch directory (the agent's junk drawer, never a
+/// workspace): `<tmpdir>/opb/<account>/<date>/<session-id>` - per
+/// account so one account's scraps never enter another's, dated so a
+/// day of scratch can be discarded, per session so two sessions never
+/// share a file, and outside the data directory because it is
+/// disposable (the OS may reclaim it at any time; that is the point).
+pub fn session_scratch_root(account_id: &str, session_id: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join("opb")
+        .join(account_id)
+        .join(chrono::Local::now().format("%Y-%m-%d").to_string())
+        .join(session_id);
     let _ = std::fs::create_dir_all(&dir);
     dir
 }
