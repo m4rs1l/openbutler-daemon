@@ -123,6 +123,25 @@ impl WorkspaceStore {
         Ok(connection)
     }
 
+    /// The read path: a readonly connection in the steady state, the
+    /// store's convention for every query. The one-shot backfill still
+    /// lands on the first read after an upgrade through the writable
+    /// fallback, and a fresh directory answers empty without conjuring
+    /// a database it never had.
+    fn open_read(&self) -> Result<Option<Connection>, AuthError> {
+        let Some(connection) = ledger::open_readonly(&self.data_dir)
+            .map_err(|error| database_error(&self.data_dir, error))?
+        else {
+            return Ok(None);
+        };
+        match self.guard(&connection) {
+            Ok(true) => Ok(Some(connection)),
+            // Unguarded, or a schema the readonly open sees no key in:
+            // the writable path applies the schema and runs the backfill.
+            Ok(false) | Err(_) => Ok(Some(self.open()?)),
+        }
+    }
+
     /// Backfills one record per distinct (owner, root) pair the owned
     /// sessions carry; sessions without an owner (the host-wide legacy
     /// view) and sessions without a root are skipped. Returns how many
@@ -264,7 +283,9 @@ impl WorkspaceStore {
 
     /// One record by id; an unknown id answers `None`.
     pub fn get(&self, id: &str) -> Result<Option<WorkspaceRecord>, AuthError> {
-        let connection = self.open()?;
+        let Some(connection) = self.open_read()? else {
+            return Ok(None);
+        };
         let record = connection
             .query_row(
                 "SELECT id, owner, host, kind, root, created_at_ms
@@ -280,7 +301,9 @@ impl WorkspaceStore {
     /// One owner's records, newest first; another owner's rows never
     /// appear here.
     pub fn list_for_owner(&self, owner: &str) -> Result<Vec<WorkspaceRecord>, AuthError> {
-        let connection = self.open()?;
+        let Some(connection) = self.open_read()? else {
+            return Ok(Vec::new());
+        };
         let mut statement = connection
             .prepare(
                 "SELECT id, owner, host, kind, root, created_at_ms

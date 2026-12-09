@@ -257,3 +257,41 @@ fn migration_labels_a_scratch_root_as_scratch() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- the read path ----------------------------------------------------------
+
+#[test]
+fn get_on_a_fresh_directory_answers_none_without_creating_the_database() {
+    let dir = temp_data_dir("ws-fresh-read");
+    let store = WorkspaceStore::new(&dir);
+    let found = store.get("wsk-000000000").expect("get");
+    assert!(found.is_none(), "nothing to find");
+    assert!(
+        !dir.join("openbutler.db").exists(),
+        "a read must not conjure a database the directory never had"
+    );
+    let list = store.list_for_owner("usr-A").expect("list");
+    assert!(list.is_empty());
+    assert!(
+        !dir.join("openbutler.db").exists(),
+        "listing stays read-only on a fresh directory too"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_first_read_backfills_an_unguarded_database() {
+    let dir = temp_data_dir("ws-read-backfill");
+    schema_only(&dir);
+    let root = dir.join("proj").display().to_string();
+    seed_session(&dir, &session_id(49), Some("usr-A"), Some(&root));
+    let store = WorkspaceStore::new(&dir);
+    // No explicit migration call: the read itself must land the backfill,
+    // so an upgraded host shows its workspaces on the first list.
+    let list = store.list_for_owner("usr-A").expect("list");
+    assert_eq!(list.len(), 1, "the read ran the one-shot backfill");
+    assert_eq!(list[0].root, root);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
