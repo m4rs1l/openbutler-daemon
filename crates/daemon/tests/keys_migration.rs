@@ -161,6 +161,45 @@ fn a_failed_read_back_keeps_the_file_entry() {
 }
 
 #[test]
+fn an_empty_secrets_document_parses() {
+    let dir = temp_data_dir("migrated-shape");
+    // The exact shape Task5's removal leaves behind: the document is
+    // valid YAML with an empty provider roster and no other key.
+    std::fs::write(dir.join("config.yaml"), "providers: {}\n").expect("write the migrated shape");
+    let after = load_secrets(&dir).expect("the migrated document parses");
+    assert!(after.providers.is_empty(), "no provider holds a value");
+    let report = migrate_file_secrets(&dir).expect("rerun over the shape");
+    assert_eq!(report, Default::default(), "nothing left to import");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn booting_over_a_migrated_file_touches_nothing() {
+    let dir = temp_data_dir("migrated-zero-write");
+    seed_full_document(&dir);
+    let mut store = MemoryStore::new();
+    migrate_into(&dir, &mut store).expect("first migration");
+    let migrated = std::fs::read(dir.join("config.yaml")).expect("config bytes");
+    let roster = store.list().expect("roster");
+
+    // The next boot walks the file again: a zero-write rerun.
+    let report = migrate_file_secrets(&dir).expect("boot migration");
+    assert_eq!(report, Default::default(), "an emptied file reports zeros");
+    assert_eq!(
+        std::fs::read(dir.join("config.yaml")).expect("config bytes"),
+        migrated,
+        "the rerun never rewrites the document"
+    );
+    assert_eq!(
+        store.list().expect("roster"),
+        roster,
+        "the store is untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn the_env_hatch_skips_the_migration() {
     let dir = temp_data_dir("migrate-hatch");
     seed_full_document(&dir);
