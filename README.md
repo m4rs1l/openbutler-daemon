@@ -55,6 +55,12 @@ install, recorded in `<data-dir>/install-shape`, never re-probed):
 decision reads the marker, and a native or approval install never offers the
 `container` host at all.
 
+Sharing a whole drive or the user's home folder with the agent is a
+decision worth stating once: the attach answer carries the warning
+(`rootWarning`) while the root is unacknowledged, and
+`workspace.acknowledge-root` stamps the record once per root. The
+warning informs and never blocks - the session attaches either way.
+
 | Flag | Effect |
 |---|---|
 | `--version <x.y.z>` | install a specific release instead of the latest |

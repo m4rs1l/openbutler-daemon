@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The informed root choice: an attach whose root is a whole drive or
+  the user's home folder carries the spec's warning sentence until the
+  owner stamps `workspace.acknowledge-root` (once per root,
+  owner-scoped, idempotent, audited). The warning informs and never
+  blocks - the session attaches either way.
+
 - The plain install now runs its tools inside a real boundary: bwrap on
   Linux, Seatbelt on macOS, MXC Execution Containers on Windows 11 24H2+
   (verified on this machine: processcontainer). The installers detect the
