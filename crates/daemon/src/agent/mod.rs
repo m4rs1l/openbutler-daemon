@@ -279,7 +279,7 @@ fn sandbox_default(
     data_root: &std::path::Path,
     session_id: &str,
 ) -> Result<(ExecutionHost, String, String), String> {
-    if crate::sandbox::InstallShape::read(data_root) != Some(crate::sandbox::InstallShape::Docker) {
+    if !crate::sandbox::InstallShape::read(data_root).is_some_and(|shape| shape.has_container()) {
         return Err(NO_WORKSPACE_SENTENCE.to_owned());
     }
     let owner = crate::store::sessions::owner_of(data_root, session_id);
@@ -513,7 +513,7 @@ impl TurnRunner {
                 // tools describe the container's root; a sandboxless
                 // install refuses every call at the binding gate.
                 if crate::sandbox::InstallShape::read(&self.data_root)
-                    == Some(crate::sandbox::InstallShape::Docker)
+                    .is_some_and(|shape| shape.has_container())
                 {
                     PathBuf::from(crate::sandbox::WORKSPACE_TARGET)
                 } else {
@@ -1826,7 +1826,7 @@ mod workspace_host_tests {
         let dir = scratch("no-record-docker");
         let sid = "ses-TEST00004";
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00001");
-        InstallShape::Docker.write(&dir).expect("marker");
+        InstallShape::DOCKER.write(&dir).expect("marker");
 
         let (host, owner, _origin) = workspace_host_for(&dir, sid).expect("the sandbox default");
         assert_eq!(host, ExecutionHost::Container);
@@ -1856,7 +1856,7 @@ mod workspace_host_tests {
         use crate::sandbox::InstallShape;
         let dir = scratch("no-record-noowner");
         let sid = "ses-TEST00006";
-        InstallShape::Docker.write(&dir).expect("marker");
+        InstallShape::DOCKER.write(&dir).expect("marker");
 
         assert!(
             workspace_host_for(&dir, sid).is_err(),
@@ -1884,7 +1884,7 @@ mod workspace_host_tests {
             )
             .expect("upsert");
         write_bound_session(&dir, sid, &record.id);
-        InstallShape::Docker.write(&dir).expect("marker");
+        InstallShape::DOCKER.write(&dir).expect("marker");
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00002");
 
         let (host, owner, _origin) =

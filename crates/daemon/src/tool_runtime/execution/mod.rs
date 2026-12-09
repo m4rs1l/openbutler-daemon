@@ -28,8 +28,9 @@ pub use remote::RemoteExecutorBackend;
 /// native or approval-gated install never shows an option it cannot
 /// honour — no runtime fallback, no usage-time surprise.
 pub fn host_property() -> serde_json::Value {
-    let shape = InstallShape::read(&crate::config::data_dir()).unwrap_or(InstallShape::Approval);
-    let hosts: &[&str] = if shape.has_container() {
+    let has_container =
+        InstallShape::read(&crate::config::data_dir()).is_some_and(|shape| shape.has_container());
+    let hosts: &[&str] = if has_container {
         &["client", "container"]
     } else {
         &["client"]
@@ -196,8 +197,9 @@ pub fn resolve_for_in(
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
         ExecutionHost::Container => {
-            let shape = InstallShape::read(data_dir).unwrap_or(InstallShape::Approval);
-            if !shape.has_container() || account_id.is_empty() {
+            let has_container =
+                InstallShape::read(data_dir).is_some_and(|shape| shape.has_container());
+            if !has_container || account_id.is_empty() {
                 return Err(ExecutionError::BackendUnavailable(host));
             }
             Ok(Box::new(
@@ -254,12 +256,12 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("ob-shape-resolve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::sandbox::InstallShape::Docker.write(&dir).unwrap();
+        crate::sandbox::InstallShape::DOCKER.write(&dir).unwrap();
         let backend =
             resolve_for_in(ExecutionHost::Container, "alice", &dir).expect("docker shape resolves");
         assert_eq!(backend.host(), ExecutionHost::Container);
 
-        crate::sandbox::InstallShape::Native.write(&dir).unwrap();
+        crate::sandbox::InstallShape::NATIVE.write(&dir).unwrap();
         let error = resolve_for_in(ExecutionHost::Container, "alice", &dir)
             .err()
             .expect("a native shape refuses");

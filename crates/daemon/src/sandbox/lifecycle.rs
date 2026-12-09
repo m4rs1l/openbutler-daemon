@@ -88,7 +88,7 @@ fn op_payload(op: &str, account_id: &str) -> serde_json::Map<String, serde_json:
 
 /// The account was created: its container exists now (docker shape).
 pub fn ensure_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
-    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
+    if !InstallShape::read(data_dir).is_some_and(|shape| shape.has_container()) {
         return Ok(());
     }
     let tree = ensure_tree(data_dir, account_id)?;
@@ -124,7 +124,7 @@ pub fn ensure_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
 /// best-effort and its failure still reaches the audit chain.
 pub fn remove_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
     let mut failures = Vec::new();
-    if InstallShape::read(data_dir) == Some(InstallShape::Docker)
+    if InstallShape::read(data_dir).is_some_and(|shape| shape.has_container())
         && let Err(error) = SandboxClient::new().sandbox_op_sync(op_payload("remove", account_id))
     {
         failures.push(format!("the container could not be removed: {error}"));
@@ -145,7 +145,7 @@ pub fn remove_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
 /// The account was disabled: its container stops (it may come back on
 /// enable). Enable reverses this with [`ensure_account`].
 pub fn stop_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
-    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
+    if !InstallShape::read(data_dir).is_some_and(|shape| shape.has_container()) {
         return Ok(());
     }
     SandboxClient::new()

@@ -858,10 +858,14 @@ fn wrap_spawn(
     scratch_root: &std::path::Path,
     data_dir: &std::path::Path,
 ) -> (String, Vec<String>, std::path::PathBuf) {
-    // Only a native install carries the native wrap: a docker install
-    // runs its sandboxes as containers, an approval install has no
-    // boundary, and a marker-less test tree gets neither.
-    if crate::sandbox::InstallShape::read(data_dir) != Some(crate::sandbox::InstallShape::Native) {
+    // The boundary wrap (spec phase 5): wherever a native layer
+    // stands for this install — whatever else the install carries —
+    // the shell runs inside it: the granted roots bind, the state
+    // directory never exists inside, namespaces are unshared. Without
+    // a layer the spawn below is byte-identical to before (the
+    // product rule: the agent's computer and the client's guard are
+    // independent facts, 2026-12-10).
+    if !crate::sandbox::InstallShape::read(data_dir).is_some_and(|shape| shape.has_boundary()) {
         return (executable.to_owned(), arguments, cwd.to_path_buf());
     }
     use crate::sandbox::native::NativeSandbox;
@@ -937,7 +941,7 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
     let (program, arguments, spawn_cwd) = {
         use crate::sandbox::native::NativeSandbox;
         let native_install = crate::sandbox::InstallShape::read(&env.data_dir)
-            == Some(crate::sandbox::InstallShape::Native);
+            .is_some_and(|shape| shape.has_boundary());
         if native_install && NativeSandbox::detect() == NativeSandbox::Mxc {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.

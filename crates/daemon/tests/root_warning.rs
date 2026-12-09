@@ -74,7 +74,7 @@ fn the_account_tree_exists_at_account_creation() {
     // With the docker marker the tree (and the agent's root inside it)
     // exists before any container answers - cold start belongs to
     // account creation.
-    InstallShape::Docker.write(&dir).expect("marker");
+    InstallShape::DOCKER.write(&dir).expect("marker");
     let result = ensure_account(&dir, "usr-test0001");
     let tree = account_tree(&dir).join("usr-test0001");
     assert!(

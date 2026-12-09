@@ -68,9 +68,9 @@ fn windows_requires_the_mxc_build_gate() {
 /// The label is the honesty rule made executable (spec strings).
 #[test]
 fn only_a_real_backend_renders_the_sandbox_label() {
-    assert_eq!(NativeSandbox::Bwrap.user_label(), "Agent's sandbox");
-    assert_eq!(NativeSandbox::Seatbelt.user_label(), "Agent's sandbox");
-    assert_eq!(NativeSandbox::Mxc.user_label(), "Agent's sandbox");
+    assert_eq!(NativeSandbox::Bwrap.user_label(), "OS-protected");
+    assert_eq!(NativeSandbox::Seatbelt.user_label(), "OS-protected");
+    assert_eq!(NativeSandbox::Mxc.user_label(), "OS-protected");
     assert_eq!(
         NativeSandbox::ApprovalGated.user_label(),
         "Agent's area (approval required)"
@@ -87,7 +87,7 @@ fn has_boundary_matches_the_label() {
         NativeSandbox::Mxc,
     ] {
         assert!(backend.has_boundary(), "{backend:?}");
-        assert_eq!(backend.user_label(), "Agent's sandbox");
+        assert_eq!(backend.user_label(), "OS-protected");
     }
     assert!(!NativeSandbox::ApprovalGated.has_boundary());
     assert_eq!(
@@ -114,9 +114,9 @@ fn the_host_enum_follows_the_install_shape() {
             vec!["client"]
         }
     };
-    assert_eq!(hosts_for(InstallShape::Docker), ["client", "container"]);
-    assert_eq!(hosts_for(InstallShape::Native), ["client"]);
-    assert_eq!(hosts_for(InstallShape::Approval), ["client"]);
+    assert_eq!(hosts_for(InstallShape::DOCKER), ["client", "container"]);
+    assert_eq!(hosts_for(InstallShape::NATIVE), ["client"]);
+    assert_eq!(hosts_for(InstallShape::APPROVAL), ["client"]);
 }
 
 /// The Seatbelt profile is pure, so it pins on every platform: the

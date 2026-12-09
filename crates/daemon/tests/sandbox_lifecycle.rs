@@ -58,7 +58,7 @@ fn remove_deletes_the_tree_whatever_the_engine_answers() {
     // Docker shape: same verdict whether the plane answers or not
     // (a made-up id removes nothing real on either side).
     let dir = temp_data_dir("lifecycle-remove-docker");
-    InstallShape::Docker.write(&dir).expect("marker");
+    InstallShape::DOCKER.write(&dir).expect("marker");
     let docker = seed_tree(&dir, "usr-treetest02");
     let result = remove_account(&dir, "usr-treetest02");
     assert!(

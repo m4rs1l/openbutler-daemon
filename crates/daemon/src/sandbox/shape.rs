@@ -1,63 +1,156 @@
-//! The install shape: which boundary backend this install chose, read
-//! from the marker the installer writes (spec: "the install chooses the
-//! backend"). Every runtime decision reads this one file — there is no
-//! per-call probing and no fallback: the shape is a install-time fact.
+//! The install facts: two independent truths this install recorded
+//! (product rule, 2026-12-10 — the container and the native layer
+//! are different things).
 //!
-//! Marker file: `<data_dir>/install-shape` containing one of
-//! `docker`, `native`, `approval`.
+//! - **agent-computer** — does this install carry the agent's own
+//!   computer (docker containers, daemon side)? A place and a feature.
+//! - **client-protection** — is client-side work wrapped by the
+//!   OS-native layer, or does only the approval gate stand? A guard,
+//!   never a place.
+//!
+//! Marker file: `<data_dir>/install-shape` with two lines:
+//!
+//! ```text
+//! agent-computer=docker|none
+//! client-protection=native|approval
+//! ```
+//!
+//! A legacy single-word marker (`docker` / `native` / `approval`) is
+//! read as the old three-way choice and completed: the protection
+//! fact comes from the platform probe, so a legacy `docker` install
+//! gains the native layer wherever the platform has one (owner
+//! decision, 2026-12-10 — the gap closes for existing installs too).
+//! An absent or unreadable marker answers `None`: never a guess.
 
-use std::fmt;
 use std::path::{Path, PathBuf};
 
-/// Which boundary this install runs with.
+/// Whether this install carries the agent's own computer (daemon-side
+/// containers). Independent of how client work is protected.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum InstallShape {
-    /// Docker is present and this install uses containers for the
-    /// account sandboxes.
+pub enum AgentComputer {
+    /// Docker is present; `host=container` calls may resolve.
     Docker,
-    /// The OS-native sandbox (bwrap / Seatbelt / MXC).
+    /// No containers: the agent has no computer of its own here.
+    None,
+}
+
+/// How client-side work is protected. Independent of the agent's
+/// computer: a docker install may still carry the native layer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClientProtection {
+    /// The OS-native layer (bwrap / Seatbelt / MXC) wraps client runs.
     Native,
-    /// No boundary backend: the approval gate is the only layer.
+    /// No native layer: only the approval gate stands.
     Approval,
+}
+
+/// Both install facts, read from the one marker file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct InstallShape {
+    /// The agent's own computer (daemon side).
+    pub agent_computer: AgentComputer,
+    /// The guard over client-side work.
+    pub client_protection: ClientProtection,
 }
 
 impl InstallShape {
     /// The marker file's name inside the data directory.
     pub const FILE: &'static str = "install-shape";
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Docker => "docker",
-            Self::Native => "native",
-            Self::Approval => "approval",
-        }
-    }
+    /// The docker install preset: the agent's computer, no client
+    /// boundary recorded (deterministic in tests whatever the host
+    /// platform probes; a real install completes the protection fact
+    /// through [`InstallShape::detect`] or the legacy read).
+    pub const DOCKER: Self = Self {
+        agent_computer: AgentComputer::Docker,
+        client_protection: ClientProtection::Approval,
+    };
+    /// The plain install with a native layer and no containers.
+    pub const NATIVE: Self = Self {
+        agent_computer: AgentComputer::None,
+        client_protection: ClientProtection::Native,
+    };
+    /// No boundary backend at all: the approval gate only.
+    pub const APPROVAL: Self = Self {
+        agent_computer: AgentComputer::None,
+        client_protection: ClientProtection::Approval,
+    };
 
-    /// Reads the marker; an absent or unreadable marker answers
-    /// `None` (the caller decides how to complete an old install —
-    /// never a per-call probe).
+    /// Reads the marker; an absent, partial, or unreadable marker
+    /// answers `None` (the caller decides how to complete an old
+    /// install — never a per-call probe).
     pub fn read(data_dir: &Path) -> Option<Self> {
         let text = std::fs::read_to_string(marker_path(data_dir)).ok()?;
-        match text.trim() {
-            "docker" => Some(Self::Docker),
-            "native" => Some(Self::Native),
-            "approval" => Some(Self::Approval),
-            _ => None,
+        let text = text.trim();
+        if text.contains('=') {
+            return Self::parse_two_line(text);
         }
+        Self::parse_legacy(text)
+    }
+
+    /// The two-line format: both facts must be present and known.
+    fn parse_two_line(text: &str) -> Option<Self> {
+        let mut computer = None;
+        let mut protection = None;
+        for line in text.lines() {
+            match line.split_once('=') {
+                Some(("agent-computer", "docker")) => computer = Some(AgentComputer::Docker),
+                Some(("agent-computer", "none")) => computer = Some(AgentComputer::None),
+                Some(("client-protection", "native")) => {
+                    protection = Some(ClientProtection::Native)
+                }
+                Some(("client-protection", "approval")) => {
+                    protection = Some(ClientProtection::Approval)
+                }
+                _ => return None,
+            }
+        }
+        Some(Self {
+            agent_computer: computer?,
+            client_protection: protection?,
+        })
+    }
+
+    /// The legacy single word: the old three-way choice, with the
+    /// protection fact completed from the platform probe — a legacy
+    /// `docker` install gains the native layer where the platform
+    /// carries one (owner decision, 2026-12-10).
+    fn parse_legacy(text: &str) -> Option<Self> {
+        let shape = match text {
+            "docker" => Self {
+                agent_computer: AgentComputer::Docker,
+                client_protection: platform_protection(),
+            },
+            "native" => Self::NATIVE,
+            "approval" => Self::APPROVAL,
+            _ => return None,
+        };
+        Some(shape)
     }
 
     /// Writes the marker (the installer's job; the daemon's one-time
     /// backfill for installs that predate it).
     pub fn write(self, data_dir: &Path) -> std::io::Result<()> {
+        let computer = match self.agent_computer {
+            AgentComputer::Docker => "docker",
+            AgentComputer::None => "none",
+        };
+        let protection = match self.client_protection {
+            ClientProtection::Native => "native",
+            ClientProtection::Approval => "approval",
+        };
         std::fs::create_dir_all(data_dir)?;
-        std::fs::write(marker_path(data_dir), self.as_str())
+        std::fs::write(
+            marker_path(data_dir),
+            format!("agent-computer={computer}\nclient-protection={protection}\n"),
+        )
     }
 
     /// One-time completion for installs that predate the marker: when
     /// it is absent, run the same auto choice the installer would make
-    /// and record it. An existing marker is never rewritten (the
-    /// install's decision stands), and an unknown marker is replaced by
-    /// the auto choice rather than trusted.
+    /// and record it. An existing marker — either format — is never
+    /// rewritten (the install's decision stands), and an unknown
+    /// marker is replaced by the auto choice rather than trusted.
     pub fn backfill(data_dir: &Path) -> std::io::Result<()> {
         match Self::read(data_dir) {
             Some(_) => Ok(()),
@@ -65,43 +158,41 @@ impl InstallShape {
         }
     }
 
-    /// The auto choice: docker when the engine answers, else this
-    /// platform's native sandbox, else the approval gate.
+    /// The auto choice, as two independent facts: the engine decides
+    /// the agent's computer, the platform probe decides the client
+    /// guard — one never excludes the other.
     pub fn detect() -> Self {
-        if engine_answers() {
-            return Self::Docker;
+        let agent_computer = if engine_answers() {
+            AgentComputer::Docker
+        } else {
+            AgentComputer::None
+        };
+        Self {
+            agent_computer,
+            client_protection: platform_protection(),
         }
-        #[cfg(target_os = "linux")]
-        {
-            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Bwrap {
-                return Self::Native;
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Seatbelt {
-                return Self::Native;
-            }
-        }
-        #[cfg(windows)]
-        {
-            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Mxc {
-                return Self::Native;
-            }
-        }
-        Self::Approval
     }
 
-    /// Whether this shape carries a real container boundary: only the
-    /// docker shape may answer `host=container` calls.
+    /// Whether this install carries the agent's own computer: only
+    /// that fact may answer `host=container` calls.
     pub fn has_container(self) -> bool {
-        self == Self::Docker
+        self.agent_computer == AgentComputer::Docker
+    }
+
+    /// Whether client-side runs are wrapped by the native layer —
+    /// independent of the agent's computer.
+    pub fn has_boundary(self) -> bool {
+        self.client_protection == ClientProtection::Native
     }
 }
 
-impl fmt::Display for InstallShape {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(self.as_str())
+/// The platform's own answer for the protection fact: whatever
+/// native backend this machine carries, else the approval gate.
+fn platform_protection() -> ClientProtection {
+    if super::native::NativeSandbox::detect().has_boundary() {
+        ClientProtection::Native
+    } else {
+        ClientProtection::Approval
     }
 }
 
@@ -133,12 +224,12 @@ mod tests {
     }
 
     #[test]
-    fn the_marker_round_trips_every_shape() {
+    fn the_marker_round_trips_every_preset() {
         let dir = temp_dir("round");
         for shape in [
-            InstallShape::Docker,
-            InstallShape::Native,
-            InstallShape::Approval,
+            InstallShape::DOCKER,
+            InstallShape::NATIVE,
+            InstallShape::APPROVAL,
         ] {
             shape.write(&dir).expect("write");
             assert_eq!(InstallShape::read(&dir), Some(shape));
@@ -147,11 +238,17 @@ mod tests {
     }
 
     #[test]
-    fn an_absent_or_unknown_marker_is_none_never_a_guess() {
+    fn an_absent_partial_or_unknown_marker_is_none_never_a_guess() {
         let dir = temp_dir("absent");
         assert_eq!(InstallShape::read(&dir), None, "absent is not a shape");
         std::fs::write(dir.join(InstallShape::FILE), "banana\n").unwrap();
         assert_eq!(InstallShape::read(&dir), None, "garbage is not a shape");
+        std::fs::write(
+            dir.join(InstallShape::FILE),
+            "agent-computer=docker\nclient-protection=banana\n",
+        )
+        .unwrap();
+        assert_eq!(InstallShape::read(&dir), None, "half a shape is none");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -160,29 +257,60 @@ mod tests {
         let dir = temp_dir("backfill");
         // Absent: the auto choice is recorded exactly once.
         InstallShape::backfill(&dir).expect("backfill");
-        let first = InstallShape::read(&dir).expect("a shape lands");
-        assert!(
-            matches!(
-                first,
-                InstallShape::Docker | InstallShape::Native | InstallShape::Approval
-            ),
-            "auto picks one of the three, got {first:?}"
-        );
+        assert!(InstallShape::read(&dir).is_some(), "a shape lands");
         // Present: the install's decision stands, even a forced one.
-        InstallShape::Docker.write(&dir).unwrap();
+        InstallShape::DOCKER.write(&dir).unwrap();
         InstallShape::backfill(&dir).expect("backfill over present");
         assert_eq!(
             InstallShape::read(&dir),
-            Some(InstallShape::Docker),
+            Some(InstallShape::DOCKER),
             "backfill never rewrites a marker"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
-    fn only_the_docker_shape_carries_a_container() {
-        assert!(InstallShape::Docker.has_container());
-        assert!(!InstallShape::Native.has_container());
-        assert!(!InstallShape::Approval.has_container());
+    fn the_two_facts_are_independent() {
+        // The product rule (2026-12-10): a docker install may carry
+        // the native layer — the old enum could not say this.
+        let dir = temp_dir("independent");
+        InstallShape {
+            agent_computer: AgentComputer::Docker,
+            client_protection: ClientProtection::Native,
+        }
+        .write(&dir)
+        .unwrap();
+        let shape = InstallShape::read(&dir).expect("reads back");
+        assert!(shape.has_container(), "the agent's computer stands");
+        assert!(shape.has_boundary(), "the client guard stands too");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_legacy_docker_marker_gains_the_platform_protection() {
+        // Owner decision (2026-12-10): the legacy three-way word is
+        // completed with the platform probe, so an existing docker
+        // install closes the gap wherever the platform has a layer.
+        let dir = temp_dir("legacy");
+        std::fs::write(dir.join(InstallShape::FILE), "docker").unwrap();
+        let shape = InstallShape::read(&dir).expect("legacy reads");
+        assert_eq!(shape.agent_computer, AgentComputer::Docker);
+        let expected = if crate::sandbox::native::NativeSandbox::detect().has_boundary() {
+            ClientProtection::Native
+        } else {
+            ClientProtection::Approval
+        };
+        assert_eq!(shape.client_protection, expected, "platform completes it");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn only_the_docker_fact_carries_a_container() {
+        assert!(InstallShape::DOCKER.has_container());
+        assert!(!InstallShape::NATIVE.has_container());
+        assert!(!InstallShape::APPROVAL.has_container());
+        assert!(InstallShape::NATIVE.has_boundary());
+        assert!(!InstallShape::DOCKER.has_boundary());
+        assert!(!InstallShape::APPROVAL.has_boundary());
     }
 }
