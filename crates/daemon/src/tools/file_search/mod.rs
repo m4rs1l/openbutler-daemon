@@ -202,7 +202,7 @@ fn run_glob(context: &ToolCallContext) -> Value {
     let mut files: Vec<String> = Vec::new();
     let mut scanned = 0usize;
     let mut truncated = false;
-    for (path, relative) in walk_files(&root, &mut scanned) {
+    for (path, relative) in walk_files(&root, &mut scanned, &context.data_dir) {
         if scanned > MAX_FILES_SCANNED {
             truncated = true;
             break;
@@ -311,7 +311,7 @@ fn run_grep(context: &ToolCallContext) -> Value {
         candidates.push((root.clone(), name));
     } else {
         let mut scanned = 0usize;
-        for (path, relative) in walk_files(&root, &mut scanned) {
+        for (path, relative) in walk_files(&root, &mut scanned, &context.data_dir) {
             if scanned > MAX_FILES_SCANNED {
                 scan_capped = true;
                 break;
@@ -413,7 +413,7 @@ fn limit_input(
 
 /// A depth-first walk that skips noise directories and symlinks and never
 /// escapes the root. `scanned` counts files seen so a caller can cap the scan.
-fn walk_files(root: &Path, scanned: &mut usize) -> Vec<(PathBuf, String)> {
+fn walk_files(root: &Path, scanned: &mut usize, data_dir: &Path) -> Vec<(PathBuf, String)> {
     let mut stack: Vec<(PathBuf, String)> = vec![(root.to_path_buf(), String::new())];
     let mut files: Vec<(PathBuf, String)> = Vec::new();
     while let Some((directory, relative)) = stack.pop() {
@@ -429,6 +429,12 @@ fn walk_files(root: &Path, scanned: &mut usize) -> Vec<(PathBuf, String)> {
                 format!("{relative}/{name}")
             };
             let path = directory.join(&name);
+            // The state set is pruned from every walk: a parent root
+            // may be a legitimate search while its state subtree stays
+            // unread (review High — traversal by search).
+            if crate::self_protected::is_state_path_in(data_dir, &path) {
+                continue;
+            }
             let Ok(file_type) = entry.file_type() else {
                 continue;
             };

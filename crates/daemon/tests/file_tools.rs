@@ -539,3 +539,63 @@ async fn reading_a_state_file_is_refused() {
     );
     assert!(!target.exists(), "nothing lands in the state set");
 }
+
+#[tokio::test]
+async fn grep_never_reads_state_through_an_ancestor_root() {
+    let fixture = Fixture::new("grep-state");
+    fixture.write("notes.txt", "needlevisible\n");
+    std::fs::write(fixture.data.join("settings.yaml"), "needlesecret: true\n").unwrap();
+    let tool = create_grep_tool(&fixture.root);
+    // The ancestor root contains the state directory; the walk must
+    // prune it instead of reading state lines (review High).
+    let ancestor = fixture.root.parent().unwrap().display().to_string();
+    let result = run(
+        &tool,
+        &fixture.context(json!({ "pattern": "needle", "regex": false, "path": ancestor })),
+    )
+    .await;
+    assert_eq!(result["status"], "completed", "{result}");
+    let matches = result["matches"].as_array().expect("matches");
+    for entry in matches {
+        let path = entry["path"].as_str().expect("path");
+        assert!(
+            !path.contains("settings.yaml"),
+            "state is never read through a parent root: {path}"
+        );
+    }
+    assert!(
+        matches
+            .iter()
+            .any(|entry| entry["path"].as_str().expect("path").ends_with("notes.txt")),
+        "legitimate files under the ancestor are still found: {matches:?}"
+    );
+}
+
+#[tokio::test]
+async fn glob_never_lists_state_through_an_ancestor_root() {
+    let fixture = Fixture::new("glob-state");
+    fixture.write("notes.txt", "x");
+    std::fs::write(fixture.data.join("secrets.env"), "KEY=1").unwrap();
+    let tool = create_glob_tool(&fixture.root);
+    let ancestor = fixture.root.parent().unwrap().display().to_string();
+    let result = run(
+        &tool,
+        &fixture.context(json!({ "pattern": "**/*", "path": ancestor })),
+    )
+    .await;
+    assert_eq!(result["status"], "completed", "{result}");
+    let files = result["files"].as_array().expect("files");
+    for entry in files {
+        let path = entry.as_str().expect("path");
+        assert!(
+            !path.contains("secrets.env"),
+            "state never appears in a glob: {path}"
+        );
+    }
+    assert!(
+        files
+            .iter()
+            .any(|entry| entry.as_str().expect("path").ends_with("notes.txt")),
+        "legitimate files under the ancestor are still listed: {files:?}"
+    );
+}
