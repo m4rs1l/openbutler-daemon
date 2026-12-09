@@ -311,6 +311,12 @@ fn workspace_host_for(
         .get(&workspace_id)
         .map_err(|_| WORKSPACE_READ_FAILURE.to_owned())?
         .ok_or_else(|| WORKSPACE_READ_FAILURE.to_owned())?;
+    // A scratch record from before the model change is not a
+    // workspace: the junk drawer never selects a host, so a stale
+    // binding resolves exactly like no binding at all.
+    if record.kind == openbutler_protocol::session::WorkspaceKind::Scratch {
+        return sandbox_default(data_root, session_id);
+    }
     // The owner travels with the host: the container backend names the
     // account's own sandbox from it (never a guess at call time).
     Ok((record.host, record.owner))
@@ -1829,6 +1835,33 @@ mod workspace_host_tests {
             workspace_host_for(&dir, sid).is_err(),
             "no account, no container: never a guessed owner"
         );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A scratch record from before the model change is not a
+    /// workspace: it resolves exactly like no binding at all, so the
+    /// stale rows on an existing install stop selecting the client.
+    #[test]
+    fn a_stale_scratch_record_resolves_to_the_sandbox_default() {
+        use crate::sandbox::InstallShape;
+        let dir = scratch("stale-scratch");
+        let sid = "ses-TEST00007";
+        let record = crate::WorkspaceStore::new(&dir)
+            .upsert(
+                "",
+                ExecutionHost::Client,
+                WorkspaceKind::Scratch,
+                "/tmp/opb/legacy",
+                1_700_000_000_000,
+            )
+            .expect("upsert");
+        write_bound_session(&dir, sid, &record.id);
+        InstallShape::Docker.write(&dir).expect("marker");
+        crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00002");
+
+        let (host, owner) = workspace_host_for(&dir, sid).expect("the stale record is inert");
+        assert_eq!(host, ExecutionHost::Container);
+        assert_eq!(owner, "usr-OWNER00002");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
