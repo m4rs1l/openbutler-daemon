@@ -14,6 +14,7 @@ pub mod compaction;
 pub mod config;
 pub mod default_model;
 pub mod dispatch;
+pub mod executor;
 pub mod id;
 pub mod indexing;
 pub mod keys;

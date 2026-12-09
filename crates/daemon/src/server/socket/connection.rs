@@ -11,23 +11,25 @@
 //! or silent socket is closed — fail closed, so an open port never holds an
 //! unauthenticated connection alive.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
+use openbutler_protocol::job::{EXECUTOR_SUBSCRIBE, JOB_RESULT, JobResult};
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{
     DaemonResponse, FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES,
 };
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::sync::{mpsc, watch};
+use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, Host};
+use crate::executor::OriginHandle;
 use crate::store::device_sessions::expires_at_iso;
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
@@ -379,6 +381,109 @@ where
             // identity for it.
             host.clients().identify(roster_id, Some(""), Some(""), None);
         }
+    }
+
+    // The executor door (spec: remote client executor, faz8a task 3):
+    // an origin whose first frame subscribes turns this connection into
+    // its pump — outbound commands ride the writer, `job.result` frames
+    // complete pending jobs. Any other first frame joins the queue the
+    // main loop below already drains, exactly as before.
+    if let Some(frame) = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await {
+        let subscribed = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
+            .ok()
+            .filter(|request| request.action == EXECUTOR_SUBSCRIBE)
+            .and_then(|request| {
+                let origin = request.payload.get("originId")?.as_str()?.to_owned();
+                (!origin.is_empty() && origin.len() <= 64 && origin.is_ascii())
+                    .then_some((request, origin))
+            });
+        if let Some((request, origin)) = subscribed {
+            let (tx, mut rx) = mpsc::unbounded_channel();
+            // A clone for ownership checks: a newer subscribe must never
+            // lose its slot to this connection's exit.
+            let mine = tx.clone();
+            let pending_jobs: Arc<Mutex<HashMap<String, oneshot::Sender<JobResult>>>> =
+                Arc::new(Mutex::new(HashMap::new()));
+            crate::executor::registry().subscribe(
+                &origin,
+                OriginHandle {
+                    to_origin: tx,
+                    pending: pending_jobs.clone(),
+                },
+            );
+            // The ack rides the same envelope every door uses; computed
+            // before the subscribe so a serialization failure (which
+            // cannot happen for a Value payload) leaves no slot behind.
+            let ack = serde_json::to_vec(&dispatch::envelope_success(
+                &request.id,
+                serde_json::json!({ "subscribed": true }),
+            ))
+            .map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            });
+            let Ok(ack) = ack else {
+                crate::executor::registry().drop_origin_if_current(&origin, &mine);
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            };
+            if outbound.send_confirmed(ack).await.is_err() {
+                crate::executor::registry().drop_origin_if_current(&origin, &mine);
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            }
+            // The pump: commands out, job results in, until the socket
+            // ends or a newer subscribe displaces this origin.
+            loop {
+                tokio::select! {
+                    changed = close_rx.changed() => {
+                        if changed.is_err() || *close_rx.borrow() {
+                            break;
+                        }
+                    }
+                    frame = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending) => {
+                        let Some(frame) = frame else { break };
+                        // Only job frames belong to the pump; anything
+                        // else is not this connection's business.
+                        if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
+                            && request.action == JOB_RESULT
+                            && let Ok(result) = serde_json::from_value::<JobResult>(Value::Object(request.payload))
+                        {
+                            let sender = {
+                                let mut jobs = pending_jobs
+                                    .lock()
+                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                jobs.remove(&result.job_id)
+                            };
+                            let _ = sender.map(|sender| sender.send(result));
+                        }
+                    }
+                    outbound_frame = rx.recv() => {
+                        let Some(frame) = outbound_frame else {
+                            // Every sender dropped: a newer subscribe
+                            // displaced this origin (the slot already
+                            // belongs to the newer connection).
+                            break;
+                        };
+                        if outbound.send(frame).await.is_err() {
+                            break;
+                        }
+                    }
+                }
+            }
+            // Ownership-checked: this exit must never remove a newer
+            // connection's slot (re-subscribe during disconnect).
+            crate::executor::registry().drop_origin_if_current(&origin, &mine);
+            drop(dispatch_state);
+            drop(roster);
+            drop_connection(outbound, writer_task).await;
+            return;
+        }
+        pending.push_front(frame);
     }
 
     loop {
