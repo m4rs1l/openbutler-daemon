@@ -110,39 +110,100 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
             "lines": [screen_line("info", "Nothing added.")]
         }));
     }
-    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    let mut secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
-    let entry = secrets
+    let loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
+    let secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
+    // The legacy document may still hold this provider's values; they
+    // move into the store on this write (the boot migration walks the
+    // rest).
+    let legacy = secrets
         .providers
-        .entry(provider.clone())
-        .or_insert(ProviderSecrets { keys: Vec::new() });
-    let mut merged = entry.keys.clone();
+        .get(&provider)
+        .map(|entry| entry.keys.clone())
+        .unwrap_or_default();
+    let template = loaded
+        .store
+        .providers
+        .get(&provider)
+        .cloned()
+        .unwrap_or(ProviderState {
+            enabled: true,
+            keys: Vec::new(),
+            key_slots: Vec::new(),
+            models: None,
+            url: None,
+            npm: None,
+            options: None,
+            routing: None,
+            model_routing: None,
+            payload: None,
+            model_specs: None,
+        });
+    let mut store = crate::keys::backend(data_dir);
+    let mut merged: Vec<String> = Vec::new();
+    for slot in 0..template.key_slots.len() {
+        if let Ok(Some(value)) = store.get(&crate::keys::account::provider_key(&provider, slot)) {
+            merged.push(value);
+        }
+    }
+    for key in legacy {
+        if !merged.contains(&key) {
+            merged.push(key);
+        }
+    }
+    let before = merged.len();
     for key in normalized {
         if !merged.contains(&key) {
             merged.push(key);
         }
     }
-    let added = merged.len() - entry.keys.len();
-    entry.keys = merged.clone();
-    // The store mirrors the keys in memory (the write strips them from
-    // settings.yaml); a fresh provider entry starts enabled.
-    let existing = loaded.store.providers.get(&provider).cloned();
-    let mut state = existing.unwrap_or(ProviderState {
-        enabled: true,
-        keys: Vec::new(),
-        models: None,
-        url: None,
-        npm: None,
-        options: None,
-        routing: None,
-        model_routing: None,
-        payload: None,
-        model_specs: None,
-    });
+    let added = merged.len() - before;
+    for (slot, value) in merged.iter().enumerate() {
+        store
+            .set(&crate::keys::account::provider_key(&provider, slot), value)
+            .map_err(|error| error.to_string())?;
+    }
+    // The file backend's own write bumps the pair revision; re-read
+    // both halves so the final save is not stale. With the file
+    // backend the re-read carries the values just written; only the
+    // native store leaves this provider's values in the file.
+    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
+    let mut secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
+    let mut state = loaded
+        .store
+        .providers
+        .get(&provider)
+        .cloned()
+        .unwrap_or(ProviderState {
+            enabled: true,
+            keys: Vec::new(),
+            key_slots: Vec::new(),
+            models: None,
+            url: None,
+            npm: None,
+            options: None,
+            routing: None,
+            model_routing: None,
+            payload: None,
+            model_specs: None,
+        });
     state.keys = merged;
+    state.key_slots = (0..state.keys.len()).collect();
     loaded.store.providers.insert(provider.clone(), state);
     if !loaded.store.provider_order.contains(&provider) {
         loaded.store.provider_order.push(provider.clone());
+    }
+    if matches!(
+        crate::keys::backend_kind(),
+        crate::keys::BackendKind::Native
+    ) {
+        // The values moved into the platform store; the file copy of
+        // this provider leaves with the save.
+        secrets
+            .providers
+            .entry(provider.clone())
+            .or_insert_with(|| ProviderSecrets { keys: Vec::new() })
+            .keys
+            .clear();
     }
     crate::settings::save_settings_with_secrets(data_dir, &mut loaded, &secrets)
         .map_err(|error| error.to_string())?;
@@ -168,12 +229,14 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
 pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
     let provider = super::require(request.get("provider"), "provider", MAX_PROVIDER_BYTES)?;
     classify(host, &provider)?;
-    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    let mut secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
-    let removed = secrets
+    let loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
+    // The roster is the mirror: hydrated from the store after the
+    // switch, folded from a legacy file exactly as before.
+    let removed = loaded
+        .store
         .providers
         .get(&provider)
-        .map(|entry| entry.keys.len())
+        .map(|state| state.keys.len())
         .unwrap_or(0);
     if removed == 0 {
         return Ok(json!({
@@ -185,6 +248,18 @@ pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
             )]
         }));
     }
+    let mut store = crate::keys::backend(data_dir);
+    if let Some(state) = loaded.store.providers.get(&provider) {
+        for slot in &state.key_slots {
+            store
+                .delete(&crate::keys::account::provider_key(&provider, *slot))
+                .map_err(|error| error.to_string())?;
+        }
+    }
+    // The file backend's own delete bumps the pair revision; re-read
+    // both halves so the final save is not stale.
+    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
+    let mut secrets = crate::settings::load_secrets(data_dir).map_err(|error| error.to_string())?;
     secrets
         .providers
         .entry(provider.clone())
@@ -193,6 +268,7 @@ pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
         .clear();
     if let Some(state) = loaded.store.providers.get_mut(&provider) {
         state.keys.clear();
+        state.key_slots.clear();
     }
     crate::settings::save_settings_with_secrets(data_dir, &mut loaded, &secrets)
         .map_err(|error| error.to_string())?;

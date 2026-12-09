@@ -117,6 +117,7 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
                 .unwrap_or(ProviderState {
                     enabled: true,
                     keys: Vec::new(),
+                    key_slots: Vec::new(),
                     models: None,
                     url: None,
                     npm: None,

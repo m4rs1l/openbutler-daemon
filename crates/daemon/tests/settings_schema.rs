@@ -40,8 +40,7 @@ fn load_err(root: &Path) -> String {
 
 const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, custodian";
 
-const KNOWN_PROVIDER: &str =
-    "enabled, keys, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
+const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
 #[test]
 fn missing_files_load_the_empty_machine() {

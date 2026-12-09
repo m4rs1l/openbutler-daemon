@@ -13,6 +13,12 @@ use crate::shape::{as_record, js_len};
 pub struct ProviderState {
     pub enabled: bool,
     pub keys: Vec<String>,
+    /// The credential-store roster: which dense slots this provider
+    /// holds. Empty on legacy files (the document supplies values
+    /// until the migration runs); persisted because the platform
+    /// store cannot enumerate.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub key_slots: Vec<usize>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub models: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -67,6 +73,27 @@ pub fn parse_provider_state(raw: &Value, id: &str) -> Result<ProviderState, Sett
         keys: match record.get("keys") {
             None => Vec::new(),
             Some(value) => string_array(value, &format!("providers.{id}.keys"))?,
+        },
+        key_slots: match record.get("keySlots") {
+            None => Vec::new(),
+            Some(value) => {
+                let Some(list) = value.as_array() else {
+                    return Err(SettingsError(format!(
+                        "providers.{id}.keySlots must be an array of slot numbers."
+                    )));
+                };
+                let mut slots = Vec::with_capacity(list.len());
+                for entry in list {
+                    let Some(slot) = entry.as_u64().and_then(|slot| usize::try_from(slot).ok())
+                    else {
+                        return Err(SettingsError(format!(
+                            "providers.{id}.keySlots must be an array of slot numbers."
+                        )));
+                    };
+                    slots.push(slot);
+                }
+                slots
+            }
         },
         models: None,
         url: None,

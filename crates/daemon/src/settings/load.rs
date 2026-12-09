@@ -52,7 +52,7 @@ pub fn load_settings(data_dir: &Path) -> Result<LoadedSettings, SettingsError> {
                 };
                 let mut settings = parse_store(record)?;
                 let secrets = load_secrets_unlocked(data_dir)?;
-                merge_secrets(&mut settings, &secrets);
+                merge_secrets(&mut settings, &secrets, data_dir);
                 settings
             }
         }
@@ -61,7 +61,7 @@ pub fn load_settings(data_dir: &Path) -> Result<LoadedSettings, SettingsError> {
             // settings are a configured provider, not an empty one.
             let mut settings = default_settings();
             let secrets = load_secrets_unlocked(data_dir)?;
-            merge_secrets(&mut settings, &secrets);
+            merge_secrets(&mut settings, &secrets, data_dir);
             settings
         }
         Err(error) => return Err(SettingsError(error.to_string())),
@@ -146,7 +146,11 @@ pub(crate) fn load_secrets_unlocked(data_dir: &Path) -> Result<SecretsStore, Set
 /// Folds the secret store into the loaded settings: keys from both files
 /// unite (a hand edit on either side never loses a key); a config-only
 /// provider is created enabled and joins the provider order.
-pub(crate) fn merge_secrets(settings: &mut SettingsStore, secrets: &SecretsStore) {
+pub(crate) fn merge_secrets(
+    settings: &mut SettingsStore,
+    secrets: &SecretsStore,
+    data_dir: &std::path::Path,
+) {
     for (id, secret) in &secrets.providers {
         match settings.providers.get_mut(id) {
             Some(existing) => {
@@ -164,6 +168,7 @@ pub(crate) fn merge_secrets(settings: &mut SettingsStore, secrets: &SecretsStore
                     super::schema::ProviderState {
                         enabled: true,
                         keys: secret.keys.clone(),
+                        key_slots: Vec::new(),
                         models: None,
                         url: None,
                         npm: None,
@@ -178,6 +183,35 @@ pub(crate) fn merge_secrets(settings: &mut SettingsStore, secrets: &SecretsStore
         }
         if !settings.provider_order.contains(id) {
             settings.provider_order.push(id.clone());
+        }
+    }
+    // A provider that carries the keySlots roster reads its values
+    // from the credential store; the file fold above only supplies
+    // legacy values until the migration clears them. A store error
+    // keeps the display as it was - the authoritative read (the turn
+    // context) fails closed on its own.
+    let backend = crate::keys::backend(data_dir);
+    for (id, state) in settings.providers.iter_mut() {
+        if state.key_slots.is_empty() {
+            continue;
+        }
+        let mut from_store = Vec::with_capacity(state.key_slots.len());
+        let mut complete = true;
+        for slot in &state.key_slots {
+            match backend.get(&crate::keys::account::provider_key(id, *slot)) {
+                Ok(Some(value)) => from_store.push(value),
+                Ok(None) => {
+                    complete = false;
+                    break;
+                }
+                Err(_) => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if complete {
+            state.keys = from_store;
         }
     }
 }

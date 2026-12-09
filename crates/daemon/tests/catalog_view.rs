@@ -53,6 +53,7 @@ fn provider_state(keys: &[&str], models: &[&str], url: Option<&str>) -> Provider
     ProviderState {
         enabled: true,
         keys: keys.iter().map(|key| (*key).to_owned()).collect(),
+        key_slots: Vec::new(),
         models: if models.is_empty() {
             None
         } else {

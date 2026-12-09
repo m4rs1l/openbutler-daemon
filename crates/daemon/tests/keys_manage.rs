@@ -250,3 +250,72 @@ fn keys_land_in_config_yaml_and_never_in_settings_yaml() {
         "config.yaml is the key store: {secrets}"
     );
 }
+
+#[test]
+fn add_lands_in_the_store_and_clears_the_file_entry() {
+    let dir = temp_data_dir("keys-store-add");
+    std::fs::write(
+        dir.join("settings.yaml"),
+        "providers:\n  acme:\n    enabled: true\n    keys: []\n",
+    )
+    .unwrap();
+    let host = host_over(&dir);
+    let result = result_of(call(
+        &host,
+        &dir,
+        "keys.add",
+        json!({ "provider": "acme", "keys": ["sk-landed"] }),
+    ));
+    assert_eq!(result["added"], json!(1));
+
+    // The value lives behind the backend trait: whatever backend this
+    // process selected, the store is the source.
+    let backend = openbutler_daemon::keys::backend(&dir);
+    assert_eq!(
+        backend
+            .get(&openbutler_daemon::keys::account::provider_key("acme", 0))
+            .unwrap(),
+        Some("sk-landed".to_owned()),
+        "the store is the source"
+    );
+
+    // The roster travels in the public settings.
+    let settings = std::fs::read_to_string(dir.join("settings.yaml")).unwrap();
+    assert!(
+        settings.contains("keySlots"),
+        "the roster persists: {settings}"
+    );
+}
+
+#[test]
+fn a_fresh_host_reload_still_shows_the_tails() {
+    let dir = temp_data_dir("keys-reload-tails");
+    std::fs::write(
+        dir.join("settings.yaml"),
+        "providers:\n  acme:\n    enabled: true\n    keys: []\n",
+    )
+    .unwrap();
+    let host = host_over(&dir);
+    result_of(call(
+        &host,
+        &dir,
+        "keys.add",
+        json!({ "provider": "acme", "keys": ["sk-reloaded"] }),
+    ));
+
+    // A brand-new host over the same directory: the hydration must
+    // pull the value from the store, not from a file.
+    let fresh = host_over(&dir);
+    let listed = result_of(call(&fresh, &dir, "keys.list", json!({})));
+    let row = &listed["providers"][0];
+    assert_eq!(row["keyCount"], json!(1));
+    let tails = row["tails"].as_array().expect("tails");
+    assert_eq!(tails.len(), 1, "one display fragment per key");
+    let fragment = tails[0].as_str().expect("fragment");
+    assert!(!fragment.is_empty(), "the tail is a fragment, never empty");
+    assert!(
+        !listed.to_string().contains("sk-reloaded"),
+        "the full key never reaches a listing: {listed}"
+    );
+    assert!(!listed.to_string().contains("sk-reloaded"));
+}

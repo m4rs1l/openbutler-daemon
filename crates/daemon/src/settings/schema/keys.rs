@@ -27,10 +27,11 @@ pub const KNOWN_KEYS: [&str; 21] = [
     "custodian",
 ];
 
-/// Fields one provider entry may carry (10).
-pub const KNOWN_PROVIDER_KEYS: [&str; 10] = [
+/// Fields one provider entry may carry (11).
+pub const KNOWN_PROVIDER_KEYS: [&str; 11] = [
     "enabled",
     "keys",
+    "keySlots",
     "models",
     "url",
     "npm",
