@@ -8,6 +8,7 @@
 //! socket path, it only builds requests from these constructors.
 
 pub mod client;
+pub mod native;
 pub mod transport;
 pub use transport::{DockerTransport, UNAVAILABLE};
 
