@@ -189,6 +189,43 @@ fn both_device_arms_refuse_on_the_host_pipe() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The refusal is about the missing account, not about the door: a
+/// pipe connection that signed in lists its own sessions the way a
+/// remote one does.
+#[test]
+fn a_pipe_connection_with_an_account_lists_its_sessions() {
+    let dir = temp_data_dir("device-pipe-session");
+    let admin = UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row and seeds");
+    let sessions = SessionStore::new(&dir);
+    let issued = sessions
+        .mint(&admin.id, "laptop", now_ms())
+        .expect("a session to show");
+    let host = Host::new();
+
+    // What the pipe's `login` admission leaves on the connection.
+    let mut state = DispatchState::new();
+    state.set_actor(issued.id.clone());
+    state.set_user(&admin.id);
+    let (role, capabilities) = UserStore::new(&dir)
+        .role_and_capabilities(&admin.id)
+        .expect("the store answers");
+    state.set_role(&role);
+    state.set_capabilities(capabilities);
+
+    let response = dispatch::handle(&host, &dir, &mut state, &request("device.list"));
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("a signed-in pipe connection lists its sessions");
+    };
+    let rows = result["sessions"].as_array().expect("the rows");
+    assert_eq!(rows.len(), 1, "the account's own session: {rows:?}");
+    assert_eq!(rows[0]["device"], "laptop");
+    assert_eq!(rows[0]["current"], true, "the marker names this one");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn device_revoke_takes_its_own_session_and_refuses_the_rest() {
     let dir = temp_data_dir("device-revoke");

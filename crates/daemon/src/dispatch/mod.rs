@@ -277,7 +277,12 @@ fn route(
         // and the keys it holds. The client renders the line; the flags
         // add the rest.
         "whoami" => {
-            let (line, user, role, door) = if state.remote {
+            // Who the acting connection is: the account and role it
+            // carries - on a remote door and on a pipe connection that
+            // signed in. Only a sessionless local connection is the
+            // machine itself; "remote or not" is `info`'s question,
+            // not this one's.
+            let (line, user, role, door) = if state.remote || state.has_session() {
                 let mut user = state.user().to_owned();
                 let mut device = String::new();
                 if let Some(entry) = state.roster_id.and_then(|id| host.clients().attachment(id)) {
@@ -291,11 +296,12 @@ fn route(
                 } else {
                     format!("{user} ({device})")
                 };
+                let door = if state.remote { "tcp" } else { "pipe" };
                 (
-                    format!("{who} — {} — via tcp", state.role()),
+                    format!("{who} — {} — via {door}", state.role()),
                     user,
                     state.role().to_owned(),
-                    "tcp",
+                    door,
                 )
             } else {
                 (
@@ -1070,7 +1076,9 @@ fn route(
         // one id the store proves the account owns. Both refuse on the pipe
         // — the machine identity signs in nowhere, so it has no account.
         "device.list" => {
-            if !state.remote {
+            // The account is the gate, not the door: a pipe connection
+            // that signed in shows its own sessions too.
+            if state.user().is_empty() {
                 failure(
                     request,
                     "This connection has no account to show device sessions for.".to_owned(),
@@ -1120,7 +1128,8 @@ fn route(
             }
         }
         "device.revoke" => {
-            if !state.remote {
+            // The account is the gate, not the door (same as the list).
+            if state.user().is_empty() {
                 failure(
                     request,
                     "This connection has no account to revoke device sessions for.".to_owned(),

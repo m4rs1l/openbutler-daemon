@@ -351,6 +351,15 @@ where
                 };
                 dispatch_state.set_actor(identity.session.id.clone());
                 dispatch_state.set_user(identity.session.user_id.clone());
+                // The account's role and keys ride the connection the
+                // way the remote door loads them: whoami and the
+                // status screen read them for a signed-in pipe too.
+                if let Ok((role, capabilities)) = crate::auth::UserStore::new(&data_dir)
+                    .role_and_capabilities(&identity.session.user_id)
+                {
+                    dispatch_state.set_role(&role);
+                    dispatch_state.set_capabilities(capabilities);
+                }
                 remote_identity = Some(identity);
             } else {
                 pending.push_front(frame);

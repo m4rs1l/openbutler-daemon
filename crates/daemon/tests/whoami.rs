@@ -105,3 +105,31 @@ fn the_pipe_hears_the_machine_with_every_key() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A pipe connection that signed in is its account, not the machine:
+/// `login` binds the connection, and whoami answers the identity
+/// question ("who am I, what is my role") - whether the door is
+/// remote belongs to `info`, not here.
+#[test]
+fn a_pipe_connection_with_a_session_hears_its_account() {
+    let dir = temp_data_dir("whoami-pipe-session");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row and seeds");
+
+    let host = Host::new();
+    let mut state = bound_state();
+    state.trust_machine_identity();
+    // What the pipe's `login` admission leaves on the connection.
+    state.set_actor("ses-PIPE000001");
+    state.set_user("usr-OWNER00001");
+    state.set_role("admin");
+    let result = answer(dispatch::handle(&host, &dir, &mut state, &request()));
+
+    assert_eq!(result["line"], "usr-OWNER00001 — admin — via pipe");
+    assert_eq!(result["user"], "usr-OWNER00001");
+    assert_eq!(result["role"], "admin");
+    assert_eq!(result["door"], "pipe");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
