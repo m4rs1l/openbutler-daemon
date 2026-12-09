@@ -261,6 +261,13 @@ mod tests {
         {
             Box::pin(std::future::ready(Ok("{}".to_owned())))
         }
+        fn remove<'a>(
+            &'a self,
+            _name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(())))
+        }
         fn exec<'a>(
             &'a self,
             name: &'a str,

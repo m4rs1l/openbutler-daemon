@@ -537,6 +537,13 @@ impl UserStore {
         Ok(())
     }
 
+    /// The account id behind a username (the account-bound sandbox
+    /// lifecycle names containers by it).
+    pub fn id_of(&self, username: &str) -> Result<String, AuthError> {
+        let connection = self.open()?;
+        self.identity(&connection, username).map(|(id, _role)| id)
+    }
+
     /// The id and role behind a username.
     fn identity(
         &self,

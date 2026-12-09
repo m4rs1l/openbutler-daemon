@@ -269,6 +269,40 @@ impl SandboxTransport for DockerTransport {
         })
     }
 
+    fn remove<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let removed = self
+                .first_answer(|docker| async move {
+                    docker
+                        .remove_container(
+                            name,
+                            Some(
+                                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                                    .force(true)
+                                    .build(),
+                            ),
+                        )
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+            match removed {
+                Ok(()) => Ok(()),
+                // A container that is already gone is the goal state:
+                // removal is idempotent by contract.
+                Err(error)
+                    if error.contains("No such container") || error.contains("not found") =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
+
     fn exec<'a>(
         &'a self,
         name: &'a str,

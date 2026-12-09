@@ -88,6 +88,18 @@ impl SandboxClient {
         }
     }
 
+    /// The same op from a synchronous caller (the account lifecycle
+    /// runs inside the dispatch handler): one short-lived
+    /// current-thread runtime drives the frame - account events are
+    /// rare, so the cost never meets the hot path.
+    pub fn sandbox_op_sync(&self, payload: Map<String, Value>) -> Result<Value, String> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(|error| format!("the sandbox client runtime: {error}"))?;
+        runtime.block_on(self.sandbox_op(payload))
+    }
+
     /// The sandbox lifecycle op: one action, one payload.
     pub async fn sandbox_op(&self, payload: Map<String, Value>) -> Result<Value, String> {
         self.request("sandbox", payload).await

@@ -8,6 +8,7 @@
 //! socket path, it only builds requests from these constructors.
 
 pub mod client;
+pub mod lifecycle;
 pub mod native;
 pub mod shape;
 pub mod transport;
@@ -139,6 +140,13 @@ pub trait SandboxTransport: Send + Sync {
         &'a self,
         name: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
+    /// Removes the container (the account was removed: its container
+    /// dies with it). A missing container is success - removal is
+    /// idempotent.
+    fn remove<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
     /// Runs one argv inside the running container and answers with its
     /// stdout, stderr and exit code (the shell path of `host=container`).
     fn exec<'a>(
@@ -186,6 +194,12 @@ impl SandboxTransport for UnavailableTransport {
         _name: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
     {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn remove<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }
     fn exec<'a>(

@@ -274,27 +274,29 @@ const WORKSPACE_READ_FAILURE: &str = "The workspace record could not be read.";
 fn workspace_host_for(
     data_root: &std::path::Path,
     session_id: &str,
-) -> Result<ExecutionHost, String> {
+) -> Result<(ExecutionHost, String), String> {
     let Some(path) = crate::state::record_path(data_root, session_id) else {
-        return Ok(ExecutionHost::Client);
+        return Ok((ExecutionHost::Client, String::new()));
     };
     let Some(view) = crate::state::read_session_view(&path, session_id) else {
-        return Ok(ExecutionHost::Client);
+        return Ok((ExecutionHost::Client, String::new()));
     };
     let Some(workspace_id) = view.meta.workspace_id else {
-        return Ok(ExecutionHost::Client);
+        return Ok((ExecutionHost::Client, String::new()));
     };
     let record = crate::store::workspaces::WorkspaceStore::new(data_root)
         .get(&workspace_id)
         .map_err(|_| WORKSPACE_READ_FAILURE.to_owned())?
         .ok_or_else(|| WORKSPACE_READ_FAILURE.to_owned())?;
-    Ok(record.host)
+    // The owner travels with the host: the container backend names the
+    // account's own sandbox from it (never a guess at call time).
+    Ok((record.host, record.owner))
 }
 
 impl TurnRunner {
     /// The execution host bound to this session's workspace record; the
     /// client default until a record exists (selection stamps one).
-    fn workspace_host(&self) -> Result<ExecutionHost, String> {
+    fn workspace_binding(&self) -> Result<(ExecutionHost, String), String> {
         workspace_host_for(&self.data_root, &self.session_id)
     }
 
@@ -621,12 +623,12 @@ impl TurnRunner {
                     &tool_workspace,
                     request.command_shell.as_deref(),
                 ) {
-                    match self.workspace_host() {
+                    match self.workspace_binding() {
                         // A bound session whose record cannot be read fails
                         // closed: refuse before the proposal instead of
                         // running the call on a less contained host.
                         Err(message) => (json!({ "status": "error", "error": message }), false),
-                        Ok(workspace_host) => match ToolCallContext::with_ask(
+                        Ok((workspace_host, owner)) => match ToolCallContext::with_ask(
                             tool_call.arguments.clone(),
                             request.approval_mode,
                             tool_workspace.clone(),
@@ -644,6 +646,10 @@ impl TurnRunner {
                                 // A stop pressed during the run reaches the tool:
                                 // a blocking command reads this flag and unwinds.
                                 let context = context.with_stop(Some(Arc::clone(&self.stop)));
+                                // The account the session belongs to: the
+                                // container backend names this account's
+                                // sandbox from it.
+                                let context = context.with_account(owner.clone());
                                 // The outside whitelist rides the call from the
                                 // turn's settings copy (the exception list for
                                 // the outside layer - it never carries the
@@ -969,7 +975,7 @@ impl TurnRunner {
             else {
                 continue;
             };
-            let Ok(workspace_host) = self.workspace_host() else {
+            let Ok((workspace_host, _owner)) = self.workspace_binding() else {
                 // Fail closed: a bound session whose record cannot be
                 // read gets no auto-review probe on a guessed host.
                 continue;
@@ -1701,7 +1707,7 @@ mod workspace_host_tests {
             .expect("upsert");
         write_bound_session(&dir, sid, &record.id);
         assert_eq!(
-            workspace_host_for(&dir, sid).expect("read"),
+            workspace_host_for(&dir, sid).expect("read").0,
             ExecutionHost::Container
         );
         let _ = std::fs::remove_dir_all(&dir);

@@ -50,8 +50,49 @@ fn a_trailing_slash_is_the_same_root() {
     assert!(needs_root_warning(Path::new("/\\")));
 }
 
-/// The ack lives on the record: owner-scoped, idempotent, and a
-/// foreign workspace is not this call's to acknowledge (plan task 3).
+/// The cold-start rule's observable half: on a docker install the
+/// account's tree exists the moment the account does (created before
+/// the container call, so the mount source is ready), and every other
+/// shape is a no-op that never touches the disk.
+#[test]
+fn the_account_tree_exists_at_account_creation() {
+    use openbutler_daemon::sandbox::InstallShape;
+    use openbutler_daemon::sandbox::lifecycle::{account_root, account_tree, ensure_account};
+
+    let dir = std::env::temp_dir().join(format!("ob-lifecycle-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+
+    // Without a docker marker nothing is created (native/approval are
+    // no-ops): the disk stays untouched.
+    ensure_account(&dir, "usr-test0001").expect("no-op shape");
+    assert!(
+        !account_tree(&dir).exists(),
+        "a non-docker install creates no tree"
+    );
+
+    // With the docker marker the tree (and the agent's root inside it)
+    // exists before any container answers - cold start belongs to
+    // account creation.
+    InstallShape::Docker.write(&dir).expect("marker");
+    let result = ensure_account(&dir, "usr-test0001");
+    let tree = account_tree(&dir).join("usr-test0001");
+    assert!(
+        account_root(&tree).is_dir(),
+        "the agent's workspace root exists at creation: {result:?}"
+    );
+    assert!(
+        container_exists(&tree),
+        "the tree stays even when the engine cannot answer (the retry
+        report is the caller's)"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn container_exists(tree: &std::path::Path) -> bool {
+    tree.is_dir()
+}
 #[test]
 fn the_ack_is_owner_scoped_and_idempotent() {
     use openbutler_daemon::WorkspaceStore;

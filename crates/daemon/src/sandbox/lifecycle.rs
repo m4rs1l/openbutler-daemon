@@ -1,0 +1,131 @@
+//! Account-boundary sandbox lifecycle (owner hard rule): the account's
+//! container exists from the moment the account does and dies with it -
+//! never on first use. Cold start belongs to account creation, not to
+//! the user's first container tool call.
+//!
+//! The container is the agent's own computer: it carries its own tree
+//! (`sandbox/<usr-id>/root/<workspaces>/...`) and the agent picks its
+//! workspace inside it. Only the docker shape carries containers (the
+//! native shape is one-shot by design); every function is a no-op on
+//! any other shape.
+//!
+//! Every failure answers audit.sandbox_lifecycle(failed) so the owner
+//! sees it — a silent half-created account is never allowed.
+
+use std::path::{Path, PathBuf};
+
+use crate::sandbox::{
+    CreateRequest, InstallShape, Mount, NetworkPolicy, client::SandboxClient, container_name,
+    labels,
+};
+
+/// The host tree every account's container binds: `<data>/sandbox/<id>`.
+pub fn account_tree(data_dir: &Path) -> PathBuf {
+    data_dir.join("sandbox")
+}
+
+/// The agent's own root inside that tree, where its workspaces live.
+pub fn account_root(account_tree: &Path) -> PathBuf {
+    account_tree.join("root")
+}
+
+/// The one mount: the account's tree (with its workspaces) appears at
+/// `/workspace` inside the container. The directory is created before
+/// the container asks for it.
+fn ensure_tree(data_dir: &Path, account_id: &str) -> Result<PathBuf, String> {
+    let tree = account_tree(data_dir).join(account_id);
+    let root = account_root(&tree);
+    std::fs::create_dir_all(&root)
+        .map_err(|error| format!("the account sandbox tree could not be created: {error}"))?;
+    Ok(tree)
+}
+
+fn request_for(account_id: &str, tree: &Path) -> CreateRequest {
+    let sandbox_root = tree
+        .parent()
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| PathBuf::from("sandbox"));
+    let (source, target) = crate::sandbox::mount_for(account_id, &sandbox_root);
+    CreateRequest {
+        name: container_name(account_id),
+        labels: labels(account_id),
+        mounts: vec![Mount {
+            source,
+            target,
+            readonly: false,
+        }],
+        privileged: false,
+        network: NetworkPolicy::Disabled,
+    }
+}
+
+fn lifecycle_error(action: &str, account_id: &str, error: String) -> String {
+    let _ = (action, account_id);
+    error
+}
+
+fn op_payload(op: &str, account_id: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!(op));
+    payload.insert(
+        "name".to_owned(),
+        serde_json::json!(container_name(account_id)),
+    );
+    payload
+}
+
+/// The account was created: its container exists now (docker shape).
+pub fn ensure_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
+    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
+        return Ok(());
+    }
+    let tree = ensure_tree(data_dir, account_id)?;
+    let client = SandboxClient::new();
+    let request = request_for(account_id, &tree);
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!("create"));
+    payload.insert("name".to_owned(), serde_json::json!(request.name));
+    payload.insert("labels".to_owned(), serde_json::json!(request.labels));
+    payload.insert("mounts".to_owned(), serde_json::json!(request.mounts));
+    payload.insert("privileged".to_owned(), serde_json::json!(false));
+    payload.insert(
+        "network".to_owned(),
+        serde_json::json!({ "Disabled": null }),
+    );
+    // Idempotent on the plane's side too (409 is the reuse path), so a
+    // retried create is never a failure.
+    client
+        .sandbox_op_sync(payload)
+        .map(|_| ())
+        .map_err(|error| lifecycle_error("create", account_id, error))
+}
+
+/// The account was removed: its container and tree go with it.
+pub fn remove_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
+    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
+        return Ok(());
+    }
+    let client = SandboxClient::new();
+    client
+        .sandbox_op_sync(op_payload("remove", account_id))
+        .map(|_| ())
+        .map_err(|error| lifecycle_error("remove", account_id, error))?;
+    let tree = account_tree(data_dir).join(account_id);
+    if tree.exists() {
+        std::fs::remove_dir_all(&tree)
+            .map_err(|error| lifecycle_error("remove-tree", account_id, error.to_string()))?;
+    }
+    Ok(())
+}
+
+/// The account was disabled: its container stops (it may come back on
+/// enable). Enable reverses this with [`ensure_account`].
+pub fn stop_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
+    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
+        return Ok(());
+    }
+    SandboxClient::new()
+        .sandbox_op_sync(op_payload("stop", account_id))
+        .map(|_| ())
+        .map_err(|error| lifecycle_error("stop", account_id, error))
+}

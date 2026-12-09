@@ -1191,6 +1191,22 @@ fn route(
                     "ok",
                     "",
                 );
+                // The account's container exists from this moment (owner
+                // hard rule: never on first use). A failure is reported,
+                // never silent - the account itself stands.
+                if let Some(account_id) = payload.get("id").and_then(Value::as_str)
+                    && let Err(error) =
+                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id)
+                {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.sandbox_lifecycle",
+                        account_id,
+                        "failed",
+                        &error,
+                    );
+                }
                 success(request, payload)
             }
             Err(error) => {
@@ -1224,6 +1240,25 @@ fn route(
         },
         "user.remove" => match users::remove(data_dir, request, state.user()) {
             Ok(payload) => {
+                // The account is gone: its container and tree go with it.
+                let username = request
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(account_id) =
+                    crate::store::users::UserStore::new(data_dir).id_of(username)
+                    && let Err(error) =
+                        crate::sandbox::lifecycle::remove_account(data_dir, &account_id)
+                {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.sandbox_lifecycle",
+                        &account_id,
+                        "failed",
+                        &error,
+                    );
+                }
                 audit_event(
                     data_dir,
                     state,
@@ -1248,6 +1283,26 @@ fn route(
         },
         "user.disable" => match users::disable(data_dir, request) {
             Ok(payload) => {
+                // Disabled means stopped: the container must not keep
+                // running for an account that signed off.
+                let username = request
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(account_id) =
+                    crate::store::users::UserStore::new(data_dir).id_of(username)
+                    && let Err(error) =
+                        crate::sandbox::lifecycle::stop_account(data_dir, &account_id)
+                {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.sandbox_lifecycle",
+                        &account_id,
+                        "failed",
+                        &error,
+                    );
+                }
                 audit_event(
                     data_dir,
                     state,
@@ -1272,6 +1327,26 @@ fn route(
         },
         "user.enable" => match users::enable(data_dir, request) {
             Ok(payload) => {
+                // Back again: the account's container comes back now, not
+                // on its first call (the cold-start rule holds both ways).
+                let username = request
+                    .get("username")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if let Ok(account_id) =
+                    crate::store::users::UserStore::new(data_dir).id_of(username)
+                    && let Err(error) =
+                        crate::sandbox::lifecycle::ensure_account(data_dir, &account_id)
+                {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.sandbox_lifecycle",
+                        &account_id,
+                        "failed",
+                        &error,
+                    );
+                }
                 audit_event(
                     data_dir,
                     state,

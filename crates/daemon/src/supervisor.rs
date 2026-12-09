@@ -508,7 +508,7 @@ async fn handle_sandbox(
             sandbox_audit(data_dir, state, &op, &name, "ok");
             return Ok(value);
         }
-        "start" | "stop" | "inspect" => {
+        "start" | "stop" | "remove" | "inspect" => {
             let name = payload
                 .get("name")
                 .and_then(Value::as_str)
@@ -518,6 +518,14 @@ async fn handle_sandbox(
             match op.as_str() {
                 "start" => transport.start(&name).await?,
                 "stop" => transport.stop(&name).await?,
+                "remove" => {
+                    // Removal is idempotent (the transport treats a
+                    // missing container as the goal state).
+                    transport.remove(&name).await?;
+                    let value = json!({ "op": "remove", "name": name.clone() });
+                    sandbox_audit(data_dir, state, &op, &name, "ok");
+                    return Ok(value);
+                }
                 _ => {
                     let info = transport.inspect(&name).await?;
                     let value = json!({ "op": "inspect", "name": name.clone(), "info": info });
@@ -1206,6 +1214,13 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
         {
             Box::pin(std::future::ready(Ok(format!("{{\"name\":\"{name}\"}}"))))
+        }
+        fn remove<'a>(
+            &'a self,
+            _name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(())))
         }
         fn exec<'a>(
             &'a self,
