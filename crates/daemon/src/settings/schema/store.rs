@@ -22,6 +22,9 @@ pub struct SettingsStore {
     pub auto_review_model: Option<String>,
     pub roles: Option<BTreeMap<String, RoleBinding>>,
     pub approval_timeout_seconds: Option<u64>,
+    /// Paths an outside command may touch without asking (the
+    /// exception list for the outside layer - never the boundary).
+    pub trusted_paths: Option<Vec<String>>,
     pub command_shell: Option<String>,
     /// The update retrieval switch; `None` is on (the default).
     pub update_enabled: Option<bool>,
@@ -56,6 +59,7 @@ pub fn default_settings() -> SettingsStore {
         auto_review_model: None,
         roles: None,
         approval_timeout_seconds: None,
+        trusted_paths: None,
         command_shell: None,
         update_enabled: None,
 

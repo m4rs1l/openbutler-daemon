@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use openbutler_daemon::listen_target::parse_listen_target;
 use openbutler_daemon::settings::{
-    ApprovalMode, SettingsError, Theme, load_secrets, load_settings,
+    ApprovalMode, SettingsError, Theme, load_secrets, load_settings, save_settings,
 };
 
 /// A scratch data directory; each test owns its own files.
@@ -38,7 +38,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, custodian";
+const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, custodian";
 
 const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
@@ -503,6 +503,36 @@ fn secrets_parse_only_their_own_known_keys() {
     assert_eq!(secrets.providers["test-provider"].keys, vec!["secret-1"]);
     // The team ticket left the product: a legacy document carrying it
     // still parses, and the value is ignored (removed-key rule).
+}
+
+#[test]
+fn trusted_paths_round_trip_through_the_document() {
+    let root = scratch("trusted");
+    put(
+        &root,
+        "settings.yaml",
+        "trustedPaths:\n  - /home/u/project\n  - /var/data\n",
+    );
+    let settings = load_settings(&root).expect("the list parses");
+    assert_eq!(
+        settings.trusted_paths.as_deref(),
+        Some(&["/home/u/project".to_owned(), "/var/data".to_owned()][..]),
+        "the entries load in order"
+    );
+
+    // The save half: the list survives a round trip through the
+    // document the daemon writes.
+    let mut loaded = load_settings(&root).expect("reload");
+    save_settings(&root, &mut loaded).expect("save");
+    let again = load_settings(&root).expect("reload after save");
+    assert_eq!(again.trusted_paths, loaded.trusted_paths);
+
+    // A wrong shape is refused by name (never silently dropped).
+    put(&root, "settings.yaml", "trustedPaths: /home/u\n");
+    let error = load_err(&root);
+    assert!(error.contains("trustedPaths"), "{error}");
+
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 #[test]

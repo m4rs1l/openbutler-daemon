@@ -1,6 +1,6 @@
 //! Moved from settings/schema.rs by the split (see dispatch-style refactor notes).
-/// Top-level keys a settings document may carry (21, insertion order).
-pub const KNOWN_KEYS: [&str; 21] = [
+/// Top-level keys a settings document may carry (22, insertion order).
+pub const KNOWN_KEYS: [&str; 22] = [
     "providers",
     "mcpServers",
     "providerOrder",
@@ -16,6 +16,7 @@ pub const KNOWN_KEYS: [&str; 21] = [
     "roles",
     "approvalTimeoutSeconds",
     "commandShell",
+    "trustedPaths",
     "updateEnabled",
     // Removed from the product: the default workspace is gone. The key stays
     // known so a file written by an older build still loads, and the next save

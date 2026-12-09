@@ -224,6 +224,9 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
         settings.approval_timeout_seconds = Some(timeout_seconds(value, "approvalTimeoutSeconds")?);
     }
 
+    if let Some(value) = doc.get("trustedPaths") {
+        settings.trusted_paths = Some(string_array(value, "trustedPaths")?);
+    }
     if let Some(value) = doc.get("telegram") {
         settings.telegram = Some(parse_telegram_settings(value)?);
     }

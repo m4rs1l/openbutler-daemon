@@ -203,6 +203,9 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
             serde_json::to_value(telegram).map_err(|error| SettingsError(error.to_string()))?,
         );
     }
+    if let Some(trusted) = &store.trusted_paths {
+        document.insert("trustedPaths".to_owned(), json!(trusted));
+    }
     if let Some(custodian) = &store.custodian {
         document.insert(
             "custodian".to_owned(),
