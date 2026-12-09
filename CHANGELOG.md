@@ -35,6 +35,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The docker install shape and the account''s agent container: one
+  container per account mounting only that account''s
+  `sandbox/<account>/` tree, built through a `sandbox` action the
+  control plane answers behind the `host.manage` capability. The
+  docker socket lives only in the control plane; the daemon reaches
+  it over a loopback WebSocket with the peer address as identity, and
+  every payload is validated fail-closed before any engine call
+  (privileged refused, state never mounted, network off unless a
+  domain allowlist is configured, exec argv bounded). A tool call on
+  a `container` workspace runs `execute_command` as an exec inside
+  the account''s container; other tools keep their local
+  implementation over the shared mount, and a host without an engine
+  answers the fixed unavailable sentence.
+
 - `whoami` answers who the acting connection is: the account and its
   role on a remote door, the machine identity on the pipe, the door
   itself, and the keys that connection holds - the host composes the

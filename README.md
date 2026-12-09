@@ -30,6 +30,17 @@ against `SHA256SUMS`, unpacks the daemon with its sidecar and Node runtime into
 reports the requested version, writes a marker so a second run is a no-op, and
 adds the directory to `PATH` unless told otherwise.
 
+Install shapes and the execution boundary: the plain `install.sh` above runs
+tools on the host behind the approval gate; the docker shape (primary) runs
+each account''s tools in its own agent container - `host=container` names that
+container, and a host without an engine answers the fixed "not available on
+this host yet" sentence instead of claiming a sandbox it does not have. The
+docker socket itself lives only in the control plane (`openbutlerd supervise`
+on `127.0.0.1:8318`); the daemon reaches it through a loopback RPC whose
+payloads are validated (no privileged mode, mounts confined to the account''s
+`sandbox/<account>/` tree, the state directory never mounted, network off
+unless a domain allowlist is configured).
+
 | Flag | Effect |
 |---|---|
 | `--version <x.y.z>` | install a specific release instead of the latest |
