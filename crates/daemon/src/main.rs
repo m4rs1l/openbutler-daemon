@@ -156,6 +156,13 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
             eprintln!("openbutlerd: key migration: {error}");
         }
+        // The install shape: installers write it; installs that predate
+        // the marker complete the choice once here (never per call, and
+        // never rewritten once present).
+        if let Err(error) = openbutler_daemon::sandbox::InstallShape::backfill(&config::data_dir())
+        {
+            eprintln!("openbutlerd: install shape: {error}");
+        }
         // The listener: the flag wins, `--no-listen` suppresses the saved
         // preference, and otherwise `settings.daemon.listen` applies — the
         // value the CLI's `--listen` persisted for every later boot

@@ -53,6 +53,45 @@ impl InstallShape {
         std::fs::write(marker_path(data_dir), self.as_str())
     }
 
+    /// One-time completion for installs that predate the marker: when
+    /// it is absent, run the same auto choice the installer would make
+    /// and record it. An existing marker is never rewritten (the
+    /// install's decision stands), and an unknown marker is replaced by
+    /// the auto choice rather than trusted.
+    pub fn backfill(data_dir: &Path) -> std::io::Result<()> {
+        match Self::read(data_dir) {
+            Some(_) => Ok(()),
+            None => Self::detect().write(data_dir),
+        }
+    }
+
+    /// The auto choice: docker when the engine answers, else this
+    /// platform's native sandbox, else the approval gate.
+    pub fn detect() -> Self {
+        if docker_engine_answers() {
+            return Self::Docker;
+        }
+        #[cfg(target_os = "linux")]
+        {
+            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Bwrap {
+                return Self::Native;
+            }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Seatbelt {
+                return Self::Native;
+            }
+        }
+        #[cfg(windows)]
+        {
+            if super::native::NativeSandbox::detect() == super::native::NativeSandbox::Mxc {
+                return Self::Native;
+            }
+        }
+        Self::Approval
+    }
+
     /// Whether this shape carries a real container boundary: only the
     /// docker shape may answer `host=container` calls.
     pub fn has_container(self) -> bool {
@@ -68,6 +107,16 @@ impl fmt::Display for InstallShape {
 
 fn marker_path(data_dir: &Path) -> PathBuf {
     data_dir.join(InstallShape::FILE)
+}
+
+/// Whether the docker engine answers `docker info` right now (the
+/// installer's own probe, ported): a missing binary or a dead daemon
+/// reads as "no".
+fn docker_engine_answers() -> bool {
+    let Ok(output) = std::process::Command::new("docker").arg("info").output() else {
+        return false;
+    };
+    output.status.success()
 }
 
 #[cfg(test)]
@@ -103,6 +152,30 @@ mod tests {
         assert_eq!(InstallShape::read(&dir), None, "absent is not a shape");
         std::fs::write(dir.join(InstallShape::FILE), "banana\n").unwrap();
         assert_eq!(InstallShape::read(&dir), None, "garbage is not a shape");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn backfill_completes_a_missing_marker_once_and_never_rewrites() {
+        let dir = temp_dir("backfill");
+        // Absent: the auto choice is recorded exactly once.
+        InstallShape::backfill(&dir).expect("backfill");
+        let first = InstallShape::read(&dir).expect("a shape lands");
+        assert!(
+            matches!(
+                first,
+                InstallShape::Docker | InstallShape::Native | InstallShape::Approval
+            ),
+            "auto picks one of the three, got {first:?}"
+        );
+        // Present: the install's decision stands, even a forced one.
+        InstallShape::Docker.write(&dir).unwrap();
+        InstallShape::backfill(&dir).expect("backfill over present");
+        assert_eq!(
+            InstallShape::read(&dir),
+            Some(InstallShape::Docker),
+            "backfill never rewrites a marker"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 
