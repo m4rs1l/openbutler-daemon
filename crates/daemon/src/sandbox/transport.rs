@@ -245,6 +245,10 @@ impl SandboxTransport for DockerTransport {
 
             let config = bollard::models::ContainerCreateBody {
                 image: Some(Self::IMAGE.to_owned()),
+                // The box exists to be exec'd into: PID1 must simply
+                // stay (the image's own shell would exit at once with
+                // no terminal, and the container with it).
+                cmd: Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
                 labels: Some(
                     request
                         .labels

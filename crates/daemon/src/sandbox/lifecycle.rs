@@ -4,7 +4,8 @@
 //! the user's first container tool call.
 //!
 //! The container is the agent's own computer: it carries its own tree
-//! (`sandbox/<usr-id>/root/<workspaces>/...`) and the agent picks its
+//! (`<state>-sandbox/<usr-id>/root/` - below the root only the agent's
+//! own folders live, `root/proje1/...`) and the agent picks its
 //! workspace inside it. Only the docker shape carries containers (the
 //! native shape is one-shot by design); every function is a no-op on
 //! any other shape.
@@ -40,9 +41,9 @@ pub fn account_root(account_tree: &Path) -> PathBuf {
     account_tree.join("root")
 }
 
-/// The one mount: the account's tree (with its workspaces) appears at
-/// `/workspace` inside the container. The directory is created before
-/// the container asks for it.
+/// The one mount: the account's root appears at `/root` inside the
+/// container, and the agent's own folders live straight below it.
+/// The directory is created before the container asks for it.
 fn ensure_tree(data_dir: &Path, account_id: &str) -> Result<PathBuf, String> {
     let tree = account_tree(data_dir).join(account_id);
     let root = account_root(&tree);

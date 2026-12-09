@@ -18,7 +18,7 @@ pub use transport::{DockerTransport, UNAVAILABLE};
 use std::path::{Path, PathBuf};
 
 /// The container path every account's workspace is mounted at.
-pub const WORKSPACE_TARGET: &str = "/workspace";
+pub const WORKSPACE_TARGET: &str = "/root";
 
 /// A mount: where the host tree appears inside the container.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
@@ -94,7 +94,13 @@ pub fn mount_for(account_id: &str, sandbox_root: &Path) -> (PathBuf, String) {
         is_account_id(account_id),
         "account id `{account_id}` is outside the sandbox alphabet"
     );
-    (sandbox_root.join(account_id), WORKSPACE_TARGET.to_owned())
+    // The account's root, not the account directory: the tree holds
+    // exactly `root/`, and below it only the agent's own folders live
+    // (`root/proje1/...`) - the mount shows the root itself.
+    (
+        sandbox_root.join(account_id).join("root"),
+        WORKSPACE_TARGET.to_owned(),
+    )
 }
 
 /// True when `path` is inside `root` after a lexical normalisation that
@@ -263,9 +269,13 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
         .mounts
         .first()
         .map(|mount| {
+            // The mount is the account's root:
+            // <sandbox-root>/<account>/root - the sandbox root sits
+            // two levels up.
             mount
                 .source
                 .parent()
+                .and_then(Path::parent)
                 .map(Path::to_path_buf)
                 .unwrap_or_default()
         })
@@ -283,7 +293,7 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
         if lexical_inside(&mount.source, state_dir) {
             return refuse("the state directory never mounts");
         }
-        let expected = sandbox_root.join(account);
+        let expected = sandbox_root.join(account).join("root");
         if mount.source != expected {
             return refuse("a mount source is not this account's sandbox tree");
         }

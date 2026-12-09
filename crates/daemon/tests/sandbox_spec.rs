@@ -23,8 +23,8 @@ fn valid_request() -> CreateRequest {
         name: container_name("alice"),
         labels: labels("alice"),
         mounts: vec![Mount {
-            source: sandbox_root().join("alice"),
-            target: "/workspace".to_owned(),
+            source: sandbox_root().join("alice").join("root"),
+            target: "/root".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -78,8 +78,8 @@ fn labels_carry_the_ownership_marker() {
 #[test]
 fn the_mount_maps_the_account_sandbox_tree() {
     let (host, container) = mount_for("alice", &sandbox_root());
-    assert_eq!(host, sandbox_root().join("alice"));
-    assert_eq!(container, "/workspace");
+    assert_eq!(host, sandbox_root().join("alice").join("root"));
+    assert_eq!(container, "/root");
     // Two accounts never share a host path.
     let (other, _) = mount_for("bob", &sandbox_root());
     assert_ne!(host, other);

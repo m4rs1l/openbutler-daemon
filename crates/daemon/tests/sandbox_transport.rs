@@ -13,8 +13,8 @@ fn request(account: &str, root: &std::path::Path) -> CreateRequest {
         name: container_name(account),
         labels: labels(account),
         mounts: vec![Mount {
-            source: root.join(account),
-            target: "/workspace".to_owned(),
+            source: root.join(account).join("root"),
+            target: "/root".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -69,7 +69,7 @@ async fn the_real_round_trip_when_docker_is_asked_for() {
     };
     let account = "it-run";
     let root = std::env::temp_dir().join("openbutler-sandbox-it");
-    std::fs::create_dir_all(root.join(account)).expect("sandbox tree");
+    std::fs::create_dir_all(root.join(account).join("root")).expect("sandbox tree");
     let create = request(account, &root);
 
     if let Err(error) = transport.create(&create).await {

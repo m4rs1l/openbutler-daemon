@@ -23,7 +23,7 @@ fn two_accounts_map_to_two_names_and_two_mounts() {
     let (bob_host, bob_target) = mount_for("bob", &root());
     assert_ne!(container_name("alice"), container_name("bob"));
     assert_ne!(alice_host, bob_host);
-    assert_eq!(alice_target, bob_target, "both land at /workspace");
+    assert_eq!(alice_target, bob_target, "both land at /root");
 
     let alice = CreateRequest {
         name: container_name("alice"),
@@ -61,7 +61,7 @@ fn the_state_tree_never_mounts_even_under_the_sandbox_root() {
         labels: labels("alice"),
         mounts: vec![Mount {
             source: state().join("sandbox").join("alice"),
-            target: "/workspace".to_owned(),
+            target: "/root".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -77,8 +77,8 @@ fn network_is_off_by_default_and_an_allowlist_needs_a_domain() {
         name: container_name("alice"),
         labels: labels("alice"),
         mounts: vec![Mount {
-            source: root().join("alice"),
-            target: "/workspace".to_owned(),
+            source: root().join("alice").join("root"),
+            target: "/root".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -110,13 +110,13 @@ async fn the_built_container_carries_the_isolation_flags_when_the_engine_runs() 
     };
     let account = "it-flags";
     let tree = std::env::temp_dir().join("openbutler-sandbox-flags");
-    std::fs::create_dir_all(tree.join(account)).expect("sandbox tree");
+    std::fs::create_dir_all(tree.join(account).join("root")).expect("sandbox tree");
     let request = CreateRequest {
         name: container_name(account),
         labels: labels(account),
         mounts: vec![Mount {
-            source: tree.join(account),
-            target: "/workspace".to_owned(),
+            source: tree.join(account).join("root"),
+            target: "/root".to_owned(),
             readonly: false,
         }],
         privileged: false,

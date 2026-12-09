@@ -1292,8 +1292,8 @@ mod tests {
             "name": "openbutler-sandbox-alice",
             "labels": [["openbutler.account", "alice"]],
             "mounts": [{
-                "source": "/var/lib/openbutler-sandbox/alice",
-                "target": "/workspace",
+                "source": "/var/lib/openbutler-sandbox/alice/root",
+                "target": "/root",
                 "readonly": false
             }],
             "privileged": false,
@@ -1431,14 +1431,14 @@ mod tests {
             "op": "exec",
             "name": "openbutler-sandbox-alice",
             "command": ["pwd"],
-            "cwd": "/workspace/src"
+            "cwd": "/root/src"
         });
         lifecycle_with(&mut admin, &dir, &sandbox_request(with_cwd), &transport)
             .await
             .expect("a mounted cwd runs");
         assert_eq!(
             transport.execs.lock().unwrap().last().unwrap().2,
-            Some("/workspace/src".to_owned())
+            Some("/root/src".to_owned())
         );
         let bad_cwd = serde_json::json!({
             "op": "exec",
