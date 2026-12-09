@@ -121,7 +121,11 @@ pub(crate) fn canonical_child_root(parent: &Path, child: &str) -> String {
 /// directory, follow symlinks, require a directory. The single path
 /// normalizer — every layer used to carry its own variant of this
 /// (the source consolidated it for the same reason, workspace-origin.ts).
-pub(crate) fn canonical_scope_root(path: &str) -> Result<String, String> {
+///
+/// The application's own data directory is refused here, at the one
+/// choke point every root selection flows through: no workspace may
+/// contain the state set (spec: self-protected enforcement point 1).
+pub(crate) fn canonical_scope_root(path: &str, data_dir: &Path) -> Result<String, String> {
     let requested = path.trim();
     if requested.is_empty() {
         return Err("Workspace path cannot be empty.".to_owned());
@@ -146,6 +150,21 @@ pub(crate) fn canonical_scope_root(path: &str) -> Result<String, String> {
     };
     let real = std::fs::canonicalize(&absolute).map_err(|error| error.to_string())?;
     let real = strip_windows_prefix(&real);
+    // Enforcement point 1 (spec): a root may never overlap the state set
+    // — neither contain it (the grant would cover the keys) nor sit
+    // inside it (every granted file would be state). The custodian
+    // directory keeps its own, older sentence; every other overlap gets
+    // the generic refusal.
+    if crate::self_protected::root_overlaps_state(data_dir, &real) {
+        let custodian = canonical_child_root(data_dir, "custodian");
+        if paths_eq(&real.to_string_lossy(), &custodian) {
+            return Err(
+                "The OpenButler custodian data directory cannot be selected as a workspace."
+                    .to_owned(),
+            );
+        }
+        return Err(crate::self_protected::REFUSAL.to_owned());
+    }
     if !real.is_dir() {
         return Err(format!(
             "Workspace path is not a directory: {}",
@@ -153,6 +172,20 @@ pub(crate) fn canonical_scope_root(path: &str) -> Result<String, String> {
         ));
     }
     Ok(real.to_string_lossy().into_owned())
+}
+
+/// The path equality the binding keys use: NFC-normalized, case-folded
+/// on Windows. Two canonical spellings of the same directory compare
+/// equal here regardless of how the caller wrote it.
+fn paths_eq(a: &str, b: &str) -> bool {
+    use unicode_normalization::UnicodeNormalization;
+    let a: String = a.nfc().collect();
+    let b: String = b.nfc().collect();
+    if cfg!(windows) {
+        a.to_lowercase() == b.to_lowercase()
+    } else {
+        a == b
+    }
 }
 
 /// The home directory the source gets from `os.homedir()`: the platform

@@ -71,7 +71,7 @@ pub(crate) fn handle_schedule_manage(
     };
 
     match action.as_str() {
-        "add" | "update" => match add_or_update(&mut schedules, input) {
+        "add" | "update" => match add_or_update(&mut schedules, input, data_dir) {
             Ok(schedule) => {
                 if let Err(error) = save_schedules(data_dir, &schedules) {
                     return fail(request, error.to_string());
@@ -232,6 +232,7 @@ fn capabilities() -> Vec<Value> {
 fn add_or_update(
     schedules: &mut Vec<ScheduleState>,
     input: &Map<String, Value>,
+    data_dir: &std::path::Path,
 ) -> Result<Value, String> {
     let Some(schedule_input) = input.get("schedule").and_then(Value::as_object) else {
         return Err("schedule must be an object.".to_owned());
@@ -286,7 +287,8 @@ fn add_or_update(
         parse_schedule_state(&Value::Object(record)).map_err(|error| error.to_string())?;
     schedule.trigger = normalize_schedule_trigger(schedule.trigger);
     validate_schedule_trigger(&schedule.trigger)?;
-    schedule.workspace_root = crate::state::canonical_scope_root(&schedule.workspace_root)?;
+    schedule.workspace_root =
+        crate::state::canonical_scope_root(&schedule.workspace_root, data_dir)?;
 
     let index = schedules
         .iter()

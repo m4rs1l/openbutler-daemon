@@ -116,11 +116,12 @@ fn add_persists_a_generated_id_and_survives_reload() {
     let host = Host::new();
     host.reload_settings(&dir).expect("boot load");
 
+    let ws = temp_data_dir("add-ws");
     let input = json!({
         "action": "add",
         "schedule": {
             "name": "Nightly backup",
-            "workspaceRoot": dir.display().to_string(),
+            "workspaceRoot": ws.display().to_string(),
             "instruction": "i",
             "trigger": { "adapter": "daily", "options": { "at": "02:00" } }
         }
@@ -186,9 +187,10 @@ fn a_bad_trigger_option_is_refused_with_the_range_message() {
 #[test]
 fn duplicate_ids_and_missing_schedules_are_refused() {
     let dir = temp_data_dir("dup");
+    let ws = temp_data_dir("dup-ws");
     let host = Host::new();
     host.reload_settings(&dir).expect("boot load");
-    let schedule = daily_schedule("a", &dir);
+    let schedule = daily_schedule("a", &ws);
     apply(
         &host,
         &dir,
@@ -205,7 +207,7 @@ fn duplicate_ids_and_missing_schedules_are_refused() {
     let missing = failure_text(apply(
         &host,
         &dir,
-        json!({ "action": "update", "schedule": daily_schedule("ghost", &dir) }),
+        json!({ "action": "update", "schedule": daily_schedule("ghost", &ws) }),
     ));
     assert_eq!(missing, "Schedule does not exist.");
 
@@ -220,12 +222,13 @@ fn duplicate_ids_and_missing_schedules_are_refused() {
 #[test]
 fn enable_disable_and_remove_rewrite_the_store() {
     let dir = temp_data_dir("toggle");
+    let ws = temp_data_dir("toggle-ws");
     let host = Host::new();
     host.reload_settings(&dir).expect("boot load");
     apply(
         &host,
         &dir,
-        json!({ "action": "add", "schedule": daily_schedule("a", &dir) }),
+        json!({ "action": "add", "schedule": daily_schedule("a", &ws) }),
     );
 
     let disabled = success_json(apply(

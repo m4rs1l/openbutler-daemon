@@ -213,7 +213,7 @@ fn a_member_attaches_with_only_its_own_picker() {
 fn a_member_cannot_attach_a_schedule_session() {
     let dir = temp_data_dir("scope-sched");
     fixture(&dir);
-    let workspace = dir.join("ws-sched");
+    let workspace = temp_data_dir("scope-sched-ws");
     std::fs::create_dir_all(&workspace).unwrap();
     openbutler_daemon::state::schedules::save(
         &dir,

@@ -3,13 +3,26 @@
 
 mod common;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use common::temp_data_dir;
 use openbutler_daemon::dispatch::{self, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
+/// A workspace directory beside the data directory: a schedule root
+/// may never overlap the state set (self-protected).
+fn workspace_beside(dir: &Path) -> PathBuf {
+    let name = dir
+        .file_name()
+        .expect("data dir name")
+        .to_string_lossy()
+        .into_owned();
+    let workspace = std::env::temp_dir().join(format!("{name}-work"));
+    let _ = std::fs::remove_dir_all(&workspace);
+    std::fs::create_dir_all(&workspace).expect("workspace dir");
+    workspace
+}
 fn call(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
@@ -58,7 +71,7 @@ fn enable_disable_and_remove_answer_the_source_sentences() {
             "instruction": "say hi"
         }
     }});
-    add["input"]["schedule"]["workspaceRoot"] = json!(dir.display().to_string());
+    add["input"]["schedule"]["workspaceRoot"] = json!(workspace_beside(&dir).display().to_string());
     let id = match call(&dir, "s2", add) {
         DaemonResponse::Success { result, .. } => {
             result["schedule"]["id"].as_str().expect("an id").to_owned()
@@ -91,7 +104,7 @@ fn an_empty_log_answers_the_source_sentence() {
             "instruction": "say hi"
         }
     }});
-    add["input"]["schedule"]["workspaceRoot"] = json!(dir.display().to_string());
+    add["input"]["schedule"]["workspaceRoot"] = json!(workspace_beside(&dir).display().to_string());
     let id = match call(&dir, "l1", add) {
         DaemonResponse::Success { result, .. } => {
             result["schedule"]["id"].as_str().expect("an id").to_owned()
@@ -117,7 +130,7 @@ fn the_saved_sentence_names_the_description() {
             "instruction": "say hi"
         }
     }});
-    add["input"]["schedule"]["workspaceRoot"] = json!(dir.display().to_string());
+    add["input"]["schedule"]["workspaceRoot"] = json!(workspace_beside(&dir).display().to_string());
     let (id, first) = match call(&dir, "v1", add) {
         DaemonResponse::Success { result, .. } => (
             result["schedule"]["id"].as_str().expect("an id").to_owned(),

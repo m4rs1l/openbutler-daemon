@@ -1245,8 +1245,8 @@ fn an_unknown_schedule_does_not_belong() {
 #[test]
 fn a_schedule_from_another_workspace_does_not_belong() {
     let dir = temp_data_dir("b2-sched-mismatch");
-    let other = dir.join("ws-other");
-    let requested = dir.join("ws-requested");
+    let other = temp_data_dir("sched-other");
+    let requested = temp_data_dir("sched-requested");
     std::fs::create_dir_all(&other).unwrap();
     std::fs::create_dir_all(&requested).unwrap();
     seed_schedule(&dir, "sched-1", &other.to_string_lossy());
@@ -1277,7 +1277,7 @@ fn a_schedule_attachment_opens_the_persistent_session() {
     // `getPersistentSession` (L3436) answers with the schedule's own
     // session — bound to the workspace, stable across attaches.
     let dir = temp_data_dir("b2-sched-match");
-    let requested = dir.join("ws-here");
+    let requested = temp_data_dir("sched-here");
     std::fs::create_dir_all(&requested).unwrap();
     seed_schedule(&dir, "sched-1", &requested.to_string_lossy());
     let host = Host::new();
@@ -1387,7 +1387,7 @@ fn attach_without_a_selection_creates_a_scratch_record_for_the_account() {
 #[test]
 fn attach_with_a_root_creates_a_selected_record_owned_by_the_account() {
     let dir = temp_data_dir("attach-root");
-    let workspace = dir.join("ws-attach");
+    let workspace = temp_data_dir("attach-root-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let host = Host::new();
     let mut state = DispatchState::new();
@@ -1550,5 +1550,102 @@ fn an_existing_chat_without_a_root_attaches_as_scratch() {
         "an existing chat that never chose a root opens in its scratch"
     );
 
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn choosing_the_data_directory_as_a_root_is_refused() {
+    let dir = temp_data_dir("attach-state-root");
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "w-st",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(dir.display().to_string())),
+            ],
+        ),
+    );
+    assert_eq!(
+        failure_text(response),
+        openbutler_daemon::self_protected::REFUSAL,
+        "the data directory itself is refused as a root"
+    );
+
+    let under = dir.join("nested");
+    std::fs::create_dir_all(&under).unwrap();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "w-st2",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(under.display().to_string())),
+            ],
+        ),
+    );
+    assert_eq!(
+        failure_text(response),
+        openbutler_daemon::self_protected::REFUSAL,
+        "a path under the data directory is refused too"
+    );
+
+    let normal = temp_data_dir("attach-normal-root");
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "w-st3",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(normal.display().to_string())),
+            ],
+        ),
+    );
+    let result = success_result(response);
+    assert!(
+        result["snapshot"]["session"]["id"].as_str().is_some(),
+        "a normal directory still opens"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&normal);
+}
+
+#[test]
+fn a_root_that_contains_the_data_dir_is_refused() {
+    // The B-02 shape: a root that covers the state set would grant the
+    // keys along with the workspace.
+    let dir = temp_data_dir("attach-contains-root");
+    let parent = dir
+        .parent()
+        .expect("temp parent")
+        .to_string_lossy()
+        .into_owned();
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "w-ct",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(parent)),
+            ],
+        ),
+    );
+    assert_eq!(
+        failure_text(response),
+        openbutler_daemon::self_protected::REFUSAL,
+        "a root covering the state set is refused"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }

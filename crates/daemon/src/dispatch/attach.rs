@@ -118,7 +118,7 @@ pub fn attach_chat(
         // An explicit workspaceRoot becomes the draft's workspace (the
         // source passes it into createSession).
         if let Some(root) = request.payload.get("workspaceRoot").and_then(Value::as_str) {
-            draft.meta.workspace_root = Some(state::canonical_scope_root(root)?);
+            draft.meta.workspace_root = Some(state::canonical_scope_root(root, data_dir)?);
         }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
@@ -283,7 +283,7 @@ fn attach_non_chat(
     // and nothing to invent — the directory the daemon happens to run in is
     // not a workspace either.
     let scope_root = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
-        Some(text) => Some(state::canonical_scope_root(text)?),
+        Some(text) => Some(state::canonical_scope_root(text, data_dir)?),
         None => None,
     };
 
@@ -298,18 +298,10 @@ fn attach_non_chat(
     if !selected {
         return Err("Choose a chat or a session to attach.".to_owned());
     }
-    // The custodian is the host's own conversation, reached through the
-    // channels that drive it (L3371): the data directory never opens as a
-    // workspace.
-    if let Some(scope_root) = &scope_root {
-        let custodian_root = state::canonical_child_root(data_dir, "custodian");
-        if super::binding_key_eq(scope_root, &custodian_root) {
-            return Err(
-                "The OpenButler custodian data directory cannot be selected as a workspace."
-                    .to_owned(),
-            );
-        }
-    }
+    // The custodian gate lives in `canonical_scope_root`: the one choke
+    // point every root selection flows through refuses the state set
+    // (and answers the custodian's own sentence for that directory),
+    // so both the chat and the non-chat paths inherit it.
     // The worker-view gates (L3376-3384).
     if worker_session.is_some() && running_of.is_some() {
         return Err("Choose one worker view mode.".to_owned());
@@ -356,7 +348,7 @@ fn attach_non_chat(
             return Err("The schedule does not belong to the requested workspace.".to_owned());
         };
         if let Some(scope_root) = &scope_root {
-            let root = state::canonical_scope_root(&schedule.workspace_root)?;
+            let root = state::canonical_scope_root(&schedule.workspace_root, data_dir)?;
             if !super::binding_key_eq(&root, scope_root) {
                 return Err("The schedule does not belong to the requested workspace.".to_owned());
             }
@@ -381,8 +373,10 @@ fn attach_non_chat(
         if state::record_path(data_dir, &session_id).is_none() {
             let mut record = super::session_write::create_draft(host, data_dir, state.user());
             record.meta.id = session_id.clone();
-            record.meta.workspace_root =
-                Some(state::canonical_scope_root(&schedule.workspace_root)?);
+            record.meta.workspace_root = Some(state::canonical_scope_root(
+                &schedule.workspace_root,
+                data_dir,
+            )?);
             state::save_session(data_dir, &record, true).map_err(|error| error.to_string())?;
         }
         return attach_session(

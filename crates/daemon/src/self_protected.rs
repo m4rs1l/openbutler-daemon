@@ -51,6 +51,21 @@ pub fn refuse_state_path_in(data_dir: &Path, path: &Path) -> Result<(), String> 
     }
 }
 
+/// True when the resolved root overlaps the state set in either
+/// direction: the root sits inside the state set (every file it grants
+/// would be state), or the root contains the state set (the grant would
+/// cover the keys). Equality lands in both directions.
+pub fn root_overlaps_state(data_dir: &Path, root: &Path) -> bool {
+    let (Some(root), Some(state)) = (
+        resolve_through_existing_parents(root),
+        resolve_through_existing_parents(data_dir),
+    ) else {
+        return false;
+    };
+    let (root, state) = (collapse(&root), collapse(&state));
+    is_within(&root, &state) || is_within(&state, &root)
+}
+
 /// The public check against this process's configured data directory.
 pub fn is_state_path(path: &Path) -> bool {
     is_state_path_in(&crate::config::data_dir(), path)

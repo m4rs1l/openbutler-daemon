@@ -29,6 +29,20 @@ fn temp_data_dir(tag: &str) -> PathBuf {
 
 use std::path::PathBuf;
 
+/// A workspace directory beside the data directory: a root may never
+/// overlap the state set (self-protected), so schedule roots live next
+/// to it, never under it.
+fn workspace_beside(dir: &Path) -> PathBuf {
+    let name = dir
+        .file_name()
+        .expect("data dir name")
+        .to_string_lossy()
+        .into_owned();
+    let workspace = std::env::temp_dir().join(format!("{name}-work"));
+    let _ = fs::remove_dir_all(&workspace);
+    fs::create_dir_all(&workspace).expect("workspace dir");
+    workspace
+}
 fn manage(input: Value) -> DaemonRequest {
     DaemonRequest::new("t-rt", "schedule.manage").with("input", input)
 }
@@ -67,8 +81,7 @@ fn daily_schedule(id: &str, root: &Path, enabled: bool) -> Value {
 fn run_queues_a_manual_event_for_an_enabled_schedule() {
     let host = Host::new();
     let dir = temp_data_dir("run-ok");
-    let root = dir.join("work");
-    std::fs::create_dir_all(&root).expect("workspace");
+    let root = workspace_beside(&dir);
     let added = success_json(apply(
         &host,
         &dir,
@@ -108,8 +121,7 @@ fn run_queues_a_manual_event_for_an_enabled_schedule() {
 fn run_refuses_missing_and_disabled_schedules() {
     let host = Host::new();
     let dir = temp_data_dir("run-refuse");
-    let root = dir.join("work");
-    std::fs::create_dir_all(&root).expect("workspace");
+    let root = workspace_beside(&dir);
     success_json(apply(
         &host,
         &dir,
@@ -141,8 +153,7 @@ fn run_refuses_missing_and_disabled_schedules() {
 fn list_reports_idle_adapter_states_and_the_describe_line() {
     let host = Host::new();
     let dir = temp_data_dir("list");
-    let root = dir.join("work");
-    std::fs::create_dir_all(&root).expect("workspace");
+    let root = workspace_beside(&dir);
     success_json(apply(
         &host,
         &dir,
@@ -178,8 +189,7 @@ fn list_reports_idle_adapter_states_and_the_describe_line() {
 fn log_maps_the_run_history_with_scheduled_at_and_truthy_errors() {
     let host = Host::new();
     let dir = temp_data_dir("log");
-    let root = dir.join("work");
-    std::fs::create_dir_all(&root).expect("workspace");
+    let root = workspace_beside(&dir);
     success_json(apply(
         &host,
         &dir,
@@ -265,8 +275,7 @@ fn log_maps_the_run_history_with_scheduled_at_and_truthy_errors() {
 async fn crud_reloads_the_installed_runner_and_reports_runtime() {
     let host = Host::new();
     let dir = temp_data_dir("crud-runtime");
-    let root = dir.join("work");
-    std::fs::create_dir_all(&root).expect("workspace");
+    let root = workspace_beside(&dir);
 
     let writer = Arc::new(Mutex::new(LedgerWriter::open(&dir).expect("writer")));
     let events: Arc<Mutex<Vec<EventInput>>> = Arc::new(Mutex::new(Vec::new()));
