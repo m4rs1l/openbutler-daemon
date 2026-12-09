@@ -1,0 +1,41 @@
+name: Trademark request
+description: Ask for permission to use the OpenButler name or mark.
+title: "[Trademark]: "
+labels: ["trademark"]
+body:
+  - type: input
+    id: requester
+    attributes:
+      label: Who are you?
+      description: Your name and, if applicable, your organization.
+      placeholder: m4rs1l / example-company
+    validations:
+      required: true
+  - type: input
+    id: usage
+    attributes:
+      label: What do you want to use the mark for?
+      description: The product, service, article or event that will carry the OpenButler name.
+      placeholder: A hosted OpenButler service / a conference talk / ...
+    validations:
+      required: true
+  - type: input
+    id: where
+    attributes:
+      label: Where will it appear?
+      description: URLs, repository name, product name, slides - anywhere the mark shows up.
+      placeholder: https://example.com/product, github.com/you/your-fork
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Is this a fork, a commercial product, an article? Anything else we should know.
+  - type: checkboxes
+    id: acknowledgement
+    attributes:
+      label: Acknowledgement
+      options:
+        - label: I understand this request is reviewed case by case, and permission may be refused or revoked.
+          required: true

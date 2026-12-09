@@ -33,3 +33,53 @@ The release body is the `CHANGELOG.md` section for that version: run
 `scripts/changelog-release.sh <version>` before tagging so the Unreleased
 entries move under a version heading. A tag without that section fails the
 release instead of publishing an empty body.
+
+## Sign-off: the Developer Certificate of Origin
+
+Every commit in this repository is created with `git commit -s`. The flag
+appends a `Signed-off-by: Name <email>` line to the commit message. The
+line is a legal certification under the Developer Certificate of Origin,
+version 1.1 (canonical source: <https://developercertificate.org/>,
+reproduced verbatim below), and it records the contributor's agreement
+that the contribution is licensed under the Apache License, Version 2.0
+(see [LICENSE](LICENSE)).
+
+A commit without the sign-off line does not land: review rejects it, and
+the DCO check on the pull request must be green.
+
+```text
+Developer Certificate of Origin
+Version 1.1
+
+Copyright (C) 2004, 2006 The Linux Foundation and its contributors.
+
+Everyone is permitted to copy and distribute verbatim copies of this
+license document, but changing it is not allowed.
+
+
+Developer's Certificate of Origin 1.1
+
+By making a contribution to this project, I certify that:
+
+(a) The contribution was created in whole or in part by me and I
+    have the right to submit it under the open source license
+    indicated in the file; or
+
+(b) The contribution is based upon previous work that, to the best
+    of my knowledge, is covered under an appropriate open source
+    license and I have the right under that license to submit that
+    work with modifications, whether created in whole or in part
+    by me, under the same open source license (unless I am
+    permitted to submit under a different license), as indicated
+    in the file; or
+
+(c) The contribution was provided directly to me by some other
+    person who certified (a), (b) or (c) and I have not modified
+    it.
+
+(d) I understand and agree that this project and the contribution
+    are public and that a record of the contribution (including all
+    personal information I submit with it, including my sign-off) is
+    maintained indefinitely and may be redistributed consistent with
+    this project or the open source license(s) involved.
+```
