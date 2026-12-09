@@ -193,14 +193,18 @@ impl UserStore {
     /// Changes the password of the single account, requiring the current
     /// one; every device session is revoked before the new verifier is
     /// committed. With several accounts the form is ambiguous and refuses.
-    pub fn change_password(&self, current: &str, next: &str) -> Result<(), AuthError> {
+    /// Changes one account's password — the caller's own, identified by
+    /// `user_id`, so a multi-account store changes exactly that row and
+    /// revokes only that account's device sessions.
+    pub fn change_password(
+        &self,
+        user_id: &str,
+        current: &str,
+        next: &str,
+    ) -> Result<(), AuthError> {
         let connection = self.open()?;
-        let count = self.count_on(&connection)?;
-        if count == 0 {
+        if self.count_on(&connection)? == 0 {
             return Err(AuthError::NoAccount);
-        }
-        if count > 1 {
-            return Err(AuthError::MultiUserPasswordChange);
         }
         if js_length(next) < MIN_PASSWORD_LENGTH {
             return Err(AuthError::PasswordTooShort);
@@ -208,21 +212,21 @@ impl UserStore {
         if js_length(next) > MAX_PASSWORD_LENGTH {
             return Err(AuthError::PasswordTooLong);
         }
-        let (id, hash): (String, String) = connection
+        let hash: String = connection
             .query_row(
-                "SELECT id, password_hash FROM users ORDER BY created_at, id LIMIT 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                "SELECT password_hash FROM users WHERE id = ?1",
+                [user_id],
+                |row| row.get(0),
             )
             .map_err(db_error)?;
         if !verify_hash(current, &hash)? {
             return Err(AuthError::WrongPassword);
         }
-        SessionStore::new(&self.data_dir).revoke_all(now_ms())?;
+        SessionStore::new(&self.data_dir).revoke_user(user_id, now_ms())?;
         connection
             .execute(
                 "UPDATE users SET password_hash = ?1, updated_at = ?2 WHERE id = ?3",
-                params![hash_password(next)?, creation_stamp(), id],
+                params![hash_password(next)?, creation_stamp(), user_id],
             )
             .map_err(db_error)?;
         Ok(())

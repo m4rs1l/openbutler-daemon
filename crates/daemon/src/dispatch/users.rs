@@ -87,6 +87,26 @@ pub fn remove(data_dir: &Path, request: &DaemonRequest, requester: &str) -> Resu
     }))
 }
 
+/// Changes the caller's own password: current proof, next stored, and
+/// every device session that account held dies with the old credential.
+pub fn passwd(
+    data_dir: &Path,
+    request: &DaemonRequest,
+    requester_user_id: &str,
+) -> Result<Value, String> {
+    let current = super::require(request.get("current"), "current", MAX_PASSWORD_LENGTH * 4)?;
+    let next = super::require(request.get("next"), "next", MAX_PASSWORD_LENGTH * 4)?;
+    UserStore::new(data_dir)
+        .change_password(requester_user_id, &current, &next)
+        .map_err(|error| error.to_string())?;
+    Ok(json!({
+        "lines": [screen_line(
+            "success",
+            "Password changed; this account's device sessions were signed out.",
+        )],
+    }))
+}
+
 /// Signs an account off: sign-in stops and every device session it holds
 /// is revoked in the same call.
 pub fn disable(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {

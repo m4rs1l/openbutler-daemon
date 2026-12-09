@@ -74,6 +74,7 @@ const PRE_ATTACH: &[&str] = &[
     "user.remove",
     "user.disable",
     "user.enable",
+    "user.passwd",
     "mcp.manage",
     "settings.set-listen",
     "settings.set-update",
@@ -1171,6 +1172,23 @@ fn route(
                     state,
                     "audit.user_added",
                     username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "user.passwd" => match users::passwd(data_dir, request, state.user()) {
+            Ok(payload) => {
+                audit_event(data_dir, state, "audit.password_changed", "self", "ok", "");
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.password_changed",
+                    "self",
                     "failed",
                     &error,
                 );

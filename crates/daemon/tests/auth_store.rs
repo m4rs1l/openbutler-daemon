@@ -185,22 +185,22 @@ fn changing_the_password_requires_the_current_one() {
     account
         .create("owner", "correct horse battery")
         .expect("create");
-
-    let error = account
-        .change_password("not it", "a new long password")
-        .expect_err("the current password is required");
-    assert_eq!(error.to_string(), "That is not the current admin password.");
-
-    let now = chrono::Utc::now().timestamp_millis() as u64;
     let user_id = account
         .verify("owner", "correct horse battery")
         .unwrap()
         .expect("the account id");
+
+    let error = account
+        .change_password(&user_id, "not it", "a new long password")
+        .expect_err("the current password is required");
+    assert_eq!(error.to_string(), "That is not the current admin password.");
+
+    let now = chrono::Utc::now().timestamp_millis() as u64;
     let session = SessionStore::new(&dir)
         .mint(&user_id, "laptop", now)
         .expect("mint");
     account
-        .change_password("correct horse battery", "a new long password")
+        .change_password(&user_id, "correct horse battery", "a new long password")
         .expect("change");
     assert!(
         SessionStore::new(&dir)

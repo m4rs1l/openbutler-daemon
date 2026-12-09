@@ -14,7 +14,7 @@ mod common;
 use std::path::Path;
 
 use common::{admit_as_admin, bound_state, temp_data_dir};
-use openbutler_daemon::auth::UserStore;
+use openbutler_daemon::auth::{SessionStore, UserStore};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
@@ -367,8 +367,12 @@ fn every_password_write_path_enforces_the_upper_bound() {
         .expect_err("add must refuse a password sign-in would reject");
     assert_eq!(error.to_string(), ceiling);
 
+    let owner_id = store
+        .verify("owner", "correct horse battery")
+        .unwrap()
+        .expect("the account id");
     let error = store
-        .change_password("correct horse battery", &too_long)
+        .change_password(&owner_id, "correct horse battery", &too_long)
         .expect_err("change_password must refuse a password sign-in would reject");
     assert_eq!(error.to_string(), ceiling);
 
@@ -402,6 +406,102 @@ fn removing_the_last_enabled_admin_is_refused_when_a_disabled_admin_exists() {
     assert_eq!(
         error.to_string(),
         "The last admin account cannot be removed."
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// `user.passwd` changes the caller's row and revokes that account's
+/// device sessions — and nobody else's. The wrong old password changes
+/// nothing.
+#[test]
+fn a_password_change_touches_only_the_caller_and_its_sessions() {
+    let dir = temp_data_dir("users-passwd");
+    let admin_id = bootstrap(&dir);
+    let host = Host::new();
+    let mut state = admin_state(&dir, &admin_id);
+
+    // A second account with its own live session, minted through the store.
+    let store = UserStore::new(&dir);
+    let member_id = store
+        .add("guest", "guest long password", "member")
+        .expect("the member row")
+        .id;
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let sessions = SessionStore::new(&dir);
+    let member_session = sessions.mint(&member_id, "laptop", now).expect("mint");
+    let admin_session = sessions.mint(&admin_id, "desktop", now).expect("mint");
+
+    let wrong = call(
+        &host,
+        &dir,
+        &mut state,
+        "user.passwd",
+        json!({ "current": "not it", "next": "a brand new password" }),
+    );
+    assert!(
+        matches!(wrong, DaemonResponse::Failure { .. }),
+        "the old password must be proven"
+    );
+    assert!(
+        sessions
+            .verify(&member_session.token, now)
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        sessions
+            .verify(&admin_session.token, now)
+            .unwrap()
+            .is_some()
+    );
+
+    let ok = call(
+        &host,
+        &dir,
+        &mut state,
+        "user.passwd",
+        json!({ "current": "correct horse battery", "next": "a brand new password" }),
+    );
+    let DaemonResponse::Success { result, .. } = ok else {
+        panic!("the current password changes the caller's password: {ok:?}");
+    };
+    assert!(
+        result["lines"][0]["text"]
+            .as_str()
+            .unwrap()
+            .contains("Password changed"),
+        "the host composes the sentence: {}",
+        result["lines"][0]["text"]
+    );
+    // The caller's old session died with the old credential...
+    assert!(
+        sessions
+            .verify(&admin_session.token, now)
+            .unwrap()
+            .is_none(),
+        "the caller's sessions are revoked"
+    );
+    // ...and the other account never noticed.
+    assert!(
+        sessions
+            .verify(&member_session.token, now)
+            .unwrap()
+            .is_some(),
+        "another account's sessions survive"
+    );
+    // The new password is what sign-in accepts now.
+    assert!(
+        store
+            .verify("owner", "a brand new password")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        store
+            .verify("owner", "correct horse battery")
+            .unwrap()
+            .is_none()
     );
 
     let _ = std::fs::remove_dir_all(&dir);

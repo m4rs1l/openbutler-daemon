@@ -296,6 +296,22 @@ impl SessionStore {
     }
 
     /// Revokes every device session.
+    /// Revokes every device session one account holds — used when that
+    /// account's password changes, so an old credential dies with it.
+    pub fn revoke_user(&self, user_id: &str, _now_ms: u64) -> Result<(), AuthError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| self.database_error(error))?;
+        transaction
+            .execute("DELETE FROM device_sessions WHERE user_id = ?1", [user_id])
+            .map_err(|error| self.database_error(error))?;
+        transaction
+            .commit()
+            .map_err(|error| self.database_error(error))?;
+        Ok(())
+    }
+
     pub fn revoke_all(&self, _now_ms: u64) -> Result<(), AuthError> {
         let mut connection = self.open()?;
         let transaction = connection
