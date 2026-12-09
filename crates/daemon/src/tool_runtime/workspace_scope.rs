@@ -67,7 +67,7 @@ fn normalize(path: &Path) -> PathBuf {
 }
 
 /// True when the resolved target stays inside the resolved parent.
-fn is_within(target: &Path, parent: &Path) -> bool {
+pub(crate) fn is_within(target: &Path, parent: &Path) -> bool {
     let target = normalize(target);
     let parent = normalize(parent);
     target.strip_prefix(&parent).is_ok()
