@@ -117,3 +117,28 @@ fn a_slot_beyond_the_dense_frontier_is_refused() {
     assert!(error.to_string().contains("gap"), "{error}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn the_env_hatch_selects_the_file_backend() {
+    // The child leg: spawned with the marker and the hatch, the
+    // selection must answer File even on a platform with a native
+    // store available.
+    if std::env::var_os("OB_KEYS_HATCH_CHILD").is_some() {
+        assert_eq!(
+            openbutler_daemon::keys::backend_kind(),
+            openbutler_daemon::keys::BackendKind::File,
+            "the hatch picks the file backend"
+        );
+        return;
+    }
+
+    let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+        .arg("the_env_hatch_selects_the_file_backend")
+        .arg("--exact")
+        .arg("--nocapture")
+        .env("OPENBUTLER_KEYS_BACKEND", "file")
+        .env("OB_KEYS_HATCH_CHILD", "1")
+        .status()
+        .expect("spawn the child");
+    assert!(status.success(), "the child must prove the hatch");
+}

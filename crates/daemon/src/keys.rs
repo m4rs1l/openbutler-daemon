@@ -258,3 +258,76 @@ impl KeyStore for MemoryStore {
         Ok(self.values.keys().cloned().collect())
     }
 }
+
+/// Which backend this process answers with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackendKind {
+    File,
+    Native,
+}
+
+/// The platform credential manager: Windows Credential Manager,
+/// Apple Keychain or Linux Secret Service through the keyring crate's
+/// v1 surface. The platform store cannot enumerate accounts — the
+/// roster lives in the settings, and `list` says so out loud.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct NativeStore;
+
+impl NativeStore {
+    pub fn new() -> Self {
+        Self
+    }
+
+    fn entry(account: &str) -> Result<keyring::Entry, KeyError> {
+        keyring::Entry::new(SERVICE, account).map_err(|error| key_error(error.to_string()))
+    }
+}
+
+impl KeyStore for NativeStore {
+    fn get(&self, account: &str) -> Result<Option<String>, KeyError> {
+        let entry = Self::entry(account)?;
+        match entry.get_password() {
+            Ok(value) => Ok(Some(value)),
+            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(error) => Err(key_error(error.to_string())),
+        }
+    }
+
+    fn set(&mut self, account: &str, value: &str) -> Result<(), KeyError> {
+        Self::entry(account)?
+            .set_password(value)
+            .map_err(|error| key_error(error.to_string()))
+    }
+
+    fn delete(&mut self, account: &str) -> Result<(), KeyError> {
+        match Self::entry(account)?.delete_credential() {
+            Ok(()) => Ok(()),
+            Err(keyring::Error::NoEntry) => Ok(()),
+            Err(error) => Err(key_error(error.to_string())),
+        }
+    }
+
+    fn list(&self) -> Result<Vec<String>, KeyError> {
+        Err(key_error(
+            "the platform credential store does not enumerate accounts; the roster lives in the settings",
+        ))
+    }
+}
+
+/// The backend this process uses: `OPENBUTLER_KEYS_BACKEND=file` picks
+/// the legacy document (the CI/headless escape), everything else the
+/// platform store — the spec's default.
+pub fn backend_kind() -> BackendKind {
+    match std::env::var("OPENBUTLER_KEYS_BACKEND").as_deref() {
+        Ok("file") => BackendKind::File,
+        _ => BackendKind::Native,
+    }
+}
+
+/// The store for this process. Callers hold it mutably for writes.
+pub fn backend(data_dir: &Path) -> Box<dyn KeyStore> {
+    match backend_kind() {
+        BackendKind::File => Box::new(FileStore::new(data_dir)),
+        BackendKind::Native => Box::new(NativeStore::new()),
+    }
+}

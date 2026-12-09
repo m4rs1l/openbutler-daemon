@@ -40,6 +40,7 @@ unicode-segmentation = "1.13.3"
 unicode-normalization = "0.1.26"
 flate2 = "1.1.11"
 tar = "0.4.46"
+keyring = { version = "4.2.0", features = ["apple-native-keyring-store"] }
 
 [dev-dependencies]
 
