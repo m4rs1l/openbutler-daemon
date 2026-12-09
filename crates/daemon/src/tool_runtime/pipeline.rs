@@ -362,9 +362,9 @@ pub async fn assess_routed(
     definition: &ToolDefinition,
     context: &ToolCallContext,
     daemon_origin: &str,
-) -> Result<GateDecision, String> {
-    use crate::executor::{MISSING_ORIGIN_SENTENCE, RouteDecision, registry, route_origin};
-    use crate::tool_runtime::execution::{RemoteExecutorBackend, ToolBackend};
+) -> Result<GateDecision, crate::tool_runtime::execution::BackendFailure> {
+    use crate::executor::{RouteDecision, registry, route_origin};
+    use crate::tool_runtime::execution::{BackendFailure, RemoteExecutorBackend, ToolBackend};
     // Full-access never consults scope, so it never pays for a probe;
     // a container runs on this daemon's machine whatever the record
     // says, so only client-hosted calls route.
@@ -373,12 +373,12 @@ pub async fn assess_routed(
     }
     match route_origin(&context.origin, daemon_origin, registry()) {
         RouteDecision::Local => Ok(assess(definition, context)),
-        RouteDecision::Offline => Err(MISSING_ORIGIN_SENTENCE.to_owned()),
+        RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Remote(handle) => {
             let backend = RemoteExecutorBackend::new(handle);
             match backend.classify(definition, context).await {
                 Some(scope) => Ok(assess_scoped(definition, context, scope)),
-                None => Err(MISSING_ORIGIN_SENTENCE.to_owned()),
+                None => Err(BackendFailure::OriginUnreachable),
             }
         }
     }
@@ -589,9 +589,12 @@ fn bound_result(result: &Value, context: &ToolCallContext, tool: &str, budget: u
 /// task 5).
 fn resolve_backend(
     context: &ToolCallContext,
-) -> Result<Box<dyn crate::tool_runtime::execution::ToolBackend>, String> {
+) -> Result<
+    Box<dyn crate::tool_runtime::execution::ToolBackend>,
+    crate::tool_runtime::execution::BackendFailure,
+> {
     use crate::executor::RouteDecision;
-    use crate::tool_runtime::execution::{RemoteExecutorBackend, resolve_for};
+    use crate::tool_runtime::execution::{BackendFailure, RemoteExecutorBackend, resolve_for};
     if context.host == ExecutionHost::Client {
         match crate::executor::route_origin(
             &context.origin,
@@ -599,13 +602,13 @@ fn resolve_backend(
             crate::executor::registry(),
         ) {
             RouteDecision::Local => {
-                resolve_for(context.host, &context.account_id).map_err(|error| error.to_string())
+                resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
             }
             RouteDecision::Remote(handle) => Ok(Box::new(RemoteExecutorBackend::new(handle))),
-            RouteDecision::Offline => Err(crate::executor::MISSING_ORIGIN_SENTENCE.to_owned()),
+            RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         }
     } else {
-        resolve_for(context.host, &context.account_id).map_err(|error| error.to_string())
+        resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
     }
 }
 
@@ -693,7 +696,8 @@ pub async fn run_tool_call(
     // sentence when the origin never answers).
     let backend = match resolve_backend(context) {
         Ok(backend) => backend,
-        Err(message) => {
+        Err(failure) => {
+            let message = failure.to_string();
             let result = json!({ "status": "failed", "error": message });
             if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message))
             {

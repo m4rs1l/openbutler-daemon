@@ -731,9 +731,10 @@ impl TurnRunner {
                                 )
                                 .await
                                 {
-                                    Err(sentence) => {
-                                        (json!({ "status": "error", "error": sentence }), false)
-                                    }
+                                    Err(failure) => (
+                                        json!({ "status": "error", "error": failure.to_string() }),
+                                        false,
+                                    ),
                                     Ok(GateDecision::Refused { message }) => {
                                         (json!({ "status": "error", "error": message }), false)
                                     }

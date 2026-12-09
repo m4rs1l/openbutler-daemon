@@ -116,6 +116,30 @@ impl std::fmt::Display for ExecutionError {
     }
 }
 
+/// Why a call could not reach its backend — the typed carrier the
+/// pipeline passes instead of a message string. Each cause renders its
+/// own sentence in this `Display`: the one place a failure message is
+/// written (the cause-keyed rule). Callers never build the text.
+#[derive(Debug)]
+pub enum BackendFailure {
+    /// The workspace's origin has no live executor, or its pump died
+    /// mid-flight: the pinned missing-origin sentence.
+    OriginUnreachable,
+    /// This install carries no backend for the requested host.
+    Unavailable(ExecutionError),
+}
+
+impl std::fmt::Display for BackendFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            BackendFailure::OriginUnreachable => {
+                formatter.write_str(crate::executor::MISSING_ORIGIN_SENTENCE)
+            }
+            BackendFailure::Unavailable(error) => write!(formatter, "{error}"),
+        }
+    }
+}
+
 /// One execution backend. Backends never decide security: the pipeline
 /// has already gated the call; this is where it runs.
 pub trait ToolBackend: Send + Sync {

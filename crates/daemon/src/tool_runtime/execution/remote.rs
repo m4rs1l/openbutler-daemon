@@ -12,13 +12,24 @@ use openbutler_protocol::job::{ClassifyRequest, JOB_CANCEL, JOB_CLASSIFY, JOB_OF
 use serde_json::{Value, json};
 
 use super::{ExecutionHost, ToolBackend};
-use crate::executor::{MISSING_ORIGIN_SENTENCE, OriginHandle};
+use crate::executor::OriginHandle;
+use crate::tool_runtime::execution::BackendFailure;
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 /// An unanswered classify probe fails the job with the pinned sentence
 /// after this long — never hangs the turn (faz8a global constraint).
 pub const CLASSIFY_TIMEOUT_SECONDS: u64 = 10;
+
+/// The backend's one rendering of an unreachable origin: the cause
+/// renders in `BackendFailure`'s Display, so the sentence exists in
+/// exactly one place no matter which layer noticed the loss.
+fn origin_unreachable() -> Value {
+    json!({
+        "status": "error",
+        "error": BackendFailure::OriginUnreachable.to_string()
+    })
+}
 
 /// The wire answer as the gate's own vocabulary: the two enums spell
 /// the same four scopes, and only the daemon's type may reach it.
@@ -164,7 +175,7 @@ impl ToolBackend for RemoteExecutorBackend {
             bytes.push(b'\n');
             if handle.to_origin.send(bytes).is_err() {
                 Self::forget(&handle, &job_id);
-                return json!({ "status": "error", "error": MISSING_ORIGIN_SENTENCE });
+                return origin_unreachable();
             }
 
             let mut stdout = String::new();
@@ -234,7 +245,7 @@ impl ToolBackend for RemoteExecutorBackend {
                         "stderr": stderr,
                     })
                 }
-                None => json!({ "status": "error", "error": MISSING_ORIGIN_SENTENCE }),
+                None => origin_unreachable(),
             }
         })
     }

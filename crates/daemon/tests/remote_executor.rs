@@ -232,7 +232,11 @@ async fn a_disconnect_before_the_classify_answer_fails_with_the_pinned_sentence(
     let error = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
         .expect_err("a silent origin fails the job");
-    assert_eq!(error, MISSING_ORIGIN_SENTENCE, "the pinned sentence");
+    assert_eq!(
+        error.to_string(),
+        MISSING_ORIGIN_SENTENCE,
+        "the cause renders the pinned sentence"
+    );
 
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
