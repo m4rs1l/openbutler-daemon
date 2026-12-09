@@ -89,7 +89,40 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
     if let Some(definition) = definition
         && !definition.contains("\"timeout\"")
     {
-        connection.execute_batch(
+        // Rows carry over column by column: a legacy table may predate a
+        // nullable column (`skill`), and SQLite rejects a SELECT that
+        // names a column the old table never had.
+        let existing: Vec<String> = {
+            let mut statement =
+                connection.prepare("SELECT name FROM pragma_table_info('openbutler_actions')")?;
+            let rows = statement.query_map([], |row| row.get(0))?;
+            rows.filter_map(Result::ok).collect()
+        };
+        const COLUMNS: [&str; 16] = [
+            "request_id",
+            "workspace_root",
+            "session_id",
+            "event_id",
+            "provider_id",
+            "tool_name",
+            "skill",
+            "state",
+            "effect_json",
+            "input_json",
+            "input_sha256",
+            "result_json",
+            "error",
+            "created_at",
+            "updated_at",
+            "completed_at",
+        ];
+        let shared: Vec<&str> = COLUMNS
+            .iter()
+            .copied()
+            .filter(|column| existing.iter().any(|name| name == column))
+            .collect();
+        let list = shared.join(", ");
+        connection.execute_batch(&format!(
             "CREATE TABLE openbutler_actions_v12 (
                 request_id TEXT PRIMARY KEY,
                 workspace_root TEXT NOT NULL,
@@ -110,19 +143,15 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
                 updated_at TEXT NOT NULL,
                 completed_at TEXT
             );
-            INSERT INTO openbutler_actions_v12
-                SELECT request_id, workspace_root, session_id, event_id,
-                       provider_id, tool_name, skill, state, effect_json,
-                       input_json, input_sha256, result_json, error,
-                       created_at, updated_at, completed_at
-                FROM openbutler_actions;
+            INSERT INTO openbutler_actions_v12 ({list})
+                SELECT {list} FROM openbutler_actions;
             DROP TABLE openbutler_actions;
             ALTER TABLE openbutler_actions_v12 RENAME TO openbutler_actions;
             CREATE INDEX openbutler_actions_session_created_idx
                 ON openbutler_actions(session_id, created_at);
             CREATE INDEX openbutler_actions_state_updated_idx
                 ON openbutler_actions(state, updated_at);",
-        )?;
+        ))?;
     }
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
