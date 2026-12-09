@@ -66,7 +66,7 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             "--listen" => match args.next() {
                 Some(addr) => listen = Some(addr),
                 None => {
-                    eprintln!("openbutlerd: --listen needs an address, e.g. 127.0.0.1:45278");
+                    eprintln!("openbutlerd: --listen needs an address, e.g. 127.0.0.1:8317");
                     return ExitCode::FAILURE;
                 }
             },

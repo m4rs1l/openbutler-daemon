@@ -39,9 +39,10 @@ label never claims a sandbox it does not have.
 
 ## Reference
 
-Run: `openbutlerd run [--listen <addr:port>]`. `--listen` serves remote
-clients on the WebSocket and HTTP doors (loopback and `100.64.0.0/10`
-only). Local commands reach the daemon over its named pipe.
+Run: `openbutlerd run [--listen <addr:port>]`. The host binds its
+pinned local door `127.0.0.1:8317` by default; `--listen` moves it (loopback
+and `100.64.0.0/10` only) and `--no-listen` refuses it for one run. Local
+commands reach the daemon over its named pipe.
 
 Environment: `OPENBUTLER_DATA_DIR`, `OPENBUTLER_NODE`, `OPENBUTLER_SIDECAR`,
 `OPENBUTLER_LOG_LEVEL`, `OPENBUTLER_KEYS_BACKEND` (`native` | `file`).

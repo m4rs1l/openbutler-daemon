@@ -145,6 +145,9 @@ fn a_missing_or_non_string_value_is_one_refusal() {
 /// The boot-time rule (`daemonRunOptions`): a typed flag wins, the
 /// suppress flag refuses the saved preference, otherwise the saved value
 /// applies — so `daemon start --listen` keeps binding on every later boot.
+/// Nothing configured binds the pinned default door: the host serves its
+/// local clients out of the box, and `--no-listen` is the way to refuse
+/// that too.
 #[test]
 fn the_boot_listener_prefers_the_flag_then_the_saved_value() {
     use openbutler_daemon::listen_target::effective_listen;
@@ -157,5 +160,10 @@ fn the_boot_listener_prefers_the_flag_then_the_saved_value() {
         effective_listen(None, false, Some("127.0.0.1:2")).as_deref(),
         Some("127.0.0.1:2")
     );
-    assert_eq!(effective_listen(None, false, None), None);
+    assert_eq!(
+        effective_listen(None, false, None).as_deref(),
+        Some("127.0.0.1:8317"),
+        "nothing configured binds the pinned default door"
+    );
+    assert_eq!(effective_listen(None, true, None), None);
 }

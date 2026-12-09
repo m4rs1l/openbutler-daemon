@@ -73,15 +73,21 @@ pub fn parse_listen_target(spec: &str) -> Result<ListenTarget, ListenTargetError
     })
 }
 
+/// The pinned default door: what the host binds when nothing else says
+/// otherwise - the address every client's local discovery already
+/// expects (`127.0.0.1:8317`). `--no-listen` is the way to refuse it.
+pub const DEFAULT_LISTEN: &str = "127.0.0.1:8317";
+
 /// The listener the host binds: an explicit flag wins, `suppress` refuses
 /// the saved preference for this run, otherwise the saved `daemon.listen`
 /// applies (source: `daemonRunOptions` — the spawn carries the settings
-/// value, so a saved target binds without repeating the flag).
+/// value, so a saved target binds without repeating the flag). With
+/// nothing configured the pinned default binds.
 pub fn effective_listen(flag: Option<&str>, suppress: bool, saved: Option<&str>) -> Option<String> {
     match (flag, suppress) {
         (Some(spec), _) => Some(spec.to_owned()),
         (None, true) => None,
-        (None, false) => saved.map(str::to_owned),
+        (None, false) => Some(saved.unwrap_or(DEFAULT_LISTEN).to_owned()),
     }
 }
 
