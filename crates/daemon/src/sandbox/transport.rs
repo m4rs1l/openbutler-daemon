@@ -182,6 +182,68 @@ impl DockerTransport {
     /// engine afterwards.
     const IMAGE: &str = "debian:stable-slim";
 
+    /// The account's identity inside its own computer: the user every
+    /// agent command runs as, and the hostname the agent reports
+    /// (`openbutler@sandbox` is user@hostname).
+    const AGENT_USER: &str = "openbutler";
+    const SANDBOX_HOSTNAME: &str = "sandbox";
+
+    /// The one-time identity setup the first start runs as root: the
+    /// `openbutler` user (idempotent) and the ownership of the mounted
+    /// home. Script-shaped so one exec carries both steps.
+    fn setup_script() -> String {
+        format!(
+            "id {user} >/dev/null 2>&1 || useradd -m {user}; \
+             chown {user}:{user} {target} 2>/dev/null || true",
+            user = Self::AGENT_USER,
+            target = super::WORKSPACE_TARGET,
+        )
+    }
+
+    /// The container body every account's box is built from: the
+    /// account's image, a PID1 that simply stays, and the identity the
+    /// agent reports.
+    fn container_body(request: &CreateRequest) -> bollard::models::ContainerCreateBody {
+        let host_config = bollard::models::HostConfig {
+            binds: Some(Self::binds(request)),
+            privileged: Some(false),
+            ..Default::default()
+        };
+        bollard::models::ContainerCreateBody {
+            image: Some(Self::IMAGE.to_owned()),
+            // The box exists to be exec'd into: PID1 must simply
+            // stay (the image's own shell would exit at once with
+            // no terminal, and the container with it).
+            cmd: Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
+            hostname: Some(Self::SANDBOX_HOSTNAME.to_owned()),
+            labels: Some(
+                request
+                    .labels
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+            network_disabled: Some(matches!(request.network, super::NetworkPolicy::Disabled)),
+            host_config: Some(host_config),
+            tty: Some(false),
+            ..Default::default()
+        }
+    }
+
+    /// The exec body every agent command runs under: attached streams,
+    /// the requested working directory, and the account's user - never
+    /// root inside the agent's own computer.
+    fn exec_body(command: &[String], working_dir: Option<&str>) -> bollard::models::ExecConfig {
+        bollard::models::ExecConfig {
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            cmd: Some(command.to_vec()),
+            working_dir: working_dir.map(str::to_owned),
+            user: Some(Self::AGENT_USER.to_owned()),
+            ..Default::default()
+        }
+    }
+
     /// Asks the engine for [`Self::IMAGE`] and waits out the pull.
     async fn pull_image(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
         let options = bollard::query_parameters::CreateImageOptionsBuilder::new()
@@ -237,30 +299,7 @@ impl SandboxTransport for DockerTransport {
         request: &'a CreateRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
-            let host_config = bollard::models::HostConfig {
-                binds: Some(Self::binds(request)),
-                privileged: Some(false),
-                ..Default::default()
-            };
-
-            let config = bollard::models::ContainerCreateBody {
-                image: Some(Self::IMAGE.to_owned()),
-                // The box exists to be exec'd into: PID1 must simply
-                // stay (the image's own shell would exit at once with
-                // no terminal, and the container with it).
-                cmd: Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
-                labels: Some(
-                    request
-                        .labels
-                        .iter()
-                        .map(|(key, value)| (key.clone(), value.clone()))
-                        .collect(),
-                ),
-                network_disabled: Some(matches!(request.network, super::NetworkPolicy::Disabled)),
-                host_config: Some(host_config),
-                tty: Some(false),
-                ..Default::default()
-            };
+            let config = Self::container_body(request);
 
             let options = bollard::query_parameters::CreateContainerOptionsBuilder::new()
                 .name(request.name.as_str())
@@ -304,8 +343,55 @@ impl SandboxTransport for DockerTransport {
                     )
                     .await
             })
-            .await
-            .map(|_| ())
+            .await?;
+            // The identity setup rides every start (idempotent): the
+            // `openbutler` user must exist before the first agent exec,
+            // and the mounted home must be theirs to write. It runs as
+            // root - only the container's own setup may create a user.
+            let body = bollard::models::ExecConfig {
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), Self::setup_script()]),
+                ..Default::default()
+            };
+            let created = self
+                .first_answer(|docker| {
+                    let body = body.clone();
+                    async move { docker.create_exec(name, body).await }
+                })
+                .await?;
+            let exec_id = created.id;
+            let results = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move {
+                        docker
+                            .start_exec(&exec_id, None::<bollard::exec::StartExecOptions>)
+                            .await
+                    }
+                })
+                .await?;
+            let mut stderr = String::new();
+            if let bollard::exec::StartExecResults::Attached { mut output, .. } = results {
+                use futures_util::StreamExt;
+                while let Some(chunk) = output.next().await {
+                    if let Ok(bollard::container::LogOutput::StdErr { message }) = chunk {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                }
+            }
+            let inspected = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move { docker.inspect_exec(&exec_id).await }
+                })
+                .await?;
+            match inspected.exit_code {
+                Some(0) | None => Ok(()),
+                Some(code) => Err(format!(
+                    "The sandbox identity setup failed (exit {code}): {stderr}"
+                )),
+            }
         })
     }
 
@@ -390,13 +476,7 @@ impl SandboxTransport for DockerTransport {
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(async move {
-            let config = bollard::models::ExecConfig {
-                attach_stdout: Some(true),
-                attach_stderr: Some(true),
-                cmd: Some(command.to_vec()),
-                working_dir: working_dir.map(str::to_owned),
-                ..Default::default()
-            };
+            let config = Self::exec_body(command, working_dir);
             let created = self
                 .first_answer(|docker| {
                     let config = config.clone();
@@ -448,5 +528,68 @@ impl SandboxTransport for DockerTransport {
                 exit_code,
             })
         })
+    }
+}
+
+#[cfg(test)]
+mod identity_tests {
+    // Test fixtures speak with expect, the convention this crate carries.
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+    use crate::sandbox::{CreateRequest, Mount, NetworkPolicy, container_name, labels};
+
+    fn request() -> CreateRequest {
+        CreateRequest {
+            name: container_name("alice"),
+            labels: labels("alice"),
+            mounts: vec![Mount {
+                source: std::path::PathBuf::from("/var/lib/openbutler-sandbox/alice/root"),
+                target: crate::sandbox::WORKSPACE_TARGET.to_owned(),
+                readonly: false,
+            }],
+            privileged: false,
+            network: NetworkPolicy::Disabled,
+        }
+    }
+
+    /// The agent's identity is built into the box: hostname `sandbox`
+    /// (the agent reports `openbutler@sandbox`), PID1 that stays, no
+    /// network, the account's tree mounted at the user's home.
+    #[test]
+    fn the_container_body_carries_the_sandbox_identity() {
+        let body = DockerTransport::container_body(&request());
+        assert_eq!(body.hostname.as_deref(), Some("sandbox"));
+        assert_eq!(
+            body.cmd,
+            Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
+            "PID1 stays"
+        );
+        assert_eq!(body.network_disabled, Some(true));
+        let binds = body.host_config.expect("host config").binds.expect("binds");
+        assert_eq!(binds.len(), 1);
+        assert!(binds[0].ends_with(":/home/openbutler"), "{binds:?}");
+    }
+
+    /// Every agent command runs as the account's user, never root.
+    #[test]
+    fn every_agent_exec_runs_as_the_openbutler_user() {
+        let config = DockerTransport::exec_body(
+            &["echo".to_owned(), "hi".to_owned()],
+            Some("/home/openbutler"),
+        );
+        assert_eq!(config.user.as_deref(), Some("openbutler"));
+        assert_eq!(config.working_dir.as_deref(), Some("/home/openbutler"));
+    }
+
+    /// The one-time setup creates the user and hands it the mounted
+    /// home; both steps idempotent so every start can run it.
+    #[test]
+    fn the_setup_script_is_idempotent_and_targets_the_home() {
+        let script = DockerTransport::setup_script();
+        assert!(script.contains("useradd -m openbutler"), "{script}");
+        assert!(
+            script.contains("chown openbutler:openbutler /home/openbutler"),
+            "{script}"
+        );
     }
 }

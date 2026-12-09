@@ -14,7 +14,7 @@ fn request(account: &str, root: &std::path::Path) -> CreateRequest {
         labels: labels(account),
         mounts: vec![Mount {
             source: root.join(account).join("root"),
-            target: "/root".to_owned(),
+            target: "/home/openbutler".to_owned(),
             readonly: false,
         }],
         privileged: false,

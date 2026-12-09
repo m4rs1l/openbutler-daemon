@@ -61,7 +61,7 @@ fn the_state_tree_never_mounts_even_under_the_sandbox_root() {
         labels: labels("alice"),
         mounts: vec![Mount {
             source: state().join("sandbox").join("alice"),
-            target: "/root".to_owned(),
+            target: "/home/openbutler".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -78,7 +78,7 @@ fn network_is_off_by_default_and_an_allowlist_needs_a_domain() {
         labels: labels("alice"),
         mounts: vec![Mount {
             source: root().join("alice").join("root"),
-            target: "/root".to_owned(),
+            target: "/home/openbutler".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -116,7 +116,7 @@ async fn the_built_container_carries_the_isolation_flags_when_the_engine_runs() 
         labels: labels(account),
         mounts: vec![Mount {
             source: tree.join(account).join("root"),
-            target: "/root".to_owned(),
+            target: "/home/openbutler".to_owned(),
             readonly: false,
         }],
         privileged: false,

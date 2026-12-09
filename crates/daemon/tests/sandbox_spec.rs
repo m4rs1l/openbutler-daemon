@@ -24,7 +24,7 @@ fn valid_request() -> CreateRequest {
         labels: labels("alice"),
         mounts: vec![Mount {
             source: sandbox_root().join("alice").join("root"),
-            target: "/root".to_owned(),
+            target: "/home/openbutler".to_owned(),
             readonly: false,
         }],
         privileged: false,
@@ -79,7 +79,7 @@ fn labels_carry_the_ownership_marker() {
 fn the_mount_maps_the_account_sandbox_tree() {
     let (host, container) = mount_for("alice", &sandbox_root());
     assert_eq!(host, sandbox_root().join("alice").join("root"));
-    assert_eq!(container, "/root");
+    assert_eq!(container, "/home/openbutler");
     // Two accounts never share a host path.
     let (other, _) = mount_for("bob", &sandbox_root());
     assert_ne!(host, other);

@@ -18,7 +18,11 @@ pub use transport::{DockerTransport, UNAVAILABLE};
 use std::path::{Path, PathBuf};
 
 /// The container path every account's workspace is mounted at.
-pub const WORKSPACE_TARGET: &str = "/root";
+/// Where the account's root appears inside the container: the
+/// `openbutler` user's own home, so the agent's workspace is its home
+/// directory (a bare `cd` lands on the root) and the user owns the
+/// path without any permission carve-outs.
+pub const WORKSPACE_TARGET: &str = "/home/openbutler";
 
 /// A mount: where the host tree appears inside the container.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
