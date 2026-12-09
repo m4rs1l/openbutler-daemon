@@ -5,12 +5,13 @@
 //! `config.yaml` document — the format the migration reads and the
 //! authority behind the `OPENBUTLER_KEYS_BACKEND=file` escape hatch.
 //! `MemoryStore` is the in-memory double the contract tests run
-//! against; the native backend (platform credential manager) lands in
-//! the next task behind the same trait.
+//! against; the native backend (platform credential manager) ships
+//! behind the same trait.
 //!
 //! Account names are deterministic and never carry a value:
-//! `provider:<id>:key:<n>`, `team-ticket`, `modal:token-id`,
-//! `modal:token-secret`.
+//! `provider:<id>:key:<n>`. (The team ticket and the modal pair left
+//! the product with their features; a config that still names them
+//! parses and is ignored, like every other removed key.)
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -43,20 +44,8 @@ pub mod account {
         format!("provider:{id}:key:{slot}")
     }
 
-    pub fn team_ticket() -> String {
-        "team-ticket".to_owned()
-    }
-
-    pub fn modal_token_id() -> String {
-        "modal:token-id".to_owned()
-    }
-
-    pub fn modal_token_secret() -> String {
-        "modal:token-secret".to_owned()
-    }
-
-    /// `(provider id, slot)` for a provider account; `None` for the
-    /// fixed accounts and anything this vocabulary does not own.
+    /// `(provider id, slot)` for a provider account; `None` for
+    /// anything this vocabulary does not own.
     pub fn provider_parts(account: &str) -> Option<(String, usize)> {
         let rest = account.strip_prefix("provider:")?;
         let (id, slot) = rest.split_once(":key:")?;
@@ -103,18 +92,6 @@ impl FileStore {
 impl KeyStore for FileStore {
     fn get(&self, account: &str) -> Result<Option<String>, KeyError> {
         let secrets = self.load()?;
-        if account == account::team_ticket() {
-            return Ok(secrets.team_ticket.clone());
-        }
-        if account == account::modal_token_id() {
-            return Ok(secrets.modal.as_ref().map(|modal| modal.token_id.clone()));
-        }
-        if account == account::modal_token_secret() {
-            return Ok(secrets
-                .modal
-                .as_ref()
-                .map(|modal| modal.token_secret.clone()));
-        }
         let Some((id, slot)) = account::provider_parts(account) else {
             return Err(key_error(format!("unknown account `{account}`")));
         };
@@ -127,36 +104,6 @@ impl KeyStore for FileStore {
 
     fn set(&mut self, account: &str, value: &str) -> Result<(), KeyError> {
         let mut secrets = self.load()?;
-        if account == account::team_ticket() {
-            secrets.team_ticket = Some(value.to_owned());
-            return self.save(&secrets);
-        }
-        if account == account::modal_token_id() {
-            let mut modal =
-                secrets
-                    .modal
-                    .clone()
-                    .unwrap_or_else(|| crate::settings::ModalCredentials {
-                        token_id: String::new(),
-                        token_secret: String::new(),
-                    });
-            modal.token_id = value.to_owned();
-            secrets.modal = Some(modal);
-            return self.save(&secrets);
-        }
-        if account == account::modal_token_secret() {
-            let mut modal =
-                secrets
-                    .modal
-                    .clone()
-                    .unwrap_or_else(|| crate::settings::ModalCredentials {
-                        token_id: String::new(),
-                        token_secret: String::new(),
-                    });
-            modal.token_secret = value.to_owned();
-            secrets.modal = Some(modal);
-            return self.save(&secrets);
-        }
         let Some((id, slot)) = account::provider_parts(account) else {
             return Err(key_error(format!("unknown account `{account}`")));
         };
@@ -179,14 +126,6 @@ impl KeyStore for FileStore {
 
     fn delete(&mut self, account: &str) -> Result<(), KeyError> {
         let mut secrets = self.load()?;
-        if account == account::team_ticket() {
-            secrets.team_ticket = None;
-            return self.save(&secrets);
-        }
-        if account == account::modal_token_id() || account == account::modal_token_secret() {
-            secrets.modal = None;
-            return self.save(&secrets);
-        }
         let Some((id, slot)) = account::provider_parts(account) else {
             return Err(key_error(format!("unknown account `{account}`")));
         };
@@ -208,17 +147,6 @@ impl KeyStore for FileStore {
         for (id, provider) in &secrets.providers {
             for slot in 0..provider.keys.len() {
                 accounts.push(account::provider_key(id, slot));
-            }
-        }
-        if secrets.team_ticket.is_some() {
-            accounts.push(account::team_ticket());
-        }
-        if let Some(modal) = &secrets.modal {
-            if !modal.token_id.is_empty() {
-                accounts.push(account::modal_token_id());
-            }
-            if !modal.token_secret.is_empty() {
-                accounts.push(account::modal_token_secret());
             }
         }
         accounts.sort();
@@ -337,6 +265,7 @@ fn override_kind() -> Option<BackendKind> {
         _ => None,
     }
 }
+
 /// The backend this process uses: `OPENBUTLER_KEYS_BACKEND=file` picks
 /// the legacy document (the CI/headless escape), everything else the
 /// platform store — the spec's default.
@@ -356,4 +285,131 @@ pub fn backend(data_dir: &Path) -> Box<dyn KeyStore> {
         BackendKind::File => Box::new(FileStore::new(data_dir)),
         BackendKind::Native => Box::new(NativeStore::new()),
     }
+}
+
+// --- the migration -----------------------------------------------------------
+
+/// What one migration run did. The failure list carries account names
+/// only, never values.
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct MigrationReport {
+    /// Entries whose value the store proved by reading it back.
+    pub imported: usize,
+    /// Entries still living in the file document after the run.
+    pub left_in_file: usize,
+    /// Accounts the store refused or could not confirm; the file copy
+    /// of each one stays put.
+    pub failures: Vec<String>,
+}
+
+/// The boot-time entry point: the file document moves into whatever
+/// backend this process selected. Under the file backend there is
+/// nothing to migrate - the file already is the store - so the hatch
+/// skips the walk entirely.
+pub fn migrate_file_secrets(data_dir: &Path) -> Result<MigrationReport, KeyError> {
+    if matches!(backend_kind(), BackendKind::File) {
+        return Ok(MigrationReport::default());
+    }
+    let mut store = backend(data_dir);
+    migrate_into(data_dir, &mut *store)
+}
+
+/// The crash-safe walk: set, read the value back, and only then let
+/// the file copy leave. A failure at any step stops the walk with the
+/// file entry still in place (the store may already hold a copy; the
+/// rerun overwrites it and finishes the removal) - the store is never
+/// the side that loses. One audit event per confirmed account.
+pub fn migrate_into(
+    data_dir: &Path,
+    store: &mut dyn KeyStore,
+) -> Result<MigrationReport, KeyError> {
+    let mut secrets =
+        crate::settings::load_secrets(data_dir).map_err(|error| key_error(error.to_string()))?;
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for (id, provider) in &secrets.providers {
+        for (slot, key) in provider.keys.iter().enumerate() {
+            entries.push((account::provider_key(id, slot), key.clone()));
+        }
+    }
+    if entries.is_empty() {
+        return Ok(MigrationReport::default());
+    }
+
+    let mut report = MigrationReport::default();
+    let mut imported: Vec<String> = Vec::new();
+    for (account_name, value) in &entries {
+        if store.set(account_name, value).is_err() {
+            report.failures.push(account_name.clone());
+            break;
+        }
+        match store.get(account_name) {
+            Ok(Some(back)) if &back == value => {}
+            _ => {
+                report.failures.push(account_name.clone());
+                break;
+            }
+        }
+        imported.push(account_name.clone());
+        crate::audit::note(
+            data_dir,
+            crate::audit::Evidence {
+                event: "audit.key_changed",
+                actor: "local",
+                user: "",
+                target: account_name,
+                result: "ok",
+                code: "migrated",
+                source: "pipe",
+            },
+        );
+    }
+    for account_name in &report.failures {
+        crate::audit::note(
+            data_dir,
+            crate::audit::Evidence {
+                event: "audit.refused",
+                actor: "local",
+                user: "",
+                target: account_name,
+                result: "failed",
+                code: "migrate",
+                source: "pipe",
+            },
+        );
+    }
+    if !imported.is_empty() {
+        // Remove imported slots highest-first so dense slots keep
+        // their meaning while the vec shrinks.
+        let mut by_provider: std::collections::BTreeMap<String, Vec<usize>> =
+            std::collections::BTreeMap::new();
+        for account_name in &imported {
+            if let Some((id, slot)) = account::provider_parts(account_name) {
+                by_provider.entry(id).or_default().push(slot);
+            }
+        }
+        for (id, slots) in &mut by_provider {
+            slots.sort_unstable_by(|left, right| right.cmp(left));
+            if let Some(provider) = secrets.providers.get_mut(id) {
+                for slot in slots {
+                    if *slot < provider.keys.len() {
+                        provider.keys.remove(*slot);
+                    }
+                }
+            }
+        }
+        let mut loaded = crate::settings::load_settings(data_dir)
+            .map_err(|error| key_error(error.to_string()))?;
+        crate::settings::save_settings_with_secrets(data_dir, &mut loaded, &secrets)
+            .map_err(|error| key_error(error.to_string()))?;
+    }
+
+    report.imported = imported.len();
+    let after =
+        crate::settings::load_secrets(data_dir).map_err(|error| key_error(error.to_string()))?;
+    report.left_in_file = after
+        .providers
+        .values()
+        .map(|provider| provider.keys.len())
+        .sum::<usize>();
+    Ok(report)
 }

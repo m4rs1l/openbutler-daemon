@@ -10,7 +10,7 @@ use openbutler_daemon::keys::{KeyStore, MemoryStore, account};
 
 /// The contract every backend answers, run against each one.
 fn contract(store: &mut dyn KeyStore) {
-    assert_eq!(store.get(&account::team_ticket()).unwrap(), None);
+    assert_eq!(store.get(&account::provider_key("ghost", 0)).unwrap(), None);
 
     store
         .set(&account::provider_key("acme", 0), "sk-first")
@@ -31,23 +31,28 @@ fn contract(store: &mut dyn KeyStore) {
 
     assert_eq!(store.get(&account::provider_key("ghost", 0)).unwrap(), None);
 
-    store.set(&account::team_ticket(), "ticket-1").unwrap();
+    store
+        .set(&account::provider_key("beta", 0), "sk-beta")
+        .unwrap();
     assert_eq!(
-        store.get(&account::team_ticket()).unwrap(),
-        Some("ticket-1".to_owned())
+        store.get(&account::provider_key("beta", 0)).unwrap(),
+        Some("sk-beta".to_owned())
     );
 
     let listed = store.list().unwrap();
     assert_eq!(
         listed,
-        vec![account::provider_key("acme", 0), account::team_ticket(),],
+        vec![
+            account::provider_key("acme", 0),
+            account::provider_key("beta", 0)
+        ],
         "list answers every account, lexicographically ordered"
     );
 
     store.delete(&account::provider_key("acme", 0)).unwrap();
     assert_eq!(store.get(&account::provider_key("acme", 0)).unwrap(), None);
     store.delete(&account::provider_key("acme", 0)).unwrap();
-    store.delete(&account::team_ticket()).unwrap();
+    store.delete(&account::provider_key("beta", 0)).unwrap();
     assert!(store.list().unwrap().is_empty());
 }
 
@@ -68,9 +73,6 @@ fn the_memory_backend_answers_the_contract() {
 fn provider_key_accounts_are_deterministic() {
     assert_eq!(account::provider_key("acme", 0), "provider:acme:key:0");
     assert_eq!(account::provider_key("acme", 12), "provider:acme:key:12");
-    assert_eq!(account::team_ticket(), "team-ticket");
-    assert_eq!(account::modal_token_id(), "modal:token-id");
-    assert_eq!(account::modal_token_secret(), "modal:token-secret");
     assert_eq!(
         account::provider_parts("provider:acme:key:3"),
         Some(("acme".to_owned(), 3))
@@ -86,7 +88,6 @@ fn the_file_backend_lands_in_the_secrets_document() {
     store
         .set(&account::provider_key("acme", 0), "sk-landed")
         .unwrap();
-    store.set(&account::team_ticket(), "ticket-landed").unwrap();
 
     // The same document the daemon parses: no other file carries it.
     let secrets = openbutler_daemon::settings::load_secrets(&dir).expect("secrets parse");
@@ -97,7 +98,6 @@ fn the_file_backend_lands_in_the_secrets_document() {
             .map(|provider| provider.keys.clone()),
         Some(vec!["sk-landed".to_owned()])
     );
-    assert_eq!(secrets.team_ticket.as_deref(), Some("ticket-landed"));
     let text = std::fs::read_to_string(dir.join("config.yaml")).expect("config.yaml");
     assert!(
         text.contains("sk-landed"),

@@ -76,9 +76,9 @@ pub fn load_settings(data_dir: &Path) -> Result<LoadedSettings, SettingsError> {
 
 /// The optimistic-concurrency fingerprint of the pair on disk: the settings
 /// bytes plus the provider-secret entries (sorted by id, as JSON). A
-/// separate owner can rotate a team ticket or Modal token without editing
-/// model settings, so only what this store rewrites participates — a
-/// ticket rotation must not invalidate a loaded copy.
+/// separate owner can rotate a provider key without editing model
+/// settings, so only what this store rewrites participates — a key
+/// rotation must not invalidate a loaded copy.
 pub(crate) fn disk_settings_revision(data_dir: &Path) -> Result<String, SettingsError> {
     let mut hash = Sha256::new();
     match fs::read(data_dir.join(SETTINGS_FILE)) {

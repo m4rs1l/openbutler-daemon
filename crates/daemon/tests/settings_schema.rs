@@ -55,8 +55,6 @@ fn missing_files_load_the_empty_machine() {
 
     let secrets = load_secrets(&root).expect("absent secrets are empty");
     assert!(secrets.providers.is_empty());
-    assert!(secrets.team_ticket.is_none());
-    assert!(secrets.modal.is_none());
 }
 
 #[test]
@@ -520,7 +518,8 @@ fn secrets_parse_only_their_own_known_keys() {
     );
     let secrets = load_secrets(&root).expect("secrets load");
     assert_eq!(secrets.providers["test-provider"].keys, vec!["secret-1"]);
-    assert_eq!(secrets.team_ticket.as_deref(), Some("t-123"));
+    // The team ticket left the product: a legacy document carrying it
+    // still parses, and the value is ignored (removed-key rule).
 }
 
 #[test]

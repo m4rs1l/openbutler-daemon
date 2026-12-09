@@ -149,6 +149,13 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             eprintln!("openbutlerd: {error}");
             return ExitCode::FAILURE;
         }
+        // Keys leave the filesystem: the one-time import walks the file
+        // document at every boot until it is empty (idempotent,
+        // crash-safe). A failure degrades the run - the file keeps its
+        // entries and the next boot retries - it never refuses to start.
+        if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
+            eprintln!("openbutlerd: key migration: {error}");
+        }
         // The listener: the flag wins, `--no-listen` suppresses the saved
         // preference, and otherwise `settings.daemon.listen` applies — the
         // value the CLI's `--listen` persisted for every later boot

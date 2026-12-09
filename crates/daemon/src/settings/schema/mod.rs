@@ -33,7 +33,7 @@ pub use custodian::parse_custodian_settings;
 pub use enums::{ApprovalMode, TeamRole, Theme};
 pub use mcp::{McpServerState, parse_mcp_server_state};
 pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
-pub use secrets::{ModalCredentials, ProviderSecrets, SecretsStore, parse_secrets};
+pub use secrets::{ProviderSecrets, SecretsStore, parse_secrets};
 pub use store::{DaemonSettings, SettingsStore, default_settings};
 pub use team::{
     CustodianSettings, RoleBinding, TeamSettings, WorkerCaps, parse_roles, parse_team_settings,

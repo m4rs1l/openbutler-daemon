@@ -43,6 +43,9 @@ pub const KNOWN_PROVIDER_KEYS: [&str; 11] = [
 ];
 
 /// Top-level keys `config.yaml` may carry — secrets only, nothing else.
+/// `teamTicket` and `modal` stay listed although the features left the
+/// product: a legacy document carrying them must still parse (the
+/// removed-key rule), the values are ignored.
 pub const KNOWN_SECRET_KEYS: [&str; 3] = ["providers", "teamTicket", "modal"];
 
 /// Every accepted non-path value of `commandShell`.

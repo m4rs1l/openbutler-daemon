@@ -219,9 +219,9 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
     Ok(Value::Object(document))
 }
 
-/// The secret half: provider keys this store rewrites, plus the ticket
-/// and Modal credentials exactly as they were read — another owner's
-/// rotation survives this save.
+/// The secret half: exactly the provider keys this store rewrites —
+/// another owner's rotation survives this save. (The team ticket and
+/// the Modal pair left the product with their features.)
 fn build_secrets_document(secrets: &SecretsStore) -> Result<Value, SettingsError> {
     let mut providers = Map::new();
     for (id, secret) in &secrets.providers {
@@ -229,16 +229,5 @@ fn build_secrets_document(secrets: &SecretsStore) -> Result<Value, SettingsError
     }
     let mut document = Map::new();
     document.insert("providers".to_owned(), Value::Object(providers));
-    if let Some(ticket) = &secrets.team_ticket
-        && !ticket.is_empty()
-    {
-        document.insert("teamTicket".to_owned(), json!(ticket));
-    }
-    if let Some(modal) = &secrets.modal {
-        document.insert(
-            "modal".to_owned(),
-            serde_json::to_value(modal).map_err(|error| SettingsError(error.to_string()))?,
-        );
-    }
     Ok(Value::Object(document))
 }
