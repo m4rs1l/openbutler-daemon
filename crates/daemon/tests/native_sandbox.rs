@@ -160,8 +160,40 @@ fn the_seatbelt_profile_grants_only_the_roots() {
     assert_eq!(&argv[3..], ["/bin/sh", "-c", "echo hi"]);
 }
 
-/// The container backend refuses on a non-docker install without ever
-/// touching docker: the shape decides, the probe never runs.
+/// Review Focus 4: the wrap adds a layer, it never bypasses the
+/// pipeline gates - a state cwd is refused before any backend (local,
+/// bwrap, Seatbelt or MXC) sees the command.
+#[test]
+fn the_wrapped_path_still_refuses_a_state_cwd() {
+    use openbutler_daemon::tools::execute_command::{ExecuteEnvironment, execute_command};
+    use serde_json::json;
+
+    let data = std::env::temp_dir().join("gate-survival-state");
+    let workspace = std::env::temp_dir().join("gate-survival-workspace");
+    std::fs::create_dir_all(&data).unwrap();
+    std::fs::create_dir_all(&workspace).unwrap();
+    let env = ExecuteEnvironment {
+        workspace_root: workspace.clone(),
+        scratch_root: std::env::temp_dir().join("gate-survival-scratch"),
+        command_shell: None,
+        session_id: None,
+        data_dir: data.clone(),
+        stop: None,
+    };
+    // The state directory itself as cwd: refused before any spawn.
+    let result = execute_command(
+        &json!({ "command": "echo hi", "cwd": data.display().to_string() }),
+        &env,
+        None,
+        None,
+    );
+    assert_eq!(
+        result["status"], "error",
+        "the gate runs before the wrap: {result}"
+    );
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(&workspace);
+}
 #[tokio::test]
 async fn a_native_install_refuses_container_calls_without_probing() {
     use openbutler_daemon::tool_runtime::execution::{ExecutionHost, resolve_for};
