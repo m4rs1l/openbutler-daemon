@@ -2,8 +2,8 @@
 use std::collections::BTreeMap;
 
 use super::{
-    ApprovalMode, CustodianSettings, McpServerState, ProviderState, RoleBinding, TeamSettings,
-    TelegramSettings, Theme,
+    ApprovalMode, CustodianSettings, McpServerState, ProviderState, RoleBinding, TelegramSettings,
+    Theme,
 };
 /// The persisted settings document — the store every load/save moves.
 #[derive(Debug, Clone, PartialEq)]
@@ -28,7 +28,6 @@ pub struct SettingsStore {
 
     pub daemon: Option<DaemonSettings>,
     pub telegram: Option<TelegramSettings>,
-    pub team: Option<TeamSettings>,
     pub custodian: Option<CustodianSettings>,
 }
 
@@ -62,7 +61,6 @@ pub fn default_settings() -> SettingsStore {
 
         daemon: None,
         telegram: None,
-        team: None,
         custodian: None,
     }
 }

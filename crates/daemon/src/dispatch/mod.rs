@@ -2107,7 +2107,7 @@ fn failure(request: &DaemonRequest, error: String) -> DaemonResponse {
 }
 
 /// Resolves everything an accepted send needs: the chat's record, the
-/// live settings (provider url, team, default workspace), the provider
+/// live settings (provider url, default workspace), the provider
 /// secret, and the assembled system prompt.
 /// The source's remember half (daemon-host L3574-3580): load fresh,
 /// remember the pick, save through the write transaction — best effort;
@@ -2162,7 +2162,6 @@ pub(crate) fn prepare_send(
             provider_url: context.provider_url,
             provider_key: context.provider_key,
             provider_api_key: context.provider_api_key,
-            team: context.team,
             home: None,
             source,
             text,

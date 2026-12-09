@@ -203,12 +203,6 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
             serde_json::to_value(telegram).map_err(|error| SettingsError(error.to_string()))?,
         );
     }
-    if let Some(team) = &store.team {
-        document.insert(
-            "team".to_owned(),
-            serde_json::to_value(team).map_err(|error| SettingsError(error.to_string()))?,
-        );
-    }
     if let Some(custodian) = &store.custodian {
         document.insert(
             "custodian".to_owned(),

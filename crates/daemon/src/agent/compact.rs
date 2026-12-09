@@ -179,13 +179,8 @@ impl TurnRunner {
             .ok_or_else(|| "the host has dropped".to_owned())?;
         let context = resolve_turn_context(&host, &self.data_root, &meta)?;
         let (window, output) = compaction_budget(&host, &meta);
-        let system = build_turn_system(
-            &self.data_root,
-            context.workspace_root.as_deref(),
-            None,
-            context.team.clone(),
-        )?
-        .ok_or_else(|| "the agent system prompt is missing".to_owned())?;
+        let system = build_turn_system(&self.data_root, context.workspace_root.as_deref(), None)?
+            .ok_or_else(|| "the agent system prompt is missing".to_owned())?;
         let tools = compaction_tools(
             &self.data_root,
             context.workspace_root.as_deref(),

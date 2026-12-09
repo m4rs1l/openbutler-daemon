@@ -3,24 +3,8 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 
-use super::helpers::integer_in_range;
-use super::keys::TEAM_KEYS;
-use super::{SettingsError, TeamRole};
-use crate::shape::{as_record, js_len};
-/// `team`: name, member, and role (the connection itself lives in Rust).
-#[derive(Debug, Clone, PartialEq, serde::Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct TeamSettings {
-    pub role: TeamRole,
-    pub team_name: String,
-    pub member_name: String,
-    pub hub_host: String,
-    pub hub_port: u16,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub hub_fingerprint: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub team_id: Option<String>,
-}
+use super::SettingsError;
+use crate::shape::as_record;
 
 /// Worker caps of the custodian, filled per field when the block is present.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
@@ -105,71 +89,4 @@ pub fn parse_roles(value: &Value) -> Result<Option<BTreeMap<String, RoleBinding>
         );
     }
     Ok((!roles.is_empty()).then_some(roles))
-}
-
-pub fn parse_team_settings(raw: &Value) -> Result<TeamSettings, SettingsError> {
-    let Some(record) = as_record(raw) else {
-        return Err(SettingsError("team must be a mapping.".to_owned()));
-    };
-    for key in record.keys() {
-        if !TEAM_KEYS.contains(&key.as_str()) {
-            return Err(SettingsError(format!(
-                "team.{key} is not a supported setting."
-            )));
-        }
-    }
-    let role = match record.get("role").and_then(Value::as_str) {
-        Some("hub") => TeamRole::Hub,
-        Some("member") => TeamRole::Member,
-        _ => return Err(SettingsError("team.role must be hub or member.".to_owned())),
-    };
-    let bounded = |field: &str, max: usize, message: &str| -> Result<String, SettingsError> {
-        let Some(text) = record.get(field).and_then(Value::as_str) else {
-            return Err(SettingsError(message.to_owned()));
-        };
-        if text.trim().is_empty() || js_len(text) > max {
-            return Err(SettingsError(message.to_owned()));
-        }
-        Ok(text.to_owned())
-    };
-    let team_name = bounded("teamName", 64, "team.teamName must be 1-64 characters.")?;
-    let member_name = bounded("memberName", 64, "team.memberName must be 1-64 characters.")?;
-    let hub_host = bounded(
-        "hubHost",
-        512,
-        "team.hubHost must be a non-empty host under 512 characters.",
-    )?;
-    let hub_port = record
-        .get("hubPort")
-        .ok_or_else(|| SettingsError("team.hubPort must be a port 1-65535.".to_owned()))?;
-    // TS wraps every hubPort failure (type, integer, range) in the one port message.
-    let hub_port = integer_in_range(hub_port, "team.hubPort", 1, 65_535)
-        .map_err(|_| SettingsError("team.hubPort must be a port 1-65535.".to_owned()))?;
-    let hub_fingerprint = match record.get("hubFingerprint") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if js_len(text) <= 64 => Some(text.clone()),
-        Some(_) => {
-            return Err(SettingsError(
-                "team.hubFingerprint must be a short string.".to_owned(),
-            ));
-        }
-    };
-    let team_id = match record.get("teamId") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if js_len(text) <= 64 => Some(text.clone()),
-        Some(_) => {
-            return Err(SettingsError(
-                "team.teamId must be a short string.".to_owned(),
-            ));
-        }
-    };
-    Ok(TeamSettings {
-        role,
-        team_name,
-        member_name,
-        hub_host,
-        hub_port: hub_port as u16,
-        hub_fingerprint,
-        team_id,
-    })
 }

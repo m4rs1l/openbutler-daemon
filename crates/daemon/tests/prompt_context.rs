@@ -3,7 +3,7 @@
 //! one session, then assembles the frozen prompt around it.
 //!
 //! Sources: legacy `src/agent.ts` L48-L127 (composition), L144
-//! (`memoryProfileAvailability`), L159 (`buildTeamBlock`).
+//! (`memoryProfileAvailability`).
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use std::fs;
@@ -12,7 +12,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use openbutler_daemon::agent::context::{PromptEnvironment, build_system};
 use openbutler_daemon::agent::prompt::PromptRole;
-use openbutler_daemon::agent::providers::{TeamInfo, memory_paths};
+use openbutler_daemon::agent::providers::memory_paths;
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nonce = SystemTime::now()
@@ -79,11 +79,6 @@ fn environment(data: PathBuf, workspace: PathBuf, home: PathBuf) -> PromptEnviro
         home,
         codex_home: None,
         builtin_skill_dir: None,
-        team: Some(TeamInfo {
-            team_name: "Alpha".to_owned(),
-            member_name: "hub-one".to_owned(),
-            hub: true,
-        }),
     }
 }
 
@@ -131,19 +126,6 @@ fn the_agent_system_carries_every_live_value() {
     assert!(
         system.contains("- global-skill [global]: Global knowledge"),
         "the global skill index line"
-    );
-
-    // The role's team block (agent wording) and the role's base text.
-    assert!(
-        system.contains(
-            "This machine is part of the team \"Alpha\". Peers on other machines \
-             are reached by the machine's custodian, not by this session."
-        ),
-        "the agent team block"
-    );
-    assert!(
-        !system.contains("## Peers"),
-        "the agent never reads peer notes"
     );
 }
 
@@ -200,7 +182,7 @@ fn a_budget_cut_appends_the_notice_and_reports_truncation() {
 }
 
 #[test]
-fn roles_select_their_base_and_the_custodian_reads_peer_notes() {
+fn roles_select_their_own_base_text() {
     let (data, workspace, home) = populated();
     let env = environment(data, workspace, home);
 
@@ -215,17 +197,6 @@ fn roles_select_their_base_and_the_custodian_reads_peer_notes() {
         .expect("marker counts match");
 
     assert_ne!(agent, custodian, "each role has its own base text");
-    assert!(
-        custodian.contains("## Peers"),
-        "only the custodian reads peer notes"
-    );
-    assert!(custodian.contains("- peer-a: Runs on box-2"));
-    assert!(
-        custodian.contains("This machine hosts the team"),
-        "the hub sentence for the hosting custodian"
-    );
-    assert!(
-        !worker.contains("## Team"),
-        "a worker gets no team block at all"
-    );
+    assert_ne!(agent, worker, "each role has its own base text");
+    assert_ne!(custodian, worker, "each role has its own base text");
 }

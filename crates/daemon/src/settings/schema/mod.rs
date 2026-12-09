@@ -24,20 +24,18 @@ mod helpers;
 mod keys;
 mod mcp;
 mod provider;
+mod roles;
 mod secrets;
 mod store;
-mod team;
 mod telegram;
 
 pub use custodian::parse_custodian_settings;
-pub use enums::{ApprovalMode, TeamRole, Theme};
+pub use enums::{ApprovalMode, Theme};
 pub use mcp::{McpServerState, parse_mcp_server_state};
 pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
+pub use roles::{CustodianSettings, RoleBinding, WorkerCaps, parse_roles};
 pub use secrets::{ProviderSecrets, SecretsStore, parse_secrets};
 pub use store::{DaemonSettings, SettingsStore, default_settings};
-pub use team::{
-    CustodianSettings, RoleBinding, TeamSettings, WorkerCaps, parse_roles, parse_team_settings,
-};
 pub use telegram::{TelegramSettings, parse_telegram_settings};
 
 pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsError> {
@@ -228,9 +226,6 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
 
     if let Some(value) = doc.get("telegram") {
         settings.telegram = Some(parse_telegram_settings(value)?);
-    }
-    if let Some(value) = doc.get("team") {
-        settings.team = Some(parse_team_settings(value)?);
     }
     if let Some(value) = doc.get("custodian") {
         settings.custodian = Some(parse_custodian_settings(value)?);

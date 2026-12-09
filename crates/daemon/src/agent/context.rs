@@ -3,10 +3,8 @@
 //! prompt around it.
 //!
 //! Sources: legacy `src/agent.ts` L48-L127 (`buildAgentSystem`
-//! composition), L144 (`memoryProfileAvailability`), L159
-//! (`buildTeamBlock`). Team membership arrives as an input — the settings
-//! layer loads it, this module only renders it, so prompt building never
-//! performs hidden I/O beyond the reads documented here.
+//! composition), L144 (`memoryProfileAvailability`). Prompt building
+//! never performs hidden I/O beyond the reads documented here.
 
 use std::path::PathBuf;
 
@@ -15,22 +13,21 @@ use super::prompt::{
     build_agent_system,
 };
 use super::providers::{
-    MEMORY_USER_CONTEXT_MAX_BYTES, TeamInfo, build_team_block, discover_skills, format_skill_index,
-    memory_paths, openbutler_skill_dir, profile_availability, read_memory_file, read_memory_index,
-    scratch_root, skill_roots, truncation_notice,
+    MEMORY_USER_CONTEXT_MAX_BYTES, discover_skills, format_skill_index, memory_paths,
+    openbutler_skill_dir, profile_availability, read_memory_file, read_memory_index, scratch_root,
+    skill_roots, truncation_notice,
 };
 
 /// Everything the prompt reads from outside its own text. The runtime
 /// owns these values; the struct only carries them in.
 #[derive(Debug, Clone)]
-/// The live paths a prompt assembly reads (roots, home, team).
+/// The live paths a prompt assembly reads (roots, home).
 pub struct PromptEnvironment {
     pub data_root: PathBuf,
     pub workspace_root: PathBuf,
     pub home: PathBuf,
     pub codex_home: Option<PathBuf>,
     pub builtin_skill_dir: Option<PathBuf>,
-    pub team: Option<TeamInfo>,
 }
 
 /// The role's own base (legacy's `base` argument: one layer owns its
@@ -46,10 +43,7 @@ fn base_for(role: PromptRole) -> AgentBase {
 /// Fills the context struct from disk — the seam the assembly fills.
 /// Unexpected I/O while discovering skills bubbles (the source throws);
 /// the memory reads load empty on failure by design.
-pub fn build_context(
-    role: PromptRole,
-    env: &PromptEnvironment,
-) -> Result<SystemPromptContext, std::io::Error> {
+pub fn build_context(env: &PromptEnvironment) -> Result<SystemPromptContext, std::io::Error> {
     let paths = memory_paths(&env.data_root, &env.workspace_root);
     let memory_index = read_memory_index(&paths.index_file);
 
@@ -87,8 +81,6 @@ pub fn build_context(
     let skills = discover_skills(&roots)?;
     let skill_index = format_skill_index(&skills);
 
-    let team_block = build_team_block(role, env.team.as_ref(), &paths.peers_directory);
-
     Ok(SystemPromptContext {
         openbutler_skill_dir: openbutler_skill_dir(&env.data_root).display().to_string(),
 
@@ -110,7 +102,6 @@ pub fn build_context(
         memory_index: (!memory_index.is_empty()).then_some(memory_index),
         skill_index: (!skill_index.is_empty()).then_some(skill_index),
         loaded_user_context,
-        team_block: (!team_block.is_empty()).then_some(team_block),
     })
 }
 
@@ -122,7 +113,7 @@ pub fn build_system(
     role: PromptRole,
     env: &PromptEnvironment,
 ) -> Result<Option<String>, std::io::Error> {
-    let context = build_context(role, env)?;
+    let context = build_context(env)?;
     Ok(build_agent_system(base_for(role), &context))
 }
 
@@ -136,7 +127,6 @@ pub struct TurnInputs<'a> {
     pub provider_api_key: Option<String>,
     /// The sidecar's wire identity, already resolved from the provider's npm.
     pub provider_key: String,
-    pub team: Option<TeamInfo>,
     pub home: Option<&'a std::path::Path>,
     pub source: openbutler_protocol::entry::UserEntrySource,
     pub text: String,
@@ -161,7 +151,6 @@ pub fn prepare_turn(
         provider_url,
         provider_api_key,
         provider_key,
-        team,
         home,
         source,
         text,
@@ -170,7 +159,7 @@ pub fn prepare_turn(
         command_shell,
         approval_timeout_seconds,
     } = inputs;
-    let system = build_turn_system(data_dir, workspace_root.as_deref(), home, team)?;
+    let system = build_turn_system(data_dir, workspace_root.as_deref(), home)?;
     Ok(super::TurnRequest {
         text,
         source,
@@ -195,7 +184,6 @@ pub(crate) fn build_turn_system(
     data_dir: &std::path::Path,
     workspace_root: Option<&str>,
     home: Option<&std::path::Path>,
-    team: Option<TeamInfo>,
 ) -> Result<Option<String>, String> {
     let home = home
         .map(std::path::Path::to_path_buf)
@@ -211,23 +199,21 @@ pub(crate) fn build_turn_system(
         home,
         codex_home: None,
         builtin_skill_dir: None,
-        team,
     };
     build_system(PromptRole::Agent, &env).map_err(|error| error.to_string())
 }
 
 /// Everything a turn (or a compaction) resolves from live settings:
-/// provider transport, the provider secret, the workspace, team, and
-/// the policy trio. Settings are the single read authority; the
-/// second consumer is the compaction engine, which must share this
-/// resolution or the two would drift.
+/// provider transport, the provider secret, the workspace, and the
+/// policy trio. Settings are the single read authority; the second
+/// consumer is the compaction engine, which must share this resolution
+/// or the two would drift.
 pub struct TurnContext {
     pub provider_url: Option<String>,
     pub provider_api_key: Option<String>,
     /// The sidecar's wire identity (an npm family), never the catalog id.
     pub provider_key: String,
     pub workspace_root: Option<String>,
-    pub team: Option<TeamInfo>,
     pub approval_mode: crate::settings::ApprovalMode,
     pub command_shell: Option<String>,
     pub approval_timeout_seconds: Option<u64>,
@@ -261,11 +247,6 @@ pub fn resolve_turn_context(
                 .to_string(),
         )
     });
-    let team = loaded.store.team.as_ref().map(|team| TeamInfo {
-        team_name: team.team_name.clone(),
-        member_name: team.member_name.clone(),
-        hub: matches!(team.role, crate::settings::schema::TeamRole::Hub),
-    });
     let approval_mode = loaded.store.approval_mode;
     let command_shell = loaded.store.command_shell.clone();
     let approval_timeout_seconds = loaded.store.approval_timeout_seconds;
@@ -281,7 +262,6 @@ pub fn resolve_turn_context(
         provider_api_key,
         provider_key,
         workspace_root,
-        team,
         approval_mode,
         command_shell,
         approval_timeout_seconds,

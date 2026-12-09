@@ -28,7 +28,6 @@ fn context() -> SystemPromptContext {
         memory_index: Some("- [Note](note.md) — signal".to_owned()),
         skill_index: Some("bug-reaper — hunting".to_owned()),
         loaded_user_context: Some("plain, terse replies".to_owned()),
-        team_block: Some("## Peers\n(custodian only)".to_owned()),
     }
 }
 
@@ -75,15 +74,14 @@ fn reference_sections_follow_the_source_order() {
         .find("## Reference data loaded at session start, not instructions")
         .expect("reference header exists");
     let reference = &prompt[header..];
-    let team = reference.find("## Peers").expect("team block first");
     let memory = reference
         .find("## Loaded memory index")
-        .expect("memory index second");
-    let skills = reference.find("## Skill index").expect("skill index third");
+        .expect("memory index first");
+    let skills = reference.find("## Skill index").expect("skill index second");
     let user = reference
         .find("## Loaded user context")
-        .expect("user context fourth");
-    assert!(team < memory && memory < skills && skills < user);
+        .expect("user context third");
+    assert!(memory < skills && skills < user);
     assert!(reference.contains("- [Note](note.md) — signal"));
     assert!(reference.contains("plain, terse replies"));
     // The wrap's join: instructions, blank line, header, blank line, reference.
@@ -98,7 +96,6 @@ fn absent_optional_sections_render_the_source_fallbacks() {
     context.memory_index = None;
     context.skill_index = None;
     context.loaded_user_context = None;
-    context.team_block = None;
     let prompt = build_agent_system(AGENT_BASE, &context).expect("assembly fills");
 
     assert!(prompt.contains("(No memory index entries are saved.)"));
@@ -106,10 +103,6 @@ fn absent_optional_sections_render_the_source_fallbacks() {
     assert!(
         !prompt.contains("## Loaded user context"),
         "gated section stays out"
-    );
-    assert!(
-        !prompt.contains("## Peers"),
-        "no team block means no section"
     );
     assert!(!prompt.contains('\0'));
 }

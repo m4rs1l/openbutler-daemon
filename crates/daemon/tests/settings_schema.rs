@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 
 use openbutler_daemon::listen_target::parse_listen_target;
 use openbutler_daemon::settings::{
-    ApprovalMode, SettingsError, TeamRole, Theme, load_secrets, load_settings,
+    ApprovalMode, SettingsError, Theme, load_secrets, load_settings,
 };
 
 /// A scratch data directory; each test owns its own files.
@@ -183,13 +183,6 @@ custodian:
     assert!(telegram.enabled);
     assert_eq!(telegram.token_env, "OPENBUTLER_TELEGRAM_TOKEN");
 
-    let team = settings.team.as_ref().unwrap();
-    assert_eq!(team.role, TeamRole::Member);
-    assert_eq!(team.team_name, "Family");
-    assert_eq!(team.member_name, "node-a");
-    assert_eq!(team.hub_host, "100.64.0.9");
-    assert_eq!(team.hub_port, 45279);
-
     let custodian = settings.custodian.as_ref().unwrap();
     assert_eq!(custodian.provider.as_deref(), Some("test-provider"));
     assert_eq!(custodian.context_limit_tokens, Some(200_000));
@@ -313,16 +306,6 @@ fn validation_refuses_by_name_and_range() {
         load_err(&root),
         "telegram chatId and userId must be paired together."
     );
-
-    put(&root, "settings.yaml", "team:\n  role: sidekick\n");
-    assert_eq!(load_err(&root), "team.role must be hub or member.");
-
-    put(
-        &root,
-        "settings.yaml",
-        "team:\n  role: hub\n  teamName: t\n  memberName: m\n  hubHost: h.example\n  hubPort: 70000\n",
-    );
-    assert_eq!(load_err(&root), "team.hubPort must be a port 1-65535.");
 }
 
 #[test]

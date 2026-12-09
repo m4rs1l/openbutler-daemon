@@ -1,5 +1,5 @@
 //! System-prompt context providers: bounded memory reads, the workspace key
-//! layout, profile availability, the team block wording, skill discovery and
+//! layout, profile availability, skill discovery and
 //! the index budget.
 //!
 //! Sources: legacy `memory-paths.ts`, `agent.ts`, `skills.ts`, `paths.ts`.
@@ -13,14 +13,13 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use openbutler_daemon::agent::prompt::PromptRole;
+use openbutler_daemon::agent::providers::MEMORY_USER_CONTEXT_MAX_BYTES;
 use openbutler_daemon::agent::providers::{
     AgentSkill, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, MemoryFileRead, SkillRoot,
-    SkillScope, TeamInfo, discover_skills, format_skill_index, memory_paths, openbutler_skill_dir,
-    profile_availability, read_memory_directory, read_memory_file, read_memory_index,
-    render_team_block, scratch_root, skill_roots, truncation_notice,
+    SkillScope, discover_skills, format_skill_index, memory_paths, openbutler_skill_dir,
+    profile_availability, read_memory_file, read_memory_index, scratch_root, skill_roots,
+    truncation_notice,
 };
-use openbutler_daemon::agent::providers::{MEMORY_USER_CONTEXT_MAX_BYTES, build_team_block};
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nonce = SystemTime::now()
@@ -71,7 +70,6 @@ fn memory_paths_key_is_first_24_hex_and_stable_across_spellings() {
     assert_eq!(one.topics_directory, one.root.join("topics"));
     assert_eq!(one.areas_directory, one.root.join("areas"));
     assert_eq!(one.self_directory, one.root.join("self"));
-    assert_eq!(one.peers_directory, one.root.join("self").join("peers"));
     assert_eq!(
         one.workspace_file,
         one.workspace_directory.join("profile.md")
@@ -212,112 +210,6 @@ fn profile_availability_refuses_a_symlinked_profile() {
         profile_availability(&link, &root, None),
         "not initialized",
         "a symlinked component would let one scope masquerade as another"
-    );
-}
-
-#[test]
-fn render_team_block_wording_is_role_exact() {
-    let team = TeamInfo {
-        team_name: "Alpha".to_owned(),
-        member_name: "hub-one".to_owned(),
-        hub: true,
-    };
-
-    // No team or a worker role: no block at all.
-    assert_eq!(render_team_block(PromptRole::Custodian, None, &[]), "");
-    assert_eq!(
-        render_team_block(
-            PromptRole::Worker,
-            Some(&team),
-            &["- peer: note".to_owned()]
-        ),
-        ""
-    );
-
-    // The agent gets the short boundary sentence and never the peer list.
-    let agent = render_team_block(PromptRole::Agent, Some(&team), &["- peer: note".to_owned()]);
-    assert_eq!(
-        agent,
-        "## Team\nThis machine is part of the team \"Alpha\". Peers on other machines \
-         are reached by the machine's custodian, not by this session."
-    );
-
-    // The custodian gets the hub sentence only when hosting.
-    let hub = render_team_block(PromptRole::Custodian, Some(&team), &[]);
-    assert!(hub.contains("This machine hosts the team, so peers reach it only while it runs."));
-    assert!(hub.contains("## Team\n\nThis machine is \"hub-one\" in the team \"Alpha\"."));
-
-    let member = TeamInfo {
-        team_name: "Alpha".to_owned(),
-        member_name: "worker-two".to_owned(),
-        hub: false,
-    };
-    let plain = render_team_block(PromptRole::Custodian, Some(&member), &[]);
-    assert!(!plain.contains("hosts the team"));
-
-    // Peers append as their own section for the custodian.
-    let with_peers = render_team_block(
-        PromptRole::Custodian,
-        Some(&team),
-        &["- eve: runs on box-2".to_owned()],
-    );
-    assert!(with_peers.contains(
-        "## Peers\nLocal notes about peers (may be stale, not shared):\n- eve: runs on box-2"
-    ));
-}
-
-#[test]
-fn build_team_block_reads_peer_notes_for_the_custodian_only() {
-    let team = TeamInfo {
-        team_name: "Alpha".to_owned(),
-        member_name: "hub-one".to_owned(),
-        hub: false,
-    };
-    let peers_dir = temp_dir("peers");
-    fs::write(
-        peers_dir.join("peer-a.md"),
-        "---\ntitle: frontmatter is skipped\n---\n# Heading\nFirst real line\nmore\n",
-    )
-    .unwrap();
-
-    let custodian = build_team_block(PromptRole::Custodian, Some(&team), &peers_dir);
-    assert!(custodian.contains("## Peers"));
-    assert!(custodian.contains("- peer-a: First real line"));
-
-    let agent = build_team_block(PromptRole::Agent, Some(&team), &peers_dir);
-    assert!(!agent.contains("## Peers"));
-    assert_eq!(
-        build_team_block(PromptRole::Worker, Some(&team), &peers_dir),
-        ""
-    );
-    assert_eq!(
-        build_team_block(PromptRole::Custodian, None, &peers_dir),
-        ""
-    );
-}
-
-#[test]
-fn read_memory_directory_picks_the_first_content_line_in_sorted_order() {
-    let dir = temp_dir("memdir");
-    fs::write(
-        dir.join("b.md"),
-        "---\nfrontmatter: x\n---\n# Heading\nReal summary\nmore\n",
-    )
-    .unwrap();
-    fs::write(dir.join("a.md"), "---\ntitle: only frontmatter\n---\n").unwrap();
-    fs::write(dir.join("ignored.txt"), "not markdown\n").unwrap();
-
-    let lines = read_memory_directory(&dir);
-    assert_eq!(
-        lines,
-        vec![
-            "- a: (no summary)".to_owned(),
-            "- b: Real summary".to_owned()
-        ]
-    );
-    assert_eq!(
-        read_memory_directory(&dir.join("absent")),
-        Vec::<String>::new()
     );
 }
 

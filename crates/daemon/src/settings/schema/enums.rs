@@ -42,15 +42,6 @@ impl ApprovalMode {
     }
 }
 
-/// Team membership role (`hub` | `member`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "lowercase")]
-/// `team.role`: hub or member — who owns the team connection.
-pub enum TeamRole {
-    Hub,
-    Member,
-}
-
 /// `/^[A-Za-z0-9:_-]{1,128}$/` — a model variant id.
 pub(super) fn is_variant_id(value: &str) -> bool {
     !value.is_empty()

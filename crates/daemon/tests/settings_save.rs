@@ -170,23 +170,6 @@ fn an_unreadable_secrets_store_refuses_the_save() {
 }
 
 #[test]
-fn a_team_ticket_rotation_does_not_invalidate_the_copy() {
-    let root = scratch("ticket-rotation");
-    let mut loaded = load_settings(&root).expect("load");
-    save_settings(&root, &mut loaded).expect("create");
-
-    // Another owner rotates the team ticket; provider keys are untouched.
-    put(&root, "config.yaml", "teamTicket: rotated\n");
-    save_settings(&root, &mut loaded).expect("save still allowed");
-    let reloaded = load_settings(&root).expect("reload");
-    assert!(
-        read(&root, "config.yaml").contains("rotated"),
-        "the rotated ticket survives the save"
-    );
-    let _ = reloaded;
-}
-
-#[test]
 fn a_provider_key_rotation_invalidates_the_copy() {
     let root = scratch("key-rotation");
     let mut loaded = load_settings(&root).expect("load");

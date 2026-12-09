@@ -114,15 +114,6 @@ pub(super) fn whole_number_in_range(
     })
 }
 
-pub(super) fn integer_in_range(
-    value: &Value,
-    name: &str,
-    min: u64,
-    max: u64,
-) -> Result<u64, SettingsError> {
-    whole_number_in_range(value, name, min, max)
-}
-
 /// The two approval timeouts: whole seconds in 5..=600, with the message
 /// wording the contract pins ("of seconds" is part of it).
 pub(super) fn timeout_seconds(value: &Value, name: &str) -> Result<u64, SettingsError> {

@@ -23,6 +23,9 @@ pub const KNOWN_KEYS: [&str; 21] = [
     "defaultWorkspaceRoot",
     "daemon",
     "telegram",
+    // Removed from the product: the team feature is gone. The key stays
+    // known so a file written by an older build still loads, and the
+    // next save drops it (the parser no longer reads it).
     "team",
     "custodian",
 ];
@@ -72,15 +75,6 @@ pub(super) const CUSTODIAN_KEYS: [&str; 6] = [
 ];
 pub(super) const CUSTODIAN_WORKER_CAP_KEYS: [&str; 4] =
     ["perSession", "perWorkerParent", "perMachine", "depth"];
-pub(super) const TEAM_KEYS: [&str; 7] = [
-    "role",
-    "teamName",
-    "memberName",
-    "hubHost",
-    "hubPort",
-    "hubFingerprint",
-    "teamId",
-];
 pub(super) const TELEGRAM_KEYS: [&str; 5] =
     ["enabled", "tokenEnv", "workspaceRoot", "chatId", "userId"];
 pub(super) const MODEL_SPEC_KEYS: [&str; 5] = ["name", "context", "output", "reasoning", "payload"];

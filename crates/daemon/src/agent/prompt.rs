@@ -107,8 +107,6 @@ pub struct SystemPromptContext {
     /// The whole loaded user-context section; `None` omits it (the source's
     /// `if (loadedUserContext)` gate).
     pub loaded_user_context: Option<String>,
-    /// The role's team block, pushed as the first reference section.
-    pub team_block: Option<String>,
 }
 
 /// Fills a template's positional markers; the marker count must equal the
@@ -161,9 +159,6 @@ pub fn build_agent_system(base: AgentBase, context: &SystemPromptContext) -> Opt
     let memory_index = context.memory_index.as_deref().unwrap_or(NO_MEMORY_INDEX);
     let skill_index = context.skill_index.as_deref().unwrap_or(NO_SKILL_INDEX);
     let mut reference: Vec<String> = Vec::new();
-    if let Some(team_block) = &context.team_block {
-        reference.push(team_block.clone());
-    }
     reference.push(fill(
         ASSEMBLY_REF_MEMORY_INDEX,
         &[&context.index_file, memory_index],
