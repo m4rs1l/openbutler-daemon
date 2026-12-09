@@ -61,6 +61,13 @@ decision worth stating once: the attach answer carries the warning
 `workspace.acknowledge-root` stamps the record once per root. The
 warning informs and never blocks - the session attaches either way.
 
+The outside whitelist (`trustedPaths`, written through
+`settings.set-trusted-paths`) is an exception list for the outside
+layer only: a shell call whose every outside target sits on the list
+skips the prompt. It never carries the boundary - the state directory
+still refuses, an unlisted path still asks, and an empty list is the
+default behaviour.
+
 | Flag | Effect |
 |---|---|
 | `--version <x.y.z>` | install a specific release instead of the latest |

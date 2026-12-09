@@ -35,6 +35,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The outside whitelist (`trustedPaths`, written through
+  `settings.set-trusted-paths`): a shell call whose every outside
+  target sits on the list skips the prompt. The exception list never
+  carries the boundary - state still refuses, unlisted paths still
+  ask, and the empty list is the default behaviour.
+
 - The informed root choice: an attach whose root is a whole drive or
   the user's home folder carries the spec's warning sentence until the
   owner stamps `workspace.acknowledge-root` (once per root,
