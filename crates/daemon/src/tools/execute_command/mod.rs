@@ -76,6 +76,18 @@ pub fn execute_command(
         Some(target) => target.to_path_buf(),
         None => resolve_command_directory(input.get("cwd"), &env.workspace_root),
     };
+    // Execution-time refusals (spec: self-protected enforcement point 4):
+    // full access never reaches a state path - the cwd and the command's
+    // own path tokens refuse outright, not merely approval-gated.
+    if let Err(message) = crate::self_protected::refuse_state_path_in(&env.data_dir, &target) {
+        return json!({ "status": "error", "error": message });
+    }
+    let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
+    for token in path_tokens(&command) {
+        if classify_token(&token, &target, &roots, &env.data_dir) == WorkspaceScope::State {
+            return json!({ "status": "error", "error": crate::self_protected::REFUSAL });
+        }
+    }
     let timeout = timeout_seconds
         .filter(|seconds| (1..=MAX_TOOL_TIMEOUT_SECONDS).contains(seconds))
         .unwrap_or(DEFAULT_TOOL_TIMEOUT_SECONDS);
@@ -291,18 +303,20 @@ fn path_tokens(command: &str) -> Vec<String> {
 
 /// Whether one token names a path that lands outside every root. The
 /// answer expands what a shell would expand first: `~` is the home,
-/// `$PWD` and `%CD%` are this directory, and any other variable is an
-/// unknown value that must not read as inside.
-fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -> bool {
+/// What one path token claims about a root: `Outside`/`Unknown` for the
+/// shapes that cannot prove insideness, `State` when it lands in the
+/// application's own data, and the classifier's answer otherwise.
+/// Non-path tokens (empty, bare names) claim nothing: `Workspace`.
+fn classify_token(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -> WorkspaceScope {
     let token = token.trim();
     if token.is_empty() {
-        return false;
+        return WorkspaceScope::Workspace;
     }
     let expanded: PathBuf = if token == "~" || token.starts_with("~/") || token.starts_with("~\\") {
         home_dir().join(&token[1..])
     } else if token.starts_with('~') {
         // `~someone`: another account's home is unknown from here.
-        return true;
+        return WorkspaceScope::Outside;
     } else if let Some(rest) = strip_variable(token, "$PWD") {
         match rest {
             None => cwd.to_path_buf(),
@@ -314,11 +328,11 @@ fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path)
             Some(rest) => cwd.join(rest),
         }
     } else if token.starts_with('$') || token.starts_with('%') {
-        return true;
+        return WorkspaceScope::Outside;
     } else if token.contains(['/', '\\']) || token == ".." {
         PathBuf::from(token)
     } else {
-        return false;
+        return WorkspaceScope::Workspace;
     };
     let joined = if expanded.is_absolute() || expanded.has_root() {
         expanded
@@ -328,9 +342,14 @@ fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path)
     // Collapse `.`/`..` first: the classifier's walk reads parents
     // lexically, and a `..` sitting in an intermediate segment would
     // otherwise make it give up as `Unknown`.
-    classify_trusted_path(&collapse(&joined), roots, data_dir) != WorkspaceScope::Workspace
+    classify_trusted_path(&collapse(&joined), roots, data_dir)
 }
 
+/// The gate's boolean reading of one token: everything except a proven
+/// inside path counts as outside.
+fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -> bool {
+    classify_token(token, cwd, roots, data_dir) != WorkspaceScope::Workspace
+}
 /// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`
 /// followed by a path separator; `None` when the token only starts
 /// with the letters (`$PWDfoo` is a different variable).

@@ -241,3 +241,77 @@ fn an_overflowing_command_spills_under_tool_output_and_spares_the_data_dir() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&env.data_dir);
 }
+
+#[test]
+fn a_state_cwd_is_refused() {
+    let dir = temp_data_dir("exec-state-cwd");
+    let env = environment(&dir);
+    let value = execute_command(
+        &serde_json::json!({
+            "command": "echo hi",
+            "cwd": env.data_dir.display().to_string(),
+        }),
+        &env,
+        None,
+        None,
+    );
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
+
+#[test]
+fn a_state_token_is_refused() {
+    let dir = temp_data_dir("exec-state-token");
+    let env = environment(&dir);
+    let state_file = env.data_dir.join("openbutler.db");
+    std::fs::write(&state_file, b"x").unwrap();
+
+    // The absolute shape.
+    let value = execute_command(
+        &serde_json::json!({ "command": format!("cat {}", state_file.display()) }),
+        &env,
+        None,
+        None,
+    );
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+
+    // The walk-out-then-in shape through $PWD.
+    let name = env
+        .data_dir
+        .file_name()
+        .expect("data name")
+        .to_string_lossy()
+        .into_owned();
+    let value = execute_command(
+        &serde_json::json!({
+            "command": format!("cat $PWD/../{name}/openbutler.db")
+        }),
+        &env,
+        None,
+        None,
+    );
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+
+    // A workspace command still runs.
+    let value = command("echo still-here", &env);
+    assert_eq!(value["status"], "completed", "{value}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
