@@ -63,8 +63,37 @@ fn pipe_hosts() -> Vec<String> {
 impl DockerTransport {
     /// Connects to the platform's docker endpoint(s). The client is
     /// lazy: the socket is dialled on the first call, so a missing
-    /// engine surfaces there and maps to [`UNAVAILABLE`].
+    /// engine surfaces there and maps to [`UNAVAILABLE`]. Before it
+    /// returns, the engine's own API version is learned - the docker
+    /// CLI's negotiation - because bollard's default tracks the newest
+    /// release and outruns older engines ("client version1.57 is too
+    /// new" against a1.56 engine).
     pub fn connect() -> Result<Self, String> {
+        let transport = Self::connect_raw()?;
+        // The exchange is async I/O and connect is called from inside
+        // the runtime, so it runs on its own thread with its own
+        // runtime - the same rule as the plane op. An engine that
+        // cannot answer /version keeps the client as built: the op
+        // itself reports the outage in the fixed words.
+        let handle = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("the docker negotiation runtime: {error}"))?;
+            runtime.block_on(async move { Ok(transport.negotiate().await) })
+        });
+        handle.join().map_err(|panic| {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            format!("the docker negotiation thread panicked: {text}")
+        })?
+    }
+
+    /// The body of [`Self::connect`] before the version exchange.
+    fn connect_raw() -> Result<Self, String> {
         #[cfg(unix)]
         {
             bollard::Docker::connect_with_unix_defaults()
@@ -111,6 +140,32 @@ impl DockerTransport {
         }
     }
 
+    /// Asks every endpoint which API version it speaks and keeps the
+    /// answer; a dead endpoint keeps the client as built.
+    #[cfg(windows)]
+    async fn negotiate(self) -> Self {
+        let mut negotiated = Vec::with_capacity(self.candidates.len());
+        for docker in self.candidates {
+            negotiated.push(docker.clone().negotiate_version().await.unwrap_or(docker));
+        }
+        Self {
+            candidates: negotiated,
+        }
+    }
+
+    /// The single-endpoint form of [`Self::negotiate`] (unix).
+    #[cfg(unix)]
+    async fn negotiate(self) -> Self {
+        Self {
+            docker: self
+                .docker
+                .clone()
+                .negotiate_version()
+                .await
+                .unwrap_or(self.docker),
+        }
+    }
+
     fn binds(request: &CreateRequest) -> Vec<String> {
         request
             .mounts
@@ -120,6 +175,23 @@ impl DockerTransport {
                 format!("{}:{}{}", mount.source.display(), mount.target, flag)
             })
             .collect()
+    }
+
+    /// The image every account's container runs: pulled on the first
+    /// create (a fresh install has no images) and cached by the
+    /// engine afterwards.
+    const IMAGE: &str = "debian:stable-slim";
+
+    /// Asks the engine for [`Self::IMAGE`] and waits out the pull.
+    async fn pull_image(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
+        let options = bollard::query_parameters::CreateImageOptionsBuilder::new()
+            .from_image(Self::IMAGE)
+            .build();
+        let mut stream = docker.create_image(Some(options), None, None);
+        while let Some(progress) = futures_util::StreamExt::next(&mut stream).await {
+            progress?;
+        }
+        Ok(())
     }
 
     /// Runs one docker operation across the endpoints until one of
@@ -172,7 +244,7 @@ impl SandboxTransport for DockerTransport {
             };
 
             let config = bollard::models::ContainerCreateBody {
-                image: Some("debian:stable-slim".to_owned()),
+                image: Some(Self::IMAGE.to_owned()),
                 labels: Some(
                     request
                         .labels
@@ -194,6 +266,9 @@ impl SandboxTransport for DockerTransport {
                 let options = options.clone();
                 let config = config.clone();
                 async move {
+                    // A fresh install has no images: the create carries
+                    // its own pull (the engine caches it afterwards).
+                    Self::pull_image(docker).await?;
                     match docker.create_container(Some(options), config).await {
                         Ok(_) => Ok(()),
                         // Idempotent create: the account's container
