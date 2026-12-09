@@ -18,7 +18,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
-use openbutler_protocol::job::{EXECUTOR_SUBSCRIBE, JOB_RESULT, JobResult};
+use openbutler_protocol::job::{
+    ClassifyAnswer, EXECUTOR_SUBSCRIBE, JOB_CLASSIFY, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult,
+};
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{
     DaemonResponse, FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES,
@@ -404,11 +406,19 @@ where
             let mine = tx.clone();
             let pending_jobs: Arc<Mutex<HashMap<String, oneshot::Sender<JobResult>>>> =
                 Arc::new(Mutex::new(HashMap::new()));
+            let output_jobs: Arc<
+                Mutex<HashMap<String, mpsc::UnboundedSender<openbutler_protocol::job::JobOutput>>>,
+            > = Arc::new(Mutex::new(HashMap::new()));
+            let probe_jobs: Arc<
+                Mutex<HashMap<String, oneshot::Sender<openbutler_protocol::job::ClassifyAnswer>>>,
+            > = Arc::new(Mutex::new(HashMap::new()));
             crate::executor::registry().subscribe(
                 &origin,
                 OriginHandle {
                     to_origin: tx,
                     pending: pending_jobs.clone(),
+                    outputs: output_jobs.clone(),
+                    probes: probe_jobs.clone(),
                 },
             );
             // The ack rides the same envelope every door uses; computed
@@ -449,17 +459,38 @@ where
                         let Some(frame) = frame else { break };
                         // Only job frames belong to the pump; anything
                         // else is not this connection's business.
-                        if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
-                            && request.action == JOB_RESULT
-                            && let Ok(result) = serde_json::from_value::<JobResult>(Value::Object(request.payload))
-                        {
-                            let sender = {
-                                let mut jobs = pending_jobs
-                                    .lock()
-                                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                                jobs.remove(&result.job_id)
-                            };
-                            let _ = sender.map(|sender| sender.send(result));
+                        if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame) {
+                            match request.action.as_str() {
+                                JOB_RESULT => {
+                                    if let Ok(result) = serde_json::from_value::<JobResult>(Value::Object(request.payload)) {
+                                        let sender = pending_jobs
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .remove(&result.job_id);
+                                        let _ = sender.map(|sender| sender.send(result));
+                                    }
+                                }
+                                JOB_OUTPUT => {
+                                    if let Ok(output) = serde_json::from_value::<JobOutput>(Value::Object(request.payload)) {
+                                        let sender = output_jobs
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .get(&output.job_id)
+                                            .cloned();
+                                        let _ = sender.map(|sender| sender.send(output));
+                                    }
+                                }
+                                JOB_CLASSIFY => {
+                                    if let Ok(answer) = serde_json::from_value::<ClassifyAnswer>(Value::Object(request.payload)) {
+                                        let sender = probe_jobs
+                                            .lock()
+                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                            .remove(&request.id);
+                                        let _ = sender.map(|sender| sender.send(answer));
+                                    }
+                                }
+                                _ => {}
+                            }
                         }
                     }
                     outbound_frame = rx.recv() => {
@@ -478,6 +509,21 @@ where
             // Ownership-checked: this exit must never remove a newer
             // connection's slot (re-subscribe during disconnect).
             crate::executor::registry().drop_origin_if_current(&origin, &mine);
+            // The pump owed these waiters nothing more: close them so
+            // every awaiting call fails now, not at its timeout (the
+            // pinned sentence on the other side).
+            pending_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain();
+            output_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain();
+            probe_jobs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .drain();
             drop(dispatch_state);
             drop(roster);
             drop_connection(outbound, writer_task).await;

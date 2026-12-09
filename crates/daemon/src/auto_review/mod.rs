@@ -31,7 +31,18 @@ use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 /// The gate's answer for `auto-review` mode.
 pub fn gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
-    match (definition.scope)(context) {
+    gate_scoped(definition, context, (definition.scope)(context))
+}
+
+/// The same gate over an already-known scope — the origin's classify
+/// answer for a remote call (spec: remote client executor, faz8a task
+/// 5); the judgement itself never changes.
+pub fn gate_scoped(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    scope: WorkspaceScope,
+) -> GateDecision {
+    match scope {
         // Outside the workspace the answer does not depend on the mode.
         WorkspaceScope::Outside => GateDecision::NeedsApproval {
             gate_reason: GateReason::OutsideWorkspace,

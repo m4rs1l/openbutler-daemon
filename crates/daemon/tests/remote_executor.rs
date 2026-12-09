@@ -1,0 +1,469 @@
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+//! The vertical slice: a remote-routed call classifies through its
+//! origin, assesses with that answer, offers the job, streams output
+//! and completes (spec: remote client executor, faz8a task 5).
+
+mod common;
+
+use std::collections::HashMap;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use common::temp_data_dir;
+use openbutler_daemon::dispatch::Host;
+use openbutler_daemon::executor::{MISSING_ORIGIN_SENTENCE, OriginHandle, registry};
+use openbutler_daemon::ledger::LedgerWriter;
+use openbutler_daemon::server;
+use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::tool_runtime::execution::{ExecutionHost, ToolBackend};
+use openbutler_daemon::tool_runtime::pipeline::{
+    ApprovalOutcome, GateDecision, ToolCallContext, ToolDefinition, assess_routed, run_tool_call,
+};
+use openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope;
+use openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+use openbutler_protocol::envelope::DaemonRequest;
+use openbutler_protocol::job::{
+    ClassifyAnswer, JOB_CLASSIFY, JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobResult, ScopeAnswer,
+};
+use serde_json::json;
+use tokio::sync::mpsc;
+
+// --- fixtures ---------------------------------------------------------------
+
+/// A definition whose scope hook panics: the classified answer must
+/// reach the gate instead of the local hook (the fold under test).
+fn unreachable_scope(_context: &ToolCallContext) -> WorkspaceScope {
+    panic!("the local scope hook must not run for a remote call");
+}
+
+fn echo_tool() -> ToolDefinition {
+    ToolDefinition {
+        provider_id: "host",
+        name: "execute_command",
+        description: "echo stand-in".to_owned(),
+        parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
+        effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
+        max_result_chars: 16_000,
+        scope: unreachable_scope,
+        execute: |context| {
+            let command = context.input["command"]
+                .as_str()
+                .unwrap_or("echo")
+                .to_owned();
+            Box::pin(async move {
+                json!({ "status": "completed", "exitCode": 0, "stdout": format!("{command}\n"), "stderr": "" })
+            })
+        },
+    }
+}
+
+fn context(dir: &Path, origin: &str) -> ToolCallContext {
+    ToolCallContext::new(
+        json!({ "command": "echo remote" }),
+        ApprovalMode::Workspace,
+        dir.join("workspace"),
+        ExecutionHost::Client,
+        dir.join("scratch"),
+        dir.to_path_buf(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    )
+    .expect("plain input carries no timeout field")
+    .with_origin(origin)
+}
+
+/// A handle plus its receive lane; the maps are shared with the fake.
+fn remote_handle() -> (OriginHandle, mpsc::UnboundedReceiver<Vec<u8>>) {
+    let (tx, rx) = mpsc::unbounded_channel();
+    let handle = OriginHandle {
+        to_origin: tx,
+        pending: Arc::new(Mutex::new(HashMap::new())),
+        outputs: Arc::new(Mutex::new(HashMap::new())),
+        probes: Arc::new(Mutex::new(HashMap::new())),
+    };
+    (handle, rx)
+}
+
+fn parse_frame(frame: Vec<u8>) -> DaemonRequest {
+    let text = String::from_utf8(frame).expect("utf8 frame");
+    serde_json::from_str(text.trim()).expect("frame is a request")
+}
+
+// --- the slice --------------------------------------------------------------
+
+#[tokio::test]
+async fn a_remote_job_classifies_offers_and_completes() {
+    let origin = "machine-happy-1";
+    let dir = temp_data_dir("remote-happy");
+    let (handle, mut rx) = remote_handle();
+    let fake_handle = handle.clone();
+    registry().subscribe(origin, handle);
+
+    let fake = tokio::spawn(async move {
+        // The classify probe: answer from the origin's own files.
+        let probe = parse_frame(rx.recv().await.expect("classify probe"));
+        assert_eq!(probe.action, JOB_CLASSIFY, "the gate probes first");
+        let answer = fake_handle
+            .probes
+            .lock()
+            .unwrap()
+            .remove(&probe.id)
+            .expect("the probe is registered");
+        answer
+            .send(ClassifyAnswer {
+                scope: ScopeAnswer::Workspace,
+            })
+            .expect("the waiter lives");
+
+        // Exactly one offer, then one output chunk and the result.
+        let offer = parse_frame(rx.recv().await.expect("offer"));
+        assert_eq!(offer.action, JOB_OFFER, "one offer follows the gate");
+        let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
+        assert!(rx.try_recv().is_err(), "exactly one offer");
+
+        let outputs = fake_handle.outputs.lock().unwrap();
+        let output = outputs.get(&job_id).expect("output lane registered");
+        output
+            .send(openbutler_protocol::job::JobOutput {
+                job_id: job_id.clone(),
+                seq: 1,
+                stream: "stdout".to_owned(),
+                chunk: "from the origin\n".to_owned(),
+            })
+            .expect("the lane lives");
+        drop(outputs);
+
+        let mut pending = fake_handle.pending.lock().unwrap();
+        let result = pending.remove(&job_id).expect("result lane registered");
+        result
+            .send(JobResult {
+                job_id,
+                state: "finished".to_owned(),
+                exit_code: Some(0),
+                error: None,
+            })
+            .expect("the waiter lives");
+    });
+
+    let ctx = context(&dir, origin);
+    let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect("a subscribed origin classifies");
+    assert!(
+        matches!(decision, GateDecision::AutoApproved),
+        "the origin said workspace: {decision:?}"
+    );
+
+    let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
+    let outcome = run_tool_call(
+        &echo_tool(),
+        &ctx,
+        "req-remote-1",
+        None,
+        ApprovalOutcome::Approved,
+        &mut ledger,
+    )
+    .await;
+    assert_eq!(outcome.result["status"], "completed", "{outcome:?}");
+    assert_eq!(
+        outcome.result["stdout"], "from the origin\n",
+        "the streamed output lands in the result"
+    );
+    fake.await.expect("the fake ran");
+
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_state_classify_refuses_before_any_offer() {
+    let origin = "machine-state-1";
+    let dir = temp_data_dir("remote-state");
+    let (handle, mut rx) = remote_handle();
+    let fake_handle = handle.clone();
+    registry().subscribe(origin, handle);
+
+    let fake = tokio::spawn(async move {
+        let probe = parse_frame(rx.recv().await.expect("classify probe"));
+        let answer = fake_handle
+            .probes
+            .lock()
+            .unwrap()
+            .remove(&probe.id)
+            .expect("the probe is registered");
+        answer
+            .send(ClassifyAnswer {
+                scope: ScopeAnswer::State,
+            })
+            .expect("the waiter lives");
+        // No offer may follow: the gate refuses first.
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            rx.try_recv().is_err(),
+            "a state answer never reaches an offer"
+        );
+    });
+
+    let ctx = context(&dir, origin);
+    let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect("a subscribed origin classifies");
+    assert!(
+        matches!(&decision, GateDecision::Refused { message } if message.as_str() == openbutler_daemon::self_protected::REFUSAL),
+        "state refuses with the pinned sentence: {decision:?}"
+    );
+    fake.await.expect("the fake ran");
+
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_disconnect_before_the_classify_answer_fails_with_the_pinned_sentence() {
+    let origin = "machine-gone-1";
+    let dir = temp_data_dir("remote-gone");
+    let (handle, rx) = remote_handle();
+    registry().subscribe(origin, handle);
+
+    // The origin takes the probe and never answers: its lane closes.
+    drop(rx);
+
+    let ctx = context(&dir, origin);
+    let error = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect_err("a silent origin fails the job");
+    assert_eq!(error, MISSING_ORIGIN_SENTENCE, "the pinned sentence");
+
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- over the wire (the pump routes) ---------------------------------------
+
+#[cfg(windows)]
+mod client {
+    pub type Stream = tokio::net::windows::named_pipe::NamedPipeClient;
+
+    pub async fn connect(endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint) -> Stream {
+        loop {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(endpoint.socket_name())
+            {
+                Ok(client) => return client,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    }
+}
+
+#[cfg(unix)]
+mod client {
+    pub type Stream = tokio::net::UnixStream;
+
+    pub async fn connect(endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint) -> Stream {
+        loop {
+            match Stream::connect(endpoint.socket_name()).await {
+                Ok(stream) => return stream,
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(10)).await,
+            }
+        }
+    }
+}
+
+/// Writes one newline frame and returns the next complete line.
+async fn exchange(client: &mut client::Stream, frame: &str) -> String {
+    use tokio::io::AsyncWriteExt;
+    let mut payload = frame.as_bytes().to_vec();
+    payload.push(b'\n');
+    client.write_all(&payload).await.unwrap();
+    read_line(client).await
+}
+
+async fn read_line(client: &mut client::Stream) -> String {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    loop {
+        let mut chunk = [0u8; 4096];
+        let read = client.read(&mut chunk).await.unwrap();
+        assert!(read > 0, "connection closed before a line arrived");
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+            return String::from_utf8(buffer[..newline].to_vec()).unwrap();
+        }
+    }
+}
+
+/// Serves one pipe connection for the wire tests and returns it.
+async fn serve_one(
+    data_dir: &Path,
+) -> (
+    Arc<Host>,
+    tokio::task::JoinHandle<std::io::Result<()>>,
+    client::Stream,
+) {
+    let endpoint = server::socket::endpoint_for(data_dir);
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+    let stream = client::connect(&endpoint).await;
+    (host, served, stream)
+}
+
+async fn stop(host: &Arc<Host>, served: tokio::task::JoinHandle<std::io::Result<()>>) {
+    host.request_shutdown();
+    served.await.expect("server must stop").expect("clean stop");
+}
+
+#[tokio::test]
+async fn an_oversized_inbound_frame_closes_the_executor_connection() {
+    let data_dir = temp_data_dir("remote-oversized");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    // Subscribe first: the slot exists, so its loss is observable.
+    let origin = "machine-oversized-1";
+    let ack = exchange(
+        &mut stream,
+        &format!(
+            r#"{{"version":2,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
+    assert!(
+        registry().get(origin).is_some(),
+        "the pump registered the origin"
+    );
+
+    // One frame over the cap: the decoder refuses and the pump exits,
+    // dropping the slot (the existing frame-cap behaviour).
+    use tokio::io::AsyncWriteExt;
+    let mut oversized = Vec::with_capacity(33 * 1024 * 1024);
+    oversized.extend_from_slice(br#"{"version":2,"id":"big","action":"job.output","pad":""#);
+    oversized.extend(std::iter::repeat_n(b'x', 33 * 1024 * 1024));
+    oversized.extend_from_slice(b"\"}\n");
+    stream.write_all(&oversized).await.unwrap();
+
+    // The peer observes the close; the slot is gone.
+    use tokio::io::AsyncReadExt;
+    let mut probe = [0u8; 8];
+    let read = stream.read(&mut probe).await.unwrap_or(0);
+    assert_eq!(read, 0, "the breached frame closes the connection");
+    assert!(
+        registry().get(origin).is_none(),
+        "the pump dropped the slot on its way out"
+    );
+
+    stop(&host, served).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn the_pump_routes_a_full_job_over_the_wire() {
+    let data_dir = temp_data_dir("remote-pump");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let origin = "machine-pump-1";
+    let ack = exchange(
+        &mut stream,
+        &format!(
+            r#"{{"version":2,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
+
+    // The daemon side: the backend over the registered pump handle.
+    let handle = registry().get(origin).expect("the pump registered");
+    let dir = temp_data_dir("remote-pump-caller");
+    let ctx = context(&dir, origin);
+
+    // The origin side, over the socket: classify echo, then output and
+    // result for the offer it receives.
+    let origin_side = tokio::spawn(async move {
+        let probe_line = read_line(&mut stream).await;
+        let probe: DaemonRequest = serde_json::from_str(&probe_line).expect("probe frame");
+        assert_eq!(probe.action, JOB_CLASSIFY, "the gate probes first");
+        let echo = serde_json::to_string(&DaemonRequest {
+            version: DAEMON_PROTOCOL_VERSION,
+            id: probe.id,
+            action: JOB_CLASSIFY.to_owned(),
+            payload: serde_json::to_value(ClassifyAnswer {
+                scope: ScopeAnswer::Workspace,
+            })
+            .expect("answer")
+            .as_object()
+            .expect("object")
+            .clone(),
+        })
+        .expect("echo");
+        let mut payload = echo.into_bytes();
+        payload.push(b'\n');
+        use tokio::io::AsyncWriteExt;
+        stream.write_all(&payload).await.unwrap();
+
+        let offer_line = read_line(&mut stream).await;
+        let offer: DaemonRequest = serde_json::from_str(&offer_line).expect("offer frame");
+        assert_eq!(offer.action, JOB_OFFER, "one offer follows the gate");
+        let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
+
+        let output = serde_json::to_string(&DaemonRequest {
+            version: DAEMON_PROTOCOL_VERSION,
+            id: format!("out-{job_id}"),
+            action: JOB_OUTPUT.to_owned(),
+            payload: json!({
+                "jobId": job_id,
+                "seq": 1,
+                "stream": "stdout",
+                "chunk": "over the wire\n",
+            })
+            .as_object()
+            .expect("object")
+            .clone(),
+        })
+        .expect("output frame");
+        let mut payload = output.into_bytes();
+        payload.push(b'\n');
+        stream.write_all(&payload).await.unwrap();
+
+        let result = serde_json::to_string(&DaemonRequest {
+            version: DAEMON_PROTOCOL_VERSION,
+            id: format!("res-{job_id}"),
+            action: JOB_RESULT.to_owned(),
+            payload: json!({
+                "jobId": job_id,
+                "state": "finished",
+                "exitCode": 0,
+            })
+            .as_object()
+            .expect("object")
+            .clone(),
+        })
+        .expect("result frame");
+        let mut payload = result.into_bytes();
+        payload.push(b'\n');
+        stream.write_all(&payload).await.unwrap();
+        stream
+    });
+
+    let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect("the wire answered the probe");
+    assert!(
+        matches!(decision, GateDecision::AutoApproved),
+        "the origin said workspace: {decision:?}"
+    );
+
+    let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
+    let outcome = backend.execute(&echo_tool(), context(&dir, origin)).await;
+    assert_eq!(outcome["status"], "completed", "{outcome}");
+    assert_eq!(outcome["stdout"], "over the wire\n", "{outcome}");
+
+    origin_side.await.expect("the origin side ran");
+    stop(&host, served).await;
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&data_dir);
+    let _ = std::fs::remove_dir_all(&dir);
+}

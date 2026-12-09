@@ -21,6 +21,10 @@ fn handle(tx: mpsc::UnboundedSender<Vec<u8>>) -> OriginHandle {
     OriginHandle {
         to_origin: tx,
         pending: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
+        outputs: Arc::new(Mutex::new(
+            HashMap::<String, mpsc::UnboundedSender<_>>::new(),
+        )),
+        probes: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
     }
 }
 

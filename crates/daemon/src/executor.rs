@@ -10,19 +10,31 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use openbutler_protocol::job::JobResult;
+use openbutler_protocol::job::{ClassifyAnswer, JobOutput, JobResult};
 use tokio::sync::{mpsc, oneshot};
 
+/// The pinned failure for a workspace whose origin never answers
+/// (spec: remote client executor, faz8a task 5) — produced at route
+/// time and reused verbatim when a classify probe dies mid-flight.
+pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace is offline: start its executor with openbutler executor start.";
+
 /// What a subscribed origin's connection carries: the outbound lane the
-/// daemon writes commands on, and the pending job results keyed by job
-/// id (registered by the caller that offers a job, completed by the
-/// pump on `job.result`).
+/// daemon writes commands on, and the three waiter maps the pump
+/// completes — job results, streamed output chunks, and classify
+/// probes, each keyed the way the pump reads them.
 #[derive(Debug, Clone)]
 pub struct OriginHandle {
-    /// Daemon → origin frames (`job.offer`, `job.cancel`, …).
+    /// Daemon → origin frames (`job.offer`, `job.cancel`, …). Frames
+    /// are newline-terminated JSON, the door's own framing.
     pub to_origin: mpsc::UnboundedSender<Vec<u8>>,
     /// In-flight jobs; the pump completes each on its `job.result`.
     pub pending: Arc<Mutex<HashMap<String, oneshot::Sender<JobResult>>>>,
+    /// In-flight output lanes; the pump feeds each `job.output` chunk
+    /// until the job's result ends the set.
+    pub outputs: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<JobOutput>>>>,
+    /// In-flight classify probes keyed by frame id; the pump completes
+    /// each on its `job.classify` echo.
+    pub probes: Arc<Mutex<HashMap<String, oneshot::Sender<ClassifyAnswer>>>>,
 }
 
 /// One slot per origin id.
@@ -82,6 +94,27 @@ impl OriginRegistry {
             slots.remove(origin);
         }
     }
+}
+
+/// Closes every waiter a dead pump owed: the maps drain, each sender
+/// drops, and every awaiting call fails immediately instead of waiting
+/// out its timeout (spec: a disconnect fails with the pinned sentence).
+pub fn drain_waiters(handle: &OriginHandle) {
+    handle
+        .pending
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain();
+    handle
+        .outputs
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain();
+    handle
+        .probes
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .drain();
 }
 
 /// The process-global registry the connection pump and the job router

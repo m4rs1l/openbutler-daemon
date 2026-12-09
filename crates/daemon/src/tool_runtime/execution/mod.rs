@@ -10,11 +10,14 @@ pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
 use crate::sandbox::InstallShape;
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 pub mod container;
 pub mod local;
+pub mod remote;
 pub use container::ContainerBackend;
 pub use local::LocalBackend;
+pub use remote::RemoteExecutorBackend;
 
 /// The `host` property every tool schema carries. Injected once, in
 /// `catalog::sidecar_tool`, the same way the timeout field is — a tool
@@ -117,6 +120,25 @@ impl std::fmt::Display for ExecutionError {
 /// has already gated the call; this is where it runs.
 pub trait ToolBackend: Send + Sync {
     fn host(&self) -> ExecutionHost;
+    /// Classifies the call where the files live (spec: remote client
+    /// executor, faz8a task 5). Local backends inherit the definition's
+    /// own scope hook — `None` means "use it"; a remote backend asks
+    /// its origin and answers `None` only when the probe died.
+    fn classify(
+        &self,
+        definition: &ToolDefinition,
+        context: &ToolCallContext,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<WorkspaceScope>> + Send + '_>>
+    {
+        let _ = (definition, context);
+        Box::pin(async { None })
+    }
+    /// Whether a workspace without a reachable origin must fail the
+    /// job with the pinned sentence instead of falling back to the
+    /// local scope hook.
+    fn requires_origin(&self) -> bool {
+        false
+    }
     fn execute(&self, definition: &ToolDefinition, ctx: ToolCallContext) -> ToolFuture;
 }
 

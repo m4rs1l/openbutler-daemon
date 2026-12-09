@@ -329,16 +329,70 @@ pub enum ApprovalOutcome {
 /// the rest; `auto-review` adds the prover in `crate::auto_review` on top of the
 /// same scope answer, so it can only ever be stricter than `workspace`.
 pub fn assess(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
+    // Full-access never consults scope — the hook must not run for it
+    // (the source computes scope only for workspace/auto-review), so
+    // the scope answer is built lazily, on the paths that need it.
+    if context.approval_mode == ApprovalMode::FullAccess {
+        return GateDecision::AutoApproved;
+    }
+    assess_scoped(definition, context, (definition.scope)(context))
+}
+
+/// The gate over an already-known scope: the origin's classify answer
+/// for a remote call, or the definition's own hook through [`assess`]
+/// (spec: remote client executor, faz8a task 5).
+pub fn assess_scoped(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    scope: WorkspaceScope,
+) -> GateDecision {
     match context.approval_mode {
         ApprovalMode::FullAccess => GateDecision::AutoApproved,
-        ApprovalMode::Workspace => scope_gate(definition, context),
-        ApprovalMode::AutoReview => crate::auto_review::gate(definition, context),
+        ApprovalMode::Workspace => scope_gate_scoped(definition, context, scope),
+        ApprovalMode::AutoReview => crate::auto_review::gate_scoped(definition, context, scope),
     }
 }
 
-/// The scope-only answer both non-full modes share.
-fn scope_gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
-    match (definition.scope)(context) {
+/// The gate with the origin's classify folded in: a remote workspace
+/// classifies through its subscribed origin before the gate sees it,
+/// and an origin that never answers fails the job here — before the
+/// proposal — with the pinned sentence. `daemon_origin` is this
+/// install's machine id (same-machine workspaces stay local).
+pub async fn assess_routed(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    daemon_origin: &str,
+) -> Result<GateDecision, String> {
+    use crate::executor::{MISSING_ORIGIN_SENTENCE, RouteDecision, registry, route_origin};
+    use crate::tool_runtime::execution::{RemoteExecutorBackend, ToolBackend};
+    // Full-access never consults scope, so it never pays for a probe;
+    // a container runs on this daemon's machine whatever the record
+    // says, so only client-hosted calls route.
+    if context.approval_mode == ApprovalMode::FullAccess || context.host != ExecutionHost::Client {
+        return Ok(assess(definition, context));
+    }
+    match route_origin(&context.origin, daemon_origin, registry()) {
+        RouteDecision::Local => Ok(assess(definition, context)),
+        RouteDecision::Offline => Err(MISSING_ORIGIN_SENTENCE.to_owned()),
+        RouteDecision::Remote(handle) => {
+            let backend = RemoteExecutorBackend::new(handle);
+            match backend.classify(definition, context).await {
+                Some(scope) => Ok(assess_scoped(definition, context, scope)),
+                None => Err(MISSING_ORIGIN_SENTENCE.to_owned()),
+            }
+        }
+    }
+}
+
+/// The scope-only answer both non-full modes share, over the scope
+/// the caller already knows (the origin's classify answer or the
+/// definition's own hook).
+fn scope_gate_scoped(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    scope: WorkspaceScope,
+) -> GateDecision {
+    match scope {
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
         WorkspaceScope::Outside => {
             // The outside whitelist skips only this prompt, and only
@@ -528,6 +582,33 @@ fn bound_result(result: &Value, context: &ToolCallContext, tool: &str, budget: u
     }
 }
 
+/// The backend this call runs on: a client call routes by its
+/// workspace origin — a subscribed origin's pump, or the pinned
+/// sentence when the origin never answers — and every other host
+/// resolves exactly as before (spec: remote client executor, faz8a
+/// task 5).
+fn resolve_backend(
+    context: &ToolCallContext,
+) -> Result<Box<dyn crate::tool_runtime::execution::ToolBackend>, String> {
+    use crate::executor::RouteDecision;
+    use crate::tool_runtime::execution::{RemoteExecutorBackend, resolve_for};
+    if context.host == ExecutionHost::Client {
+        match crate::executor::route_origin(
+            &context.origin,
+            &crate::config::machine_id(&context.data_dir),
+            crate::executor::registry(),
+        ) {
+            RouteDecision::Local => {
+                resolve_for(context.host, &context.account_id).map_err(|error| error.to_string())
+            }
+            RouteDecision::Remote(handle) => Ok(Box::new(RemoteExecutorBackend::new(handle))),
+            RouteDecision::Offline => Err(crate::executor::MISSING_ORIGIN_SENTENCE.to_owned()),
+        }
+    } else {
+        resolve_for(context.host, &context.account_id).map_err(|error| error.to_string())
+    }
+}
+
 /// The full sequence for one tool call (registry L237-497): write-ahead
 /// proposal, denial or execution, and exactly one ledger record per state.
 /// Ledger failures land in the source's fail-closed shapes — never a panic.
@@ -607,24 +688,23 @@ pub async fn run_tool_call(
 
     // The host seam: an approved call whose backend does not exist yet
     // fails here, before `started` — a Failed record without a Started
-    // one is the ledger's own "never ran the tool" shape.
-    let backend =
-        match crate::tool_runtime::execution::resolve_for(context.host, &context.account_id) {
-            Ok(backend) => backend,
-            Err(error) => {
-                let message = error.to_string();
-                let result = json!({ "status": "failed", "error": message });
-                if let Err(error) =
-                    write(ToolActionState::Failed, Some(result.clone()), Some(message))
-                {
-                    eprintln!("openbutlerd: ledger action write: {error}");
-                }
-                return CallOutcome {
-                    result,
-                    run_stopped: false,
-                };
+    // one is the ledger's own "never ran the tool" shape. A client call
+    // routes by its workspace origin (a subscribed pump, or the pinned
+    // sentence when the origin never answers).
+    let backend = match resolve_backend(context) {
+        Ok(backend) => backend,
+        Err(message) => {
+            let result = json!({ "status": "failed", "error": message });
+            if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message))
+            {
+                eprintln!("openbutlerd: ledger action write: {error}");
             }
-        };
+            return CallOutcome {
+                result,
+                run_stopped: false,
+            };
+        }
+    };
 
     // Approved path: approved → started → execute → one outcome record
     // (L417-418). A failed record before execution never ran the tool.

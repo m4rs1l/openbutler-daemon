@@ -24,6 +24,10 @@ fn subscribed(origin: &str) -> (OriginRegistry, mpsc::UnboundedReceiver<Vec<u8>>
         OriginHandle {
             to_origin: tx,
             pending: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
+            outputs: Arc::new(Mutex::new(
+                HashMap::<String, mpsc::UnboundedSender<_>>::new(),
+            )),
+            probes: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
         },
     );
     (registry, rx)

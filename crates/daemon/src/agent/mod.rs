@@ -649,6 +649,10 @@ impl TurnRunner {
             let step_answers = self
                 .review_step(&request, &state, &drained.calls, &tool_workspace)
                 .await;
+            // This install's machine id: same-machine workspaces stay
+            // local, foreign origins route to their executor (spec:
+            // remote client executor, faz8a task 5).
+            let daemon_origin = crate::config::machine_id(&self.data_root);
             for (index, tool_call) in drained.calls.iter().enumerate() {
                 let started_at = Utc::now().timestamp_millis();
                 let (result, call_stopped) = if stopped {
@@ -716,12 +720,24 @@ impl TurnRunner {
                                 // The state set is never approvable: refuse
                                 // before the proposal, the same
                                 // fail-before-the-pair shape as invalid host
-                                // metadata (no ledger row, no prompt).
-                                match assess(&definition, &context) {
-                                    GateDecision::Refused { message } => {
+                                // metadata (no ledger row, no prompt). A
+                                // remote workspace classifies through its
+                                // origin first; an origin that never answers
+                                // fails here with the pinned sentence.
+                                match crate::tool_runtime::pipeline::assess_routed(
+                                    &definition,
+                                    &context,
+                                    &daemon_origin,
+                                )
+                                .await
+                                {
+                                    Err(sentence) => {
+                                        (json!({ "status": "error", "error": sentence }), false)
+                                    }
+                                    Ok(GateDecision::Refused { message }) => {
                                         (json!({ "status": "error", "error": message }), false)
                                     }
-                                    decision => {
+                                    Ok(decision) => {
                                         let approval = match decision {
                                             GateDecision::AutoApproved => ApprovalOutcome::Approved,
                                             // The outer arm already took `Refused`;
