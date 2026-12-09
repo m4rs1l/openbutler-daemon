@@ -202,6 +202,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `revoke` answers for the session it was asked about: pruning expired
   rows beside a miss no longer reads as a revoked session.
 
+### Fixed
+
+- The capability gate now holds on the host pipe: every connection runs
+  only the actions its keys carry, the machine identity holds the new
+  `MACHINE_ADMIN` set (maintenance, configuration, credentials, reads and
+  identity - never the session or notification surface), agent work
+  refuses with the sign-in sentence, and the loopback control plane
+  carries the local admin set the way the pipe does.
+- The status screen names the sessionless pipe connection `local admin`
+  and reads a signed-in pipe connection's account the way `whoami` does,
+  instead of hardcoding "machine identity" regardless of the session.
+- A repeat sign-in from a device that still holds a live session is
+  refused with `ALREADY_SIGNED_IN` (one session per device; a different
+  device still signs in, a sign-out frees the device), and the sign-in
+  commands print the host's composed `whoami` line instead of pasting
+  the status screen.
+- An approval timeout records its own `timeout` verdict in the actions
+  ledger (schema v12 rebuilds the table's CHECK), and a run without a
+  terminal sends no approval answer at all - the host's timeout settles
+  the call instead of a fabricated deny.
+- With nothing configured the host binds its pinned local door
+  `127.0.0.1:8317`; `--no-listen` still refuses it for one run.
+
 ## [0.0.24] - 2026-12-05
 
 ### Fixed
