@@ -158,6 +158,78 @@ fn detect_platform(_probe: &Probe) -> Option<NativeSandbox> {
     None
 }
 
+/// The Seatbelt profile for one shell run (spec phase 5): deny-default,
+/// the baseline any child process needs, system reads, and the granted
+/// roots read-write. Network stays out (matching the bwrap
+/// `--unshare-all` and docker network rules). The profile language is
+/// last-match-wins, so the trailing workspace allows open exactly the
+/// granted trees and nothing else.
+///
+/// Pure, so the golden test pins it on every platform; the spawn runs
+/// it through `sandbox-exec -p` on macOS only.
+pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
+    let quote = |path: &Path| path.display().to_string();
+    format!(
+        r#"(version 1)
+(deny default)
+;; baseline: what any child process needs to start
+(allow process-fork)
+(allow process-exec)
+(allow signal (target self))
+(allow sysctl-read)
+(allow file-read-metadata)
+(allow mach-lookup
+ (global-name "com.apple.system.notification_center")
+ (global-name "com.apple.system.logger")
+ (global-name "com.apple.distributed_notifications@Uv3")
+ (global-name "com.apple.CoreServices.coreservicesd")
+ (global-name "com.apple.FSEvents"))
+;; read-only system locations (loader, libraries, time zones)
+(allow file-read-data (literal "/"))
+(allow file-read*
+ (subpath "/bin")
+ (subpath "/sbin")
+ (subpath "/usr/bin")
+ (subpath "/usr/sbin")
+ (subpath "/usr/lib")
+ (subpath "/usr/libexec")
+ (subpath "/usr/share")
+ (subpath "/System")
+ (subpath "/Library")
+ (subpath "/private/var/db/timezone")
+ (subpath "/private/var/db/dyld")
+ (subpath "/private/var/select")
+ (subpath "/private/etc"))
+;; entropy and bit-bucket devices (shell redirections need both ways)
+(allow file-read* file-write*
+ (literal "/dev/null")
+ (literal "/dev/zero")
+ (literal "/dev/random")
+ (literal "/dev/urandom"))
+;; the granted roots, read-write; nothing else is writable
+(allow file-read* file-write*
+ (subpath "{workspace}"))
+(allow file-read* file-write*
+ (subpath "{scratch}"))
+"#,
+        workspace = quote(workspace_root),
+        scratch = quote(scratch_root),
+    )
+}
+
+/// The `sandbox-exec` invocation for one run: the profile travels
+/// inline (`-p`), the command tail follows unchanged.
+pub fn seatbelt_shell_argv(profile: &str, program: &str, args: &[String]) -> Vec<String> {
+    let mut argv = vec![
+        "/usr/bin/sandbox-exec".to_owned(),
+        "-p".to_owned(),
+        profile.to_owned(),
+    ];
+    argv.push(program.to_owned());
+    argv.extend(args.iter().cloned());
+    argv
+}
+
 /// The real machine's probes: PATH lookup for the tools, the build
 /// number on Windows. Every failure reads as "not available".
 fn real_probe() -> Probe {

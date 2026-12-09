@@ -5,6 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use openbutler_daemon::sandbox::native::{NativeSandbox, Probe};
+use std::path::Path;
 
 /// A probe table the tests drive: every platform row is decided here,
 /// never by the real machine.
@@ -116,6 +117,47 @@ fn the_host_enum_follows_the_install_shape() {
     assert_eq!(hosts_for(InstallShape::Docker), ["client", "container"]);
     assert_eq!(hosts_for(InstallShape::Native), ["client"]);
     assert_eq!(hosts_for(InstallShape::Approval), ["client"]);
+}
+
+/// The Seatbelt profile is pure, so it pins on every platform: the
+/// deny-default header, the granted roots read-write, and no network
+/// rule (matching bwrap's unshare-all and docker's network-off rule).
+#[test]
+fn the_seatbelt_profile_grants_only_the_roots() {
+    use openbutler_daemon::sandbox::native::{seatbelt_profile, seatbelt_shell_argv};
+
+    let profile = seatbelt_profile(Path::new("/Users/u/proj"), Path::new("/tmp/ob-scratch"));
+    assert!(
+        profile.starts_with("(version 1)\n(deny default)"),
+        "{profile}"
+    );
+    assert!(
+        profile.contains(r#"(subpath "/Users/u/proj")"#),
+        "{profile}"
+    );
+    assert!(
+        profile.contains(r#"(subpath "/tmp/ob-scratch")"#),
+        "{profile}"
+    );
+    assert!(
+        !profile.contains("network-outbound"),
+        "no network rule: the sandbox stays offline like bwrap --unshare-all"
+    );
+    // The state directory never appears.
+    assert!(
+        !profile.contains("/var/lib/openbutler"),
+        "no state path in the profile"
+    );
+
+    let argv = seatbelt_shell_argv(
+        &profile,
+        "/bin/sh",
+        &["-c".to_owned(), "echo hi".to_owned()],
+    );
+    assert_eq!(argv[0], "/usr/bin/sandbox-exec");
+    assert_eq!(argv[1], "-p");
+    assert_eq!(argv[2], profile);
+    assert_eq!(&argv[3..], ["/bin/sh", "-c", "echo hi"]);
 }
 
 /// The container backend refuses on a non-docker install without ever

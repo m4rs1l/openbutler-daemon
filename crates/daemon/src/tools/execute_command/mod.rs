@@ -689,6 +689,50 @@ fn spawn_reader<R: Read + Send + 'static>(
     })
 }
 
+/// The boundary wrap for one spawn: bwrap on Linux, Seatbelt on macOS,
+/// the untouched spawn where the install has no native backend (which
+/// is also the Windows path - MXC lands with its own task).
+#[cfg(unix)]
+fn wrap_spawn(
+    executable: &str,
+    arguments: Vec<String>,
+    cwd: &std::path::Path,
+    workspace_root: &std::path::Path,
+    scratch_root: &std::path::Path,
+) -> (String, Vec<String>, std::path::PathBuf) {
+    use crate::sandbox::native::NativeSandbox;
+    let backend = NativeSandbox::detect();
+
+    #[cfg(target_os = "linux")]
+    if backend == NativeSandbox::Bwrap {
+        let argv = crate::sandbox::native::bwrap_shell_argv(
+            executable,
+            &arguments,
+            cwd,
+            workspace_root,
+            scratch_root,
+        );
+        let sandbox_cwd = std::path::PathBuf::from(
+            argv.iter()
+                .position(|arg| arg == "--chdir")
+                .and_then(|index| argv.get(index + 1))
+                .cloned()
+                .unwrap_or_else(|| "/workspace".to_owned()),
+        );
+        return ("bwrap".to_owned(), argv, sandbox_cwd);
+    }
+
+    #[cfg(target_os = "macos")]
+    if backend == NativeSandbox::Seatbelt {
+        let profile = crate::sandbox::native::seatbelt_profile(workspace_root, scratch_root);
+        let argv = crate::sandbox::native::seatbelt_shell_argv(&profile, executable, &arguments);
+        return ("sandbox-exec".to_owned(), argv, cwd.to_path_buf());
+    }
+
+    let _ = backend;
+    (executable.to_owned(), arguments, cwd.to_path_buf())
+}
+
 fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Duration) -> Value {
     // Defence in depth (spec: self-protected enforcement point 6): the
     // spawn itself refuses a state cwd, so a future caller that skips
@@ -717,28 +761,13 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
     // state directory never exists inside, namespaces are unshared.
     // Without a backend the spawn below is byte-identical to before.
     #[cfg(unix)]
-    let (program, arguments, spawn_cwd) = {
-        use crate::sandbox::native::{NativeSandbox, bwrap_shell_argv};
-        if NativeSandbox::detect() == NativeSandbox::Bwrap {
-            let argv = bwrap_shell_argv(
-                &shell.executable,
-                &arguments,
-                cwd,
-                &env.workspace_root,
-                &env.scratch_root,
-            );
-            let sandbox_cwd = std::path::PathBuf::from(
-                argv.iter()
-                    .position(|arg| arg == "--chdir")
-                    .and_then(|index| argv.get(index + 1))
-                    .cloned()
-                    .unwrap_or_else(|| "/workspace".to_owned()),
-            );
-            ("bwrap".to_owned(), argv, sandbox_cwd)
-        } else {
-            (shell.executable.clone(), arguments, cwd.to_path_buf())
-        }
-    };
+    let (program, arguments, spawn_cwd) = wrap_spawn(
+        &shell.executable,
+        arguments,
+        cwd,
+        &env.workspace_root,
+        &env.scratch_root,
+    );
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = (shell.executable.clone(), arguments, cwd.to_path_buf());
 
