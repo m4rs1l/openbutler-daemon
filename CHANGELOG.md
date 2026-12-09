@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- Provider keys leave the filesystem: every `keys.add` / `keys.remove`
+  and the turn's secret read now go through one `KeyStore` trait whose
+  default backend is the platform credential store (Windows Credential
+  Manager, macOS Keychain, Linux Secret Service), with the legacy
+  `config.yaml` document kept as the migration source and as the
+  `OPENBUTLER_KEYS_BACKEND=file` escape hatch. A one-time boot-time
+  import moves every provider slot, verifies it by reading it back, and
+  only then drops the file copy - a failure keeps the file side intact
+  and the next boot retries, and the audit chain records the account
+  names, never the values.
+
+- The team feature and the Modal credential pair are removed from the
+  product end to end: the `team` settings block, the team prompt block
+  and the team module are gone, and a legacy document carrying a team
+  block or a team ticket still parses while the value is dropped (the
+  removed-key rule).
+
 - `daemon.install` / `daemon.uninstall` are renamed to `daemon.enable`
   / `daemon.disable`: `install` reads as "fetch and set up the program",
   while this pair only writes or removes the sign-in entry. The verbs

@@ -101,6 +101,7 @@ created on first start.
 | `OPENBUTLER_NODE` | Node binary for the sidecar (default `node`). |
 | `OPENBUTLER_SIDECAR` | Sidecar script (default: `sidecar/dist/entry.js` beside the binary, falling back to `sidecar/src/entry.mjs` in a checkout). |
 | `OPENBUTLER_LOG_LEVEL` | `error`, `warn`, `info` (default) or `debug`. |
+| `OPENBUTLER_KEYS_BACKEND` | `native` (default: the platform credential store) or `file` (the legacy `config.yaml`; also the migration skip switch). |
 
 ## Remote clients
 
@@ -197,11 +198,15 @@ replace the data directory with the snapshot's contents.
   canonicalize-then-compare: a transitional layer, not a boundary, and
   handle-based verification (open first, verify the handle) is its
   closure criterion.
-- **Secrets stay in the secret document.** `settings.yaml` never carries a
-  key; provider keys live in `config.yaml` and are written through the secrets
-  path. Account creation, host logs, listen changes, session pruning, process
-  stop and MCP server writes stay local; a signed-in remote admin may manage
-  provider keys and setup.
+- **Keys leave the filesystem.** `settings.yaml` never carries a key;
+  provider keys live in the platform credential store (Windows
+  Credential Manager, macOS Keychain, Linux Secret Service) behind one
+  `KeyStore` trait, with the legacy `config.yaml` document kept as the
+  migration source and as the `OPENBUTLER_KEYS_BACKEND=file` escape
+  hatch for hosts without a secret service. Account creation, host
+  logs, listen changes, session pruning, process stop and MCP server
+  writes stay local; a signed-in remote admin may manage provider keys
+  and setup.
 - **Durability is explicit.** Settings writes commit as a journaled pair,
   session records use per-session locks, unique flushed temp files, atomic
   rename and baseline merges, and the ledger is write-ahead in `openbutler.db`.

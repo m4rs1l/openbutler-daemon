@@ -77,7 +77,9 @@ fn reference_sections_follow_the_source_order() {
     let memory = reference
         .find("## Loaded memory index")
         .expect("memory index first");
-    let skills = reference.find("## Skill index").expect("skill index second");
+    let skills = reference
+        .find("## Skill index")
+        .expect("skill index second");
     let user = reference
         .find("## Loaded user context")
         .expect("user context third");
