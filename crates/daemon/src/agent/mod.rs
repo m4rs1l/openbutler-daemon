@@ -266,6 +266,29 @@ struct CollectedCall {
 /// read: the call never falls back to a less contained host.
 const WORKSPACE_READ_FAILURE: &str = "The workspace record could not be read.";
 
+/// No workspace was chosen and this install owns no sandbox: there is
+/// no agent computer to start on, so the turn names what is missing
+/// (the owner's rule: no selection, no client host).
+const NO_WORKSPACE_SENTENCE: &str =
+    "This session has no workspace; pick a workspace before working.";
+
+/// The execution host for a session with no workspace selection: the
+/// account's own sandbox on an install that owns one, a refusal
+/// anywhere else - never the client, because nothing was chosen.
+fn sandbox_default(
+    data_root: &std::path::Path,
+    session_id: &str,
+) -> Result<(ExecutionHost, String), String> {
+    if crate::sandbox::InstallShape::read(data_root) != Some(crate::sandbox::InstallShape::Docker) {
+        return Err(NO_WORKSPACE_SENTENCE.to_owned());
+    }
+    let owner = crate::store::sessions::owner_of(data_root, session_id);
+    if owner.is_empty() {
+        return Err(NO_WORKSPACE_SENTENCE.to_owned());
+    }
+    Ok((ExecutionHost::Container, owner))
+}
+
 /// The execution host bound to a session's workspace record — the
 /// client default until a record exists (selection stamps one). From the
 /// moment a session IS bound, a store failure or a vanished row answers
@@ -276,13 +299,13 @@ fn workspace_host_for(
     session_id: &str,
 ) -> Result<(ExecutionHost, String), String> {
     let Some(path) = crate::state::record_path(data_root, session_id) else {
-        return Ok((ExecutionHost::Client, String::new()));
+        return sandbox_default(data_root, session_id);
     };
     let Some(view) = crate::state::read_session_view(&path, session_id) else {
-        return Ok((ExecutionHost::Client, String::new()));
+        return sandbox_default(data_root, session_id);
     };
     let Some(workspace_id) = view.meta.workspace_id else {
-        return Ok((ExecutionHost::Client, String::new()));
+        return sandbox_default(data_root, session_id);
     };
     let record = crate::store::workspaces::WorkspaceStore::new(data_root)
         .get(&workspace_id)
@@ -1746,6 +1769,54 @@ mod workspace_host_tests {
         assert!(
             workspace_host_for(&dir, sid).is_err(),
             "a bound session whose record is gone must refuse"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No selection on an install that owns a sandbox: the agent starts
+    /// on its own computer (the container), bound to the session's
+    /// account - never on the client, because no workspace was chosen.
+    #[test]
+    fn a_session_without_a_workspace_starts_in_the_sandbox() {
+        use crate::sandbox::InstallShape;
+        let dir = scratch("no-record-docker");
+        let sid = "ses-TEST00004";
+        crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00001");
+        InstallShape::Docker.write(&dir).expect("marker");
+
+        let (host, owner) = workspace_host_for(&dir, sid).expect("the sandbox default");
+        assert_eq!(host, ExecutionHost::Container);
+        assert_eq!(owner, "usr-OWNER00001");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// No selection on an install without a container: there is no
+    /// agent computer to fall back to, so the turn refuses until a
+    /// workspace is picked (the owner's rule).
+    #[test]
+    fn a_session_without_a_workspace_on_a_sandboxless_install_refuses() {
+        let dir = scratch("no-record-native");
+        let sid = "ses-TEST00005";
+        let error = workspace_host_for(&dir, sid).expect_err("no computer, no start");
+        assert!(
+            error.contains("pick a workspace"),
+            "the fixed refusal sentence: {error}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The account travels with the sandbox default; a session with no
+    /// account stamp fails closed instead of guessing one.
+    #[test]
+    fn a_sandbox_default_without_an_account_fails_closed() {
+        use crate::sandbox::InstallShape;
+        let dir = scratch("no-record-noowner");
+        let sid = "ses-TEST00006";
+        InstallShape::Docker.write(&dir).expect("marker");
+
+        assert!(
+            workspace_host_for(&dir, sid).is_err(),
+            "no account, no container: never a guessed owner"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

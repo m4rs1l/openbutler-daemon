@@ -243,6 +243,22 @@ pub(crate) fn owned_session_ids(data_root: &Path, user: &str) -> Vec<String> {
     rows.filter_map(Result::ok).collect()
 }
 
+/// The account a session belongs to; empty when the stamp is missing
+/// or unreadable - the caller decides what an unowned session may not
+/// do (fail closed, never a guessed owner).
+pub(crate) fn owner_of(data_root: &Path, session_id: &str) -> String {
+    let Some(connection) = crate::ledger::open_readonly(data_root).ok().flatten() else {
+        return String::new();
+    };
+    connection
+        .query_row(
+            "SELECT user_id FROM session_owners WHERE session_id = ?1",
+            [session_id],
+            |row| row.get::<_, String>(0),
+        )
+        .unwrap_or_default()
+}
+
 /// One listing row exactly as the table holds it: raw columns, no
 /// shaping, no filter — the domain turns rows into summaries.
 pub(crate) struct SessionRow {

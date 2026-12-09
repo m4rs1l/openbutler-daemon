@@ -58,6 +58,19 @@ const SESSION_ID: &str = "ses-222222222";
 /// Seeds an empty session through the real write path (c1a), then the loop
 /// opens it the way the runtime will.
 fn seed_session(root: &Path) {
+    // The model's rule: a session that runs on the client has a
+    // selected workspace bound to it - attach stamps the same pair in
+    // production, and the host resolves from the record (no record
+    // means the sandbox default, never the client).
+    let workspace = openbutler_daemon::WorkspaceStore::new(root)
+        .upsert(
+            "",
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            "/seed/workspace",
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
     let json = format!(
         r#"{{
   "version": 1,
@@ -67,9 +80,11 @@ fn seed_session(root: &Path) {
   "updatedAt": "2026-01-01T00:00:00.000Z",
   "providerId": "mock",
   "modelId": "test-model",
+  "workspaceId": "{}",
   "entries": [],
   "conversation": []
-}}"#
+}}"#,
+        workspace.id
     );
     let record = parse_record(&json).expect("seed record parses");
     match save_session(root, &record, true).expect("seed save") {
