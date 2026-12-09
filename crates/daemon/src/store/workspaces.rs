@@ -5,11 +5,15 @@
 use std::path::{Path, PathBuf};
 
 use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 use crate::auth::AuthError;
 use crate::id;
 use crate::ledger;
+
+/// The one-shot guard: the backfill runs once per data directory, however
+/// the process died the first time (the `device_sessions_migrated` pattern).
+const MIGRATION_KEY: &str = "workspaces_migrated";
 
 /// One workspace an attachment can bind to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -108,6 +112,116 @@ impl WorkspaceStore {
         }
     }
 
+    /// The store's open path: the writable ledger, then the one-shot
+    /// backfill — the same shape as the device session store's legacy
+    /// import, so the guard is stamped where every later reader passes
+    /// through it.
+    fn open(&self) -> Result<Connection, AuthError> {
+        let mut connection = ledger::open_writable(&self.data_dir)
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        self.migrate_once(&mut connection)?;
+        Ok(connection)
+    }
+
+    /// Backfills one record per distinct (owner, root) pair the owned
+    /// sessions carry; sessions without an owner (the host-wide legacy
+    /// view) and sessions without a root are skipped. Returns how many
+    /// rows this run inserted — zero once the guard is stamped, and zero
+    /// on a crash-retry whose rows already landed.
+    ///
+    /// A root under the scratch base is labelled `Scratch`, not
+    /// `Selected`: `create_draft` pre-fills every new session with its
+    /// scratch path, so root presence alone never proves a choice — the
+    /// same fact that makes the attach kind caller-supplied.
+    pub fn migrate_owned_session_roots(&self) -> Result<usize, AuthError> {
+        let mut connection = ledger::open_writable(&self.data_dir)
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        self.migrate_once(&mut connection)
+    }
+
+    fn migrate_once(&self, connection: &mut Connection) -> Result<usize, AuthError> {
+        if self.guard(connection)? {
+            return Ok(0);
+        }
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        // Re-check inside the write lock: two processes may pass the
+        // outer check together; only the first one migrates.
+        if self.guard(&transaction)? {
+            transaction
+                .commit()
+                .map_err(|error| database_error(&self.data_dir, error))?;
+            return Ok(0);
+        }
+        let pairs = {
+            let mut statement = transaction
+                .prepare(
+                    "SELECT DISTINCT so.user_id, os.workspace_root
+                     FROM session_owners so
+                     JOIN openbutler_sessions os ON os.session_id = so.session_id
+                     WHERE os.workspace_root IS NOT NULL AND os.workspace_root <> ''",
+                )
+                .map_err(|error| database_error(&self.data_dir, error))?;
+            let rows = statement
+                .query_map([], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|error| database_error(&self.data_dir, error))?;
+            let mut pairs = Vec::new();
+            for row in rows {
+                pairs.push(row.map_err(|error| database_error(&self.data_dir, error))?);
+            }
+            pairs
+        };
+        let scratch_base = crate::config::scratch_base();
+        let mut created = 0usize;
+        for (owner, root) in pairs {
+            let kind = if Path::new(&root).starts_with(&scratch_base) {
+                WorkspaceKind::Scratch
+            } else {
+                WorkspaceKind::Selected
+            };
+            created += transaction
+                .execute(
+                    "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                     ON CONFLICT(owner, root) DO NOTHING",
+                    params![
+                        id::WORKSPACE.mint(),
+                        owner,
+                        host_str(ExecutionHost::Client),
+                        kind_str(kind),
+                        root,
+                        ledger::now_ms()
+                    ],
+                )
+                .map_err(|error| database_error(&self.data_dir, error))?;
+        }
+        transaction
+            .execute(
+                "INSERT INTO openbutler_state (key, value) VALUES (?1, '1')",
+                [MIGRATION_KEY],
+            )
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        transaction
+            .commit()
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        Ok(created)
+    }
+
+    fn guard(&self, connection: &Connection) -> Result<bool, AuthError> {
+        let stamped: Option<String> = connection
+            .query_row(
+                "SELECT value FROM openbutler_state WHERE key = ?1",
+                [MIGRATION_KEY],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        Ok(stamped.is_some())
+    }
+
     /// The record for (owner, root): created on first sight with this
     /// host and kind, the existing one returned unchanged afterwards —
     /// two calls can never split one pair into two rows.
@@ -121,8 +235,7 @@ impl WorkspaceStore {
     ) -> Result<WorkspaceRecord, AuthError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| corrupt("workspace timestamp is outside the database range"))?;
-        let connection = ledger::open_writable(&self.data_dir)
-            .map_err(|error| database_error(&self.data_dir, error))?;
+        let connection = self.open()?;
         connection
             .execute(
                 "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
@@ -151,8 +264,7 @@ impl WorkspaceStore {
 
     /// One record by id; an unknown id answers `None`.
     pub fn get(&self, id: &str) -> Result<Option<WorkspaceRecord>, AuthError> {
-        let connection = ledger::open_writable(&self.data_dir)
-            .map_err(|error| database_error(&self.data_dir, error))?;
+        let connection = self.open()?;
         let record = connection
             .query_row(
                 "SELECT id, owner, host, kind, root, created_at_ms
@@ -168,8 +280,7 @@ impl WorkspaceStore {
     /// One owner's records, newest first; another owner's rows never
     /// appear here.
     pub fn list_for_owner(&self, owner: &str) -> Result<Vec<WorkspaceRecord>, AuthError> {
-        let connection = ledger::open_writable(&self.data_dir)
-            .map_err(|error| database_error(&self.data_dir, error))?;
+        let connection = self.open()?;
         let mut statement = connection
             .prepare(
                 "SELECT id, owner, host, kind, root, created_at_ms

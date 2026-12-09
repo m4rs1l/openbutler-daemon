@@ -29,15 +29,20 @@ fn absolute_path(path: PathBuf) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// The stable scratch area (`<tmpdir>/openbutler-daemon`). The dated
+/// directory below it changes daily and is disposable; code that must tell
+/// a fallback root from a chosen one matches against this prefix.
+pub fn scratch_base() -> PathBuf {
+    std::env::temp_dir().join("openbutler-daemon")
+}
+
 /// The dated scratch root (`getScratchRoot`, legacy `paths.ts` L83):
 /// `<tmpdir>/openbutler-daemon/YYYY-MM-DD` — outside the data directory because
 /// it is disposable, dated so a day of scratch can be discarded, and
 /// reclaimed by the OS at any time (that is the point). The directory name
 /// keeps this stack apart from the legacy Node install's scratch.
 pub fn scratch_root() -> PathBuf {
-    std::env::temp_dir()
-        .join("openbutler-daemon")
-        .join(chrono::Local::now().format("%Y-%m-%d").to_string())
+    scratch_base().join(chrono::Local::now().format("%Y-%m-%d").to_string())
 }
 
 /// A session's own scratch directory: `<dated root>/<session-id>`. A session
