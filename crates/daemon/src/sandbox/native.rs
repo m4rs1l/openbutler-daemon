@@ -3,6 +3,7 @@
 //! decision). Detection is fail-honest: a missing binary, an unreadable
 //! build number or a failed probe answers [`NativeSandbox::ApprovalGated`]
 //! - only a real backend may claim a sandbox in any label.
+use std::path::Path;
 
 /// What the platform probes reported. Injected so the detection table is
 /// testable without the real binaries.
@@ -59,8 +60,81 @@ impl NativeSandbox {
     }
 }
 
-/// The platform's own half of the table: `None` when this platform has
-/// no usable backend (every probe failure lands here).
+/// The bwrap argv for one shell run: the granted roots become binds,
+/// the state directory is never bound (it simply does not exist
+/// inside), namespaces are unshared (network off, matching the docker
+/// rule) and the child dies with its parent. Pure so the golden test
+/// pins it on every platform; the caller decides whether the backend
+/// is actually present.
+///
+/// `cwd` is mapped into the sandbox: under the workspace root it
+/// becomes `/workspace/<rel>`, under the scratch root `/scratch/<rel>`;
+/// anything else (which the scope gate already refused) falls back to
+/// `/workspace`.
+pub fn bwrap_shell_argv(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    workspace_root: &Path,
+    scratch_root: &Path,
+) -> Vec<String> {
+    fn map_inside(cwd: &Path, root: &Path, sandbox_mount: &str) -> Option<String> {
+        let relative = cwd.strip_prefix(root).ok()?;
+        let mut mapped = sandbox_mount.to_owned();
+        for component in relative.components() {
+            mapped.push('/');
+            mapped.push_str(&component.as_os_str().to_string_lossy());
+        }
+        Some(mapped)
+    }
+
+    let sandbox_cwd = map_inside(cwd, workspace_root, "/workspace")
+        .or_else(|| map_inside(cwd, scratch_root, "/scratch"))
+        .unwrap_or_else(|| "/workspace".to_owned());
+
+    let mut argv: Vec<String> = [
+        "--ro-bind",
+        "/usr",
+        "/usr",
+        "--ro-bind",
+        "/lib",
+        "/lib",
+        "--ro-bind",
+        "/lib64",
+        "/lib64",
+        "--ro-bind",
+        "/bin",
+        "/bin",
+        "--ro-bind",
+        "/sbin",
+        "/sbin",
+        "--ro-bind",
+        "/etc",
+        "/etc",
+        "--proc",
+        "/proc",
+        "--dev",
+        "/dev",
+        "--tmpfs",
+        "/tmp",
+        "--bind-try",
+        &workspace_root.to_string_lossy(),
+        "/workspace",
+        "--bind-try",
+        &scratch_root.to_string_lossy(),
+        "/scratch",
+        "--chdir",
+        &sandbox_cwd,
+        "--unshare-all",
+        "--die-with-parent",
+        program,
+    ]
+    .iter()
+    .map(|part| (*part).to_owned())
+    .collect();
+    argv.extend(args.iter().cloned());
+    argv
+}
 #[cfg(target_os = "linux")]
 fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
     probe.bwrap_available.then_some(NativeSandbox::Bwrap)

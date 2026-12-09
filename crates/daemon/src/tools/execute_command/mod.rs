@@ -712,10 +712,40 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
     let mut arguments = shell.launcher_args.clone();
     arguments.push(command.to_owned());
 
-    let mut command_builder = Command::new(&shell.executable);
+    // The boundary wrap (spec phase 5): on an install with a native
+    // backend the shell runs inside it - the granted roots bind, the
+    // state directory never exists inside, namespaces are unshared.
+    // Without a backend the spawn below is byte-identical to before.
+    #[cfg(unix)]
+    let (program, arguments, spawn_cwd) = {
+        use crate::sandbox::native::{NativeSandbox, bwrap_shell_argv};
+        if NativeSandbox::detect() == NativeSandbox::Bwrap {
+            let argv = bwrap_shell_argv(
+                &shell.executable,
+                &arguments,
+                cwd,
+                &env.workspace_root,
+                &env.scratch_root,
+            );
+            let sandbox_cwd = std::path::PathBuf::from(
+                argv.iter()
+                    .position(|arg| arg == "--chdir")
+                    .and_then(|index| argv.get(index + 1))
+                    .cloned()
+                    .unwrap_or_else(|| "/workspace".to_owned()),
+            );
+            ("bwrap".to_owned(), argv, sandbox_cwd)
+        } else {
+            (shell.executable.clone(), arguments, cwd.to_path_buf())
+        }
+    };
+    #[cfg(windows)]
+    let (program, arguments, spawn_cwd) = (shell.executable.clone(), arguments, cwd.to_path_buf());
+
+    let mut command_builder = Command::new(&program);
     command_builder
         .args(&arguments)
-        .current_dir(cwd)
+        .current_dir(spawn_cwd)
         // The daemon's own configuration never reaches a child shell:
         // `$OPENBUTLER_DATA_DIR` must not become an expansion channel
         // the classifier cannot see.
