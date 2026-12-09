@@ -375,8 +375,63 @@ fn the_session_row_names_the_asking_connection() {
     assert!(
         lines_of(&result)
             .iter()
-            .any(|line| line == "session:   machine identity \u{2014} via pipe"),
-        "the pipe session line names the machine identity: {:?}",
+            .any(|line| line == "session:   local admin \u{2014} via pipe"),
+        "the pipe session line names the local admin: {:?}",
+        lines_of(&result)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A pipe connection that signed in is its account on the status
+/// screen too: the session row reads the same identity whoami does,
+/// not the machine. The clients row of a sessionless pipe names the
+/// local admin the same way.
+#[test]
+fn the_pipe_session_line_names_the_signed_in_account() {
+    let dir = temp_data_dir("status-pipe-session");
+    let host = Host::new();
+    let mut request = DaemonRequest::new("t-1", "status");
+    request
+        .payload
+        .insert("clientName".to_owned(), serde_json::json!("cli"));
+    request
+        .payload
+        .insert("clientVersion".to_owned(), serde_json::json!("1.0.0"));
+
+    // What the pipe's login admission leaves on the connection.
+    let mut signed_in = bound_state();
+    signed_in.trust_machine_identity();
+    signed_in.set_actor("ses-PIPE000001");
+    signed_in.set_user("usr-OWNER00001");
+    signed_in.set_role("admin");
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut signed_in, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    assert!(
+        lines_of(&result)
+            .iter()
+            .any(|line| line == "session:   usr-OWNER00001 \u{2014} via pipe"),
+        "a signed-in pipe session row names the account: {:?}",
+        lines_of(&result)
+    );
+
+    // The clients row of a sessionless pipe connection: local admin.
+    let sink = quiet_sink();
+    let id = host.clients().register(sink, Door::Pipe);
+    host.clients().identify(id, Some(""), Some(""), None);
+    let mut sessionless = bound_state();
+    sessionless.set_roster_id(id);
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut sessionless, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer, got {response:?}");
+    };
+    assert!(
+        lines_of(&result)
+            .iter()
+            .any(|line| line.starts_with("  local admin \u{2014} ")),
+        "the sessionless pipe client row reads local admin: {:?}",
         lines_of(&result)
     );
 

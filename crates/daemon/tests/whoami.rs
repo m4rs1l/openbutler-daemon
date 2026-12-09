@@ -92,7 +92,7 @@ fn the_pipe_hears_the_machine_with_every_key() {
     state.trust_machine_identity();
     let result = answer(dispatch::handle(&host, &dir, &mut state, &request()));
 
-    assert_eq!(result["line"], "machine identity — via pipe");
+    assert_eq!(result["line"], "local admin — via pipe");
     assert_eq!(result["user"], "");
     assert_eq!(result["role"], "");
     assert_eq!(result["door"], "pipe");

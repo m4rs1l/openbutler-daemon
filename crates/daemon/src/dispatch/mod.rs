@@ -305,7 +305,7 @@ fn route(
                 )
             } else {
                 (
-                    "machine identity — via pipe".to_owned(),
+                    "local admin — via pipe".to_owned(),
                     String::new(),
                     String::new(),
                     "pipe",
@@ -379,9 +379,11 @@ fn route(
                     // The session row is connection-scoped: a remote
                     // connection names the identity admission resolved for
                     // it (the raw account id when no roster entry exists,
-                    // e.g. the per-request HTTP door), the pipe speaks for
-                    // the machine itself.
-                    let session = if state.remote {
+                    // e.g. the per-request HTTP door), a signed-in pipe
+                    // connection names its account the way whoami does,
+                    // and only a sessionless pipe is this machine's
+                    // local admin.
+                    let session = if state.remote || state.has_session() {
                         let mut user = state.user().to_owned();
                         let mut device = String::new();
                         if let Some(entry) =
@@ -392,13 +394,14 @@ fn route(
                             }
                             device = entry.device;
                         }
+                        let door = if state.remote { "tcp" } else { "pipe" };
                         if device.is_empty() {
-                            format!("{} \u{2014} via tcp", user)
+                            format!("{} \u{2014} via {door}", user)
                         } else {
-                            format!("{} ({}) \u{2014} via tcp", user, device)
+                            format!("{} ({}) \u{2014} via {door}", user, device)
                         }
                     } else {
-                        "machine identity \u{2014} via pipe".to_owned()
+                        "local admin \u{2014} via pipe".to_owned()
                     };
                     lines.push(json!({
                         "tone": "plain",
@@ -1734,7 +1737,10 @@ fn owned_session_ids(
 /// client, which door, since when. An unstated name or version reads
 /// `unknown`; an unstated device drops the parenthetical.
 fn attachment_row(entry: &crate::dispatch::clients::Attachment) -> String {
-    let who = if entry.device.is_empty() {
+    let who = if entry.user.is_empty() && entry.door.as_str() == "pipe" {
+        // The sessionless pipe connection: this machine's local admin.
+        "local admin".to_owned()
+    } else if entry.device.is_empty() {
         entry.user.clone()
     } else {
         format!("{} ({})", entry.user, entry.device)
