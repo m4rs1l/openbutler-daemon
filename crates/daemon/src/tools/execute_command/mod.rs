@@ -7,6 +7,7 @@
 //! are the registry's job and land with the batch loop; this module is
 //! the tool itself: what may run, where, and what comes back.
 
+mod child_output;
 pub mod shell;
 
 use std::io::Read;
@@ -707,17 +708,27 @@ fn spawn_reader<R: Read + Send + 'static>(
             None => return,
         };
         let mut buffer = [0u8; 8192];
+        // One decoder per pipe: UTF-8 with an incomplete tail carried
+        // to the next read, and the child's ANSI code page the moment
+        // a sequence is invalid (a Windows child writes its locale).
+        let mut decoder = child_output::ChildOutput::new();
         loop {
             match pipe.read(&mut buffer) {
                 Ok(0) => break,
                 Ok(count) => {
-                    let text = String::from_utf8_lossy(&buffer[..count]).into_owned();
+                    let text = decoder.push(&buffer[..count]);
                     if let Ok(mut capture) = capture.lock() {
                         capture.append(&text, channel, session.as_deref());
                     }
                 }
                 Err(_) => break,
             }
+        }
+        let tail = decoder.finish();
+        if !tail.is_empty()
+            && let Ok(mut capture) = capture.lock()
+        {
+            capture.append(&tail, channel, session.as_deref());
         }
     })
 }
@@ -818,8 +829,8 @@ fn run_shell_mxc(
                 );
                 result.insert("error".into(), Value::Null);
             }
-            let stdout = String::from_utf8_lossy(&execution.stdout);
-            let stderr = String::from_utf8_lossy(&execution.stderr);
+            let stdout = child_output::decode_complete(&execution.stdout);
+            let stderr = child_output::decode_complete(&execution.stderr);
             result.insert("stdout".into(), json!(clean_output(&stdout)));
             result.insert("stderr".into(), json!(clean_output(&stderr)));
             result.insert("truncated".into(), json!(false));
