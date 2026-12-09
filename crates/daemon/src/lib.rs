@@ -22,6 +22,7 @@ pub mod listen_target;
 pub mod logging;
 pub mod metrics;
 pub mod notifications;
+pub mod sandbox;
 pub mod schedule;
 pub mod self_protected;
 pub mod server;
