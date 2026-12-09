@@ -33,9 +33,10 @@ is a no-op. `--version`, `--prefix`, `--no-modify-path`, `--quiet`,
 everything - no Node install is required on the target machine.
 
 The execution boundary is recorded once in `<data-dir>/install-shape`:
-docker (account sandboxes as containers), the platform's native sandbox
-where one exists (bubblewrap, Seatbelt, MXC), or an approval gate. The
-label never claims a sandbox it does not have.
+docker (the agent's own computer — one container per account), the
+platform's OS-native protection layer where one exists (bubblewrap,
+Seatbelt, MXC), or an approval gate. The label never claims a
+protection it does not have.
 
 ## Reference
 
@@ -82,8 +83,9 @@ Anything else is unsupported until it earns a row.
 
 ## Security
 
-The boundary is the operating system's - a container, an OS-native sandbox
-or an approval prompt, chosen at install - not a path check; the
+The boundary is the operating system's - the agent's container, the
+platform's OS-native protection layer, or an approval prompt, chosen at
+install - not a path check; the
 application's own data directory is refused to every tool at runtime, and
 the docker socket lives only in the control plane. Not a cloud service and
 no TLS termination: run it behind loopback or a tailnet, or in front of a

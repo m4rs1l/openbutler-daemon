@@ -2,7 +2,7 @@
 //! "Deployment shapes and boundary backends" and the Windows MXC
 //! decision). Detection is fail-honest: a missing binary, an unreadable
 //! build number or a failed probe answers [`NativeSandbox::ApprovalGated`]
-//! - only a real backend may claim a sandbox in any label.
+//! - only a real backend may claim protection in any label.
 use std::path::Path;
 
 /// What the platform probes reported. Injected so the detection table is
@@ -51,10 +51,13 @@ impl NativeSandbox {
         self != Self::ApprovalGated
     }
 
-    /// The user-facing label (spec strings verbatim).
+    /// The user-facing label (spec strings verbatim). The native
+    /// layer is the client's protection, never the agent's computer —
+    /// it never borrows the container's vocabulary (product rule,
+    /// 2026-12-10).
     pub fn user_label(self) -> &'static str {
         match self {
-            Self::Bwrap | Self::Seatbelt | Self::Mxc => "Agent's sandbox",
+            Self::Bwrap | Self::Seatbelt | Self::Mxc => "OS-protected",
             Self::ApprovalGated => "Agent's area (approval required)",
         }
     }
