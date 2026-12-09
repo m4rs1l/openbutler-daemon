@@ -485,3 +485,57 @@ async fn file_read_raises_the_inline_budget_above_the_pipeline_default() {
     assert!(result["content"].as_str().unwrap().len() > 16_000);
     assert_eq!(result["truncated"], false);
 }
+
+#[tokio::test]
+async fn reading_a_state_file_is_refused() {
+    let fixture = Fixture::new("read-state");
+    let state = fixture.data.join("openbutler.db");
+    std::fs::write(&state, b"not really a database").unwrap();
+    let tool = create_file_read_tool(&fixture.root);
+
+    // The resolve-time check does not care about the approval mode:
+    // this context is full-access, and the state set is still closed
+    // (enforcement point 3).
+    let direct = state.display().to_string();
+    let result = run(&tool, &fixture.context(json!({ "path": direct }))).await;
+    assert_eq!(result["status"], "error", "{result}");
+    assert_eq!(
+        result["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{result}"
+    );
+
+    // The walk-out-then-in shape resolves into the set too.
+    let result = run(
+        &tool,
+        &fixture.context(json!({ "path": "../data/openbutler.db" })),
+    )
+    .await;
+    assert_eq!(result["status"], "error", "{result}");
+    assert_eq!(
+        result["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{result}"
+    );
+
+    // A workspace file still reads.
+    fixture.write("notes.txt", "hello");
+    let ok = run(&tool, &fixture.context(json!({ "path": "notes.txt" }))).await;
+    assert_eq!(ok["status"], "completed", "{ok}");
+
+    // A write refuses before anything lands in the state set.
+    let write = create_file_write_tool(&fixture.root);
+    let target = fixture.data.join("secrets.txt");
+    let result = run(
+        &write,
+        &fixture.context(json!({ "path": target.display().to_string(), "content": "x" })),
+    )
+    .await;
+    assert_eq!(result["status"], "error", "{result}");
+    assert_eq!(
+        result["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{result}"
+    );
+    assert!(!target.exists(), "nothing lands in the state set");
+}

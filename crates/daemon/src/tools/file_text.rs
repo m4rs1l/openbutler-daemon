@@ -50,6 +50,16 @@ pub fn clip_path(path: &Path) -> String {
 
 /// `resolveFilePath`: `file:` URLs, `~` expansion, absolute paths, and
 /// everything else relative to the workspace root.
+/// The refusal every file tool applies right after resolving: the
+/// state set is closed even in full-access mode (spec:
+/// self-protected enforcement point 3), so the check lives at the
+/// resolve, not at the approval gate. `None` lets the call continue.
+pub fn refuse_resolved_state(context: &ToolCallContext, path: &Path) -> Option<Value> {
+    crate::self_protected::refuse_state_path_in(&context.data_dir, path)
+        .err()
+        .map(|message| json!({ "status": "error", "error": message }))
+}
+
 pub fn resolve_file_path(source: &str, workspace_root: &Path) -> PathBuf {
     if source.len() >= 5
         && source[..5].eq_ignore_ascii_case("file:")

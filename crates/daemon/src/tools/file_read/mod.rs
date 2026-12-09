@@ -159,6 +159,9 @@ fn read_directory_or_file(context: &ToolCallContext) -> Value {
     }
 
     let path = resolve_file_path(&source, &context.workspace_root);
+    if let Some(failure) = crate::tools::file_text::refuse_resolved_state(context, &path) {
+        return failure;
+    }
     let metadata = match fs::metadata(&path) {
         Ok(metadata) => metadata,
         Err(_) => {

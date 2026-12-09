@@ -81,6 +81,9 @@ fn write_file(context: &ToolCallContext) -> Value {
         Err(failure) => return failure,
     };
     let path = resolve_file_path(&source, &context.workspace_root);
+    if let Some(failure) = crate::tools::file_text::refuse_resolved_state(context, &path) {
+        return failure;
+    }
     let existed = path.exists();
     let previous = if existed {
         std::fs::read(&path)

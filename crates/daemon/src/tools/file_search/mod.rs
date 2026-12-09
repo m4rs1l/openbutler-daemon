@@ -173,6 +173,9 @@ fn run_glob(context: &ToolCallContext) -> Value {
         Err(failure) => return failure,
     };
     let root = search_root(context);
+    if let Some(failure) = crate::tools::file_text::refuse_resolved_state(context, &root) {
+        return failure;
+    }
     let metadata = match fs::metadata(&root) {
         Ok(metadata) => metadata,
         Err(_) => {
@@ -277,6 +280,9 @@ fn run_grep(context: &ToolCallContext) -> Value {
         None => None,
     };
     let root = search_root(context);
+    if let Some(failure) = crate::tools::file_text::refuse_resolved_state(context, &root) {
+        return failure;
+    }
     let metadata = match fs::metadata(&root) {
         Ok(metadata) => metadata,
         Err(_) => {
