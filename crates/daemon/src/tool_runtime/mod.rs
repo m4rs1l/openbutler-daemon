@@ -8,6 +8,7 @@
 //! nothing in this module is a tool.
 
 pub mod catalog;
+pub mod execution;
 pub mod format;
 pub mod pipeline;
 pub mod tool_output;
