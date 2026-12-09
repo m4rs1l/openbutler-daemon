@@ -13,6 +13,7 @@ mod common;
 use std::path::Path;
 
 use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
+use openbutler_daemon::WorkspaceStore;
 use openbutler_daemon::auth::UserStore;
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -260,6 +261,74 @@ fn the_admin_keeps_the_whole_picker() {
     assert!(
         ids.contains(&own) && ids.contains(&theirs),
         "the admin sees every session: {ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_member_never_sees_another_accounts_records() {
+    let dir = temp_data_dir("scope-workspace-records");
+    let (_admin, own_a, _theirs) = fixture(&dir);
+
+    // A second member with a session of its own.
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    connection
+        .execute(
+            "INSERT INTO users
+             (id, username, password_hash, role, enabled, created_at, updated_at)
+             VALUES ('usr-MEMBER0002', 'guest2', 'placeholder-not-a-verifier', 'member', 1,
+                     '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z')",
+            [],
+        )
+        .unwrap();
+    let own_b = session_id(3);
+    write_session(
+        &dir,
+        &own_b,
+        &pretty_session(&own_b, None, "member b chat", true),
+    );
+    connection
+        .execute(
+            "INSERT INTO session_owners (session_id, user_id, created_at_ms)
+             VALUES (?1, 'usr-MEMBER0002', 0)",
+            [&own_b],
+        )
+        .unwrap();
+    drop(connection);
+
+    let host = Host::new();
+    let attach = |state: &mut DispatchState, chat: &str| -> String {
+        let response = dispatch::handle(
+            &host,
+            &dir,
+            state,
+            &DaemonRequest::new("r1", "attach").with("chatSessionId", json!(chat)),
+        );
+        match response {
+            DaemonResponse::Success { result, .. } => result["workspace"]["id"]
+                .as_str()
+                .expect("workspace view on the answer")
+                .to_owned(),
+            other => panic!("attach must succeed: {other:?}"),
+        }
+    };
+    let id_a = attach(&mut signed_in(&dir, "usr-MEMBER0001"), &own_a);
+    let id_b = attach(&mut signed_in(&dir, "usr-MEMBER0002"), &own_b);
+    assert_ne!(id_a, id_b, "one record per owner and root");
+
+    let store = WorkspaceStore::new(&dir);
+    let list_a = store.list_for_owner("usr-MEMBER0001").expect("list a");
+    let list_b = store.list_for_owner("usr-MEMBER0002").expect("list b");
+    assert!(
+        list_a.iter().any(|record| record.id == id_a)
+            && !list_a.iter().any(|record| record.id == id_b),
+        "member A never sees member B's record"
+    );
+    assert!(
+        list_b.iter().any(|record| record.id == id_b)
+            && !list_b.iter().any(|record| record.id == id_a),
+        "member B never sees member A's record"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

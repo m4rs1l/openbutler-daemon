@@ -263,6 +263,7 @@ pub(crate) fn create_draft(host: &Host, data_dir: &Path, owner_user_id: &str) ->
             reasoning_metadata_source: None,
             reasoning_titles: None,
             workspace_root,
+            workspace_id: None,
             context_tokens: None,
             context_estimate_tokens: None,
             context_window_tokens: None,

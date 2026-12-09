@@ -16,9 +16,11 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use common::{session_id, temp_data_dir, write_session};
+use common::{pretty_session, session_id, temp_data_dir, write_session};
+use openbutler_daemon::WorkspaceStore;
 use openbutler_daemon::dispatch::{DispatchState, Host, fanout::EventSink};
 use openbutler_protocol::envelope::DaemonEvent;
+use openbutler_protocol::session::WorkspaceKind;
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
@@ -1340,6 +1342,121 @@ fn a_schedule_attachment_opens_the_persistent_session() {
     );
     let load_value = serde_json::to_value(&load).expect("serializable");
     assert_eq!(load_value["ok"], json!(true), "{load_value}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- the workspace record on the answer --------------------------------------
+
+#[test]
+fn attach_without_a_selection_creates_a_scratch_record_for_the_account() {
+    let dir = temp_data_dir("attach-scratch");
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request("w1", &[("newChatSession", json!(true))]),
+    );
+    let result = success_result(response);
+    let session_id = result["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("id")
+        .to_owned();
+    // The pre-change default root: the session's own scratch directory.
+    let expected_root = openbutler_daemon::config::session_scratch_root(&session_id)
+        .display()
+        .to_string();
+    assert_eq!(
+        result["snapshot"]["session"]["workspaceRoot"],
+        json!(expected_root),
+        "the default root is untouched by the stamping"
+    );
+    assert_eq!(result["workspace"]["kind"], json!("scratch"));
+    assert_eq!(result["workspace"]["host"], json!("client"));
+    assert_eq!(result["workspace"]["root"], json!(expected_root));
+    let records = WorkspaceStore::new(&dir)
+        .list_for_owner("")
+        .expect("records");
+    assert_eq!(records.len(), 1, "the machine identity owns its scratch");
+    assert_eq!(records[0].id, result["workspace"]["id"].as_str().unwrap());
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn attach_with_a_root_creates_a_selected_record_owned_by_the_account() {
+    let dir = temp_data_dir("attach-root");
+    let workspace = dir.join("ws-attach");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "w2",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(workspace.display().to_string())),
+            ],
+        ),
+    );
+    let result = success_result(response);
+    assert_eq!(result["workspace"]["kind"], json!("selected"));
+    let id = result["workspace"]["id"].as_str().expect("id");
+    let record = WorkspaceStore::new(&dir)
+        .get(id)
+        .expect("get")
+        .expect("the record exists");
+    assert_eq!(
+        record.owner, "",
+        "the pipe has no account; the record is the machine's"
+    );
+    assert_eq!(record.kind, WorkspaceKind::Selected);
+    assert_eq!(record.root, result["workspace"]["root"].as_str().unwrap());
+    assert!(
+        std::path::Path::new(&record.root).is_dir(),
+        "the record points at the real directory"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_attach_answer_carries_the_workspace_view() {
+    let dir = temp_data_dir("attach-view");
+    let sid = session_id(1);
+    write_session(&dir, &sid, &pretty_session(&sid, None, "view chat", true));
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request("w3", &[("chatSessionId", json!(sid))]),
+    );
+    let result = success_result(response);
+    let view = &result["workspace"];
+    let id = view["id"].as_str().expect("id");
+    assert!(id.starts_with("wsk-"), "a registry id: {id}");
+    assert_eq!(view["host"], json!("client"));
+    assert!(view["root"].as_str().is_some(), "the root travels");
+    // The disk agrees with the answer.
+    let record = WorkspaceStore::new(&dir)
+        .get(id)
+        .expect("get")
+        .expect("the record exists");
+    assert_eq!(record.root, view["root"].as_str().unwrap());
+    // And the snapshot meta carries the same binding (meta flattens
+    // into the session object on the wire).
+    assert_eq!(
+        result["snapshot"]["session"]["workspaceId"],
+        json!(id),
+        "the snapshot and the answer name the same record"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }
 

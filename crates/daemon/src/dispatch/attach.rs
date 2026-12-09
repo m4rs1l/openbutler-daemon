@@ -5,7 +5,7 @@
 use openbutler_protocol::DaemonRequest;
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::LocalClientKind;
-use openbutler_protocol::session::AttachResult;
+use openbutler_protocol::session::{AttachResult, ExecutionHost, WorkspaceKind, WorkspaceView};
 use serde_json::{Value, json};
 
 use super::{CHAT_NOT_FOUND, DispatchState, Host, load_view};
@@ -138,6 +138,11 @@ pub fn attach_chat(
     {
         return Err(super::SESSION_NOT_YOURS.to_owned());
     }
+    let kind = if has_new && request.payload.get("workspaceRoot").is_none() {
+        WorkspaceKind::Scratch
+    } else {
+        WorkspaceKind::Selected
+    };
     attach_session(
         host,
         data_dir,
@@ -145,7 +150,35 @@ pub fn attach_chat(
         chat_session_id,
         client_kind,
         entries_window,
+        kind,
     )
+}
+
+/// The workspace record this attachment binds to: one row per
+/// (owner, root), created on first sight. The pipe's machine identity
+/// owns records under the empty owner, like every other host-scoped row.
+fn stamp_workspace(
+    data_dir: &std::path::Path,
+    state: &DispatchState,
+    root: Option<&str>,
+    kind: WorkspaceKind,
+) -> Result<WorkspaceView, String> {
+    let root = root.ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+    let record = crate::WorkspaceStore::new(data_dir)
+        .upsert(
+            state.user(),
+            ExecutionHost::Client,
+            kind,
+            root,
+            crate::auth::now_ms(),
+        )
+        .map_err(|error| error.to_string())?;
+    Ok(WorkspaceView {
+        id: record.id,
+        host: record.host,
+        kind: record.kind,
+        root: record.root,
+    })
 }
 
 /// The tail every attach variant shares (L3451-3472): open the record,
@@ -160,10 +193,27 @@ fn attach_session(
     session_id: String,
     client_kind: LocalClientKind,
     entries_window: Option<i64>,
+    kind: WorkspaceKind,
 ) -> Result<Value, String> {
-    let Some(view) = load_view(data_dir, &session_id) else {
+    let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
+
+    // Bind the attachment to its workspace record: one row per
+    // (owner, root), stamped before the snapshot so the answer and the
+    // disk carry the same id.
+    let effective_root = super::session_write::chat_workspace_root(host, &view);
+    let workspace = stamp_workspace(data_dir, state, effective_root.as_deref(), kind)?;
+    view.meta.workspace_id = Some(workspace.id.clone());
+    crate::state::update_session(data_dir, &session_id, true, |record| {
+        if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
+            return Ok(false);
+        }
+        record.meta.workspace_id = Some(workspace.id.clone());
+        Ok(true)
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
 
     state.current_session = Some(session_id.clone());
     state.client_kind = Some(match client_kind {
@@ -194,9 +244,7 @@ fn attach_session(
         snapshot: snapshot.clone(),
         runtime: runtime.clone(),
         saved_sessions,
-        // Filled with the session's workspace record in the selection
-        // flow; absent until then (the wire field is optional).
-        workspace: None,
+        workspace: Some(workspace),
     };
     if let Some(sink) = state.sink.clone() {
         let baseline = crate::agent::events::PublishSnapshot {
@@ -293,7 +341,12 @@ fn attach_non_chat(
         draft.meta.workspace_root = scope_root.clone();
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
-        return attach_session(host, data_dir, state, id, client_kind, entries_window);
+        let kind = if scope_root.is_some() {
+            WorkspaceKind::Selected
+        } else {
+            WorkspaceKind::Scratch
+        };
+        return attach_session(host, data_dir, state, id, client_kind, entries_window, kind);
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
     // then the workspace compare — a passing lookup opens the schedule's
@@ -342,6 +395,7 @@ fn attach_non_chat(
             session_id,
             client_kind,
             entries_window,
+            WorkspaceKind::Selected,
         );
     }
     // The selection gate guarantees one of the four names — this is the

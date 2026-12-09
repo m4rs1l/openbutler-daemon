@@ -263,6 +263,26 @@ struct CollectedCall {
 }
 
 impl TurnRunner {
+    /// The execution host bound to this session's workspace record; the
+    /// client default until a record exists (selection stamps one).
+    fn workspace_host(&self) -> ExecutionHost {
+        let Some(path) = crate::state::record_path(&self.data_root, &self.session_id) else {
+            return ExecutionHost::Client;
+        };
+        let Some(view) = crate::state::read_session_view(&path, &self.session_id) else {
+            return ExecutionHost::Client;
+        };
+        let Some(workspace_id) = view.meta.workspace_id else {
+            return ExecutionHost::Client;
+        };
+        crate::store::workspaces::WorkspaceStore::new(&self.data_root)
+            .get(&workspace_id)
+            .ok()
+            .flatten()
+            .map(|record| record.host)
+            .unwrap_or(ExecutionHost::Client)
+    }
+
     /// Opens an existing session record for turns (bounded, id-verified
     /// read). The door is shared: every session of the host rides one
     /// sidecar process.
@@ -590,10 +610,7 @@ impl TurnRunner {
                         tool_call.arguments.clone(),
                         request.approval_mode,
                         tool_workspace.clone(),
-                        // No workspace record is bound to this session
-                        // yet; the selection flow (task 6) switches this
-                        // to the record's host.
-                        ExecutionHost::Client,
+                        self.workspace_host(),
                         crate::config::scratch_root(),
                         self.data_root.clone(),
                         self.session_id.clone(),
@@ -884,8 +901,7 @@ impl TurnRunner {
                 call.arguments.clone(),
                 request.approval_mode,
                 workspace.to_path_buf(),
-                // See the other call site: bound in task 6.
-                ExecutionHost::Client,
+                self.workspace_host(),
                 crate::config::scratch_root(),
                 self.data_root.clone(),
                 self.session_id.clone(),
