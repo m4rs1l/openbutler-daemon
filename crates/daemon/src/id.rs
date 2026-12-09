@@ -96,6 +96,12 @@ pub const DEVICE: Kind = Kind {
     alphabet: CROCKFORD,
     len: 9,
 };
+/// A workspace record an attachment binds to.
+pub const WORKSPACE: Kind = Kind {
+    prefix: "wsk",
+    alphabet: CROCKFORD,
+    len: 9,
+};
 /// A schedule definition.
 pub const SCHEDULE: Kind = Kind {
     prefix: "sch",
@@ -140,8 +146,8 @@ pub const USER: Kind = Kind {
 };
 
 /// Every registered kind, for the invariants below.
-pub const ALL: [Kind; 10] = [
-    SESSION, LOG, DEVICE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT, NOTIF, USER,
+pub const ALL: [Kind; 11] = [
+    SESSION, LOG, DEVICE, WORKSPACE, SCHEDULE, ATTACHMENT, APPROVAL, QUESTION, EVENT, NOTIF, USER,
 ];
 
 #[cfg(test)]

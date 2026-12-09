@@ -182,6 +182,15 @@ pub fn schema_sql() -> String {
         );
         CREATE INDEX IF NOT EXISTS device_sessions_expiry_idx
             ON device_sessions(expires_at_ms);
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            host TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            root TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            UNIQUE(owner, root)
+        );
         CREATE TABLE IF NOT EXISTS openbutler_usage (
             id TEXT PRIMARY KEY,
             at_ms INTEGER NOT NULL,

@@ -13,3 +13,4 @@ pub(crate) mod review;
 pub(crate) mod schedules;
 pub(crate) mod sessions;
 pub(crate) mod users;
+pub(crate) mod workspaces;

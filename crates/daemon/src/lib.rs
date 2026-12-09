@@ -37,3 +37,5 @@ pub mod team;
 pub mod tool_runtime;
 pub mod tools;
 pub mod update;
+
+pub use store::workspaces::{WorkspaceRecord, WorkspaceStore};
