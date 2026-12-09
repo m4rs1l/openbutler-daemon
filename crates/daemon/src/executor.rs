@@ -90,3 +90,33 @@ pub fn registry() -> &'static OriginRegistry {
     static REGISTRY: OnceLock<OriginRegistry> = OnceLock::new();
     REGISTRY.get_or_init(OriginRegistry::default)
 }
+
+/// Where a call with this workspace origin runs (spec: remote client
+/// executor, faz8a task 4).
+#[derive(Debug)]
+pub enum RouteDecision {
+    /// This daemon's own machine — or a legacy record with no origin.
+    Local,
+    /// A subscribed origin's live pump.
+    Remote(OriginHandle),
+    /// The origin is known but no executor answered: the caller
+    /// produces the pinned missing-origin sentence.
+    Offline,
+}
+
+/// Picks the backend for a workspace origin. Pure: registry reads
+/// only — the daemon's own machine and the empty origins legacy
+/// records carry never route remote.
+pub fn route_origin(
+    origin: &str,
+    daemon_origin: &str,
+    executors: &OriginRegistry,
+) -> RouteDecision {
+    if origin.is_empty() || origin == daemon_origin {
+        return RouteDecision::Local;
+    }
+    match executors.get(origin) {
+        Some(handle) => RouteDecision::Remote(handle),
+        None => RouteDecision::Offline,
+    }
+}

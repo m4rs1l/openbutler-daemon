@@ -278,7 +278,7 @@ const NO_WORKSPACE_SENTENCE: &str =
 fn sandbox_default(
     data_root: &std::path::Path,
     session_id: &str,
-) -> Result<(ExecutionHost, String), String> {
+) -> Result<(ExecutionHost, String, String), String> {
     if crate::sandbox::InstallShape::read(data_root) != Some(crate::sandbox::InstallShape::Docker) {
         return Err(NO_WORKSPACE_SENTENCE.to_owned());
     }
@@ -286,7 +286,9 @@ fn sandbox_default(
     if owner.is_empty() {
         return Err(NO_WORKSPACE_SENTENCE.to_owned());
     }
-    Ok((ExecutionHost::Container, owner))
+    // No record means no machine affinity: the empty origin keeps the
+    // call on this daemon's own backend (route_origin's local branch).
+    Ok((ExecutionHost::Container, owner, String::new()))
 }
 
 /// The execution host bound to a session's workspace record — the
@@ -297,7 +299,7 @@ fn sandbox_default(
 fn workspace_host_for(
     data_root: &std::path::Path,
     session_id: &str,
-) -> Result<(ExecutionHost, String), String> {
+) -> Result<(ExecutionHost, String, String), String> {
     let Some(path) = crate::state::record_path(data_root, session_id) else {
         return sandbox_default(data_root, session_id);
     };
@@ -318,14 +320,16 @@ fn workspace_host_for(
         return sandbox_default(data_root, session_id);
     }
     // The owner travels with the host: the container backend names the
-    // account's own sandbox from it (never a guess at call time).
-    Ok((record.host, record.owner))
+    // account's own sandbox from it (never a guess at call time). The
+    // origin travels with both: the router picks the backend machine
+    // from it (spec: remote client executor).
+    Ok((record.host, record.owner, record.origin))
 }
 
 impl TurnRunner {
     /// The execution host bound to this session's workspace record; the
     /// client default until a record exists (selection stamps one).
-    fn workspace_binding(&self) -> Result<(ExecutionHost, String), String> {
+    fn workspace_binding(&self) -> Result<(ExecutionHost, String, String), String> {
         workspace_host_for(&self.data_root, &self.session_id)
     }
 
@@ -668,7 +672,7 @@ impl TurnRunner {
                         // closed: refuse before the proposal instead of
                         // running the call on a less contained host.
                         Err(message) => (json!({ "status": "error", "error": message }), false),
-                        Ok((workspace_host, owner)) => match ToolCallContext::with_ask(
+                        Ok((workspace_host, owner, origin)) => match ToolCallContext::with_ask(
                             tool_call.arguments.clone(),
                             request.approval_mode,
                             tool_workspace.clone(),
@@ -690,6 +694,9 @@ impl TurnRunner {
                                 // container backend names this account's
                                 // sandbox from it.
                                 let context = context.with_account(owner.clone());
+                                // The machine this workspace lives on: the
+                                // router picks local versus remote from it.
+                                let context = context.with_origin(origin);
                                 // The outside whitelist rides the call from the
                                 // turn's settings copy (the exception list for
                                 // the outside layer - it never carries the
@@ -1015,7 +1022,7 @@ impl TurnRunner {
             else {
                 continue;
             };
-            let Ok((workspace_host, owner)) = self.workspace_binding() else {
+            let Ok((workspace_host, owner, origin)) = self.workspace_binding() else {
                 // Fail closed: a bound session whose record cannot be
                 // read gets no auto-review probe on a guessed host.
                 continue;
@@ -1034,6 +1041,7 @@ impl TurnRunner {
                 continue;
             };
             let context = context.with_stop(Some(Arc::clone(&self.stop)));
+            let context = context.with_origin(origin);
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
                 continue;
             };
@@ -1803,7 +1811,7 @@ mod workspace_host_tests {
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00001");
         InstallShape::Docker.write(&dir).expect("marker");
 
-        let (host, owner) = workspace_host_for(&dir, sid).expect("the sandbox default");
+        let (host, owner, _origin) = workspace_host_for(&dir, sid).expect("the sandbox default");
         assert_eq!(host, ExecutionHost::Container);
         assert_eq!(owner, "usr-OWNER00001");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1862,7 +1870,8 @@ mod workspace_host_tests {
         InstallShape::Docker.write(&dir).expect("marker");
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00002");
 
-        let (host, owner) = workspace_host_for(&dir, sid).expect("the stale record is inert");
+        let (host, owner, _origin) =
+            workspace_host_for(&dir, sid).expect("the stale record is inert");
         assert_eq!(host, ExecutionHost::Container);
         assert_eq!(owner, "usr-OWNER00002");
         let _ = std::fs::remove_dir_all(&dir);

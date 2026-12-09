@@ -91,6 +91,11 @@ pub struct ToolCallContext {
     /// the account's own sandbox from it. Empty for local calls with no
     /// signed-in owner (the machine's own sessions).
     pub account_id: String,
+    /// The machine this workspace's files live on — the record's
+    /// origin, empty when the session has no record. The router reads
+    /// it to pick the backend; an empty origin stays local (legacy
+    /// records are machine-local).
+    pub origin: String,
     /// The outside whitelist (settings `trustedPaths`): paths an
     /// outside command may touch without asking. The exception list
     /// only - it never turns a refusal into a run.
@@ -167,6 +172,7 @@ impl ToolCallContext {
             data_dir,
             session_id,
             account_id: String::new(),
+            origin: String::new(),
             trusted_paths: Vec::new(),
             command_shell,
             ask,
@@ -185,6 +191,14 @@ impl ToolCallContext {
     /// without an owner keep the empty default from `new`.
     pub fn with_account(mut self, account_id: impl Into<String>) -> Self {
         self.account_id = account_id.into();
+        self
+    }
+
+    /// The workspace record's origin machine for this call: the router
+    /// reads it to pick the backend (a subscribed remote pump versus
+    /// the local one). No record keeps the empty default from `new`.
+    pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
+        self.origin = origin.into();
         self
     }
 
