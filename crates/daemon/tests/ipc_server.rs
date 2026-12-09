@@ -246,6 +246,91 @@ async fn the_pipe_admits_a_login_opening_frame() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
+/// A second sign-in from the same device is refused with the remedy
+/// instead of minting a duplicate session: the stored-session loop
+/// stays one session per device, a different device still signs in,
+/// and a sign-out frees the device again.
+#[tokio::test]
+async fn a_repeat_sign_in_on_the_same_device_is_refused() {
+    let data_dir = temp_data_dir("ipc-repeat-login");
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+
+    let login = |device: &'static str| {
+        let endpoint = endpoint.clone();
+        async move {
+            let mut client = client::connect(&endpoint).await;
+            let response: Value = request(
+                &mut client,
+                &format!(
+                    r#"{{"version":{},"id":"t-login","action":"login","username":"owner","password":"correct horse battery","device":"{}"}}"#,
+                    DAEMON_PROTOCOL_VERSION, device
+                ),
+            )
+            .await;
+            serde_json::from_value::<DaemonResponse>(response).unwrap()
+        }
+    };
+
+    // The first sign-in on this device succeeds.
+    let first = login("local").await;
+    let DaemonResponse::Success { result, .. } = first else {
+        panic!("the first sign-in must succeed, got: {first:?}");
+    };
+    let token = result["token"].as_str().expect("the token").to_owned();
+
+    // The same device again: refused with the remedy, no second session.
+    let again = login("local").await;
+    let DaemonResponse::Failure { error, .. } = again else {
+        panic!("a repeat sign-in must be refused, got: {again:?}");
+    };
+    assert_eq!(
+        error,
+        "Already signed in on that device; sign out first (openbutler logout)."
+    );
+
+    // A different device signs in: multi-device is untouched.
+    let other = login("laptop").await;
+    assert!(matches!(other, DaemonResponse::Success { .. }), "{other:?}");
+
+    // Signing out through the session itself frees the device for the
+    // next sign-in.
+    let mut signed = client::connect(&endpoint).await;
+    let authed: Value = request(
+        &mut signed,
+        &format!(
+            r#"{{"version":{},"id":"t-auth","action":"auth","token":"{}"}}"#,
+            DAEMON_PROTOCOL_VERSION, token
+        ),
+    )
+    .await;
+    assert_eq!(authed["ok"], Value::Bool(true), "auth: {authed}");
+    let logout: Value = request(
+        &mut signed,
+        r#"{"version":2,"id":"t-out","action":"auth.logout"}"#,
+    )
+    .await;
+    assert_eq!(logout["ok"], Value::Bool(true), "logout: {logout}");
+    let after = login("local").await;
+    assert!(matches!(after, DaemonResponse::Success { .. }), "{after:?}");
+
+    host.request_shutdown();
+    served
+        .await
+        .expect("server must stop")
+        .expect("server must stop cleanly");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 /// The stored-session loop on the pipe: a sign-in on one connection
 /// mints the token, and the next connection presents it as its
 /// opening frame - admitted the same way the remote door admits it,

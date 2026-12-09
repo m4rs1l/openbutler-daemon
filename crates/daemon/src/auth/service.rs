@@ -25,6 +25,7 @@ pub enum LoginFailure {
     Failed,
     NoAccount,
     TooMany,
+    AlreadySignedIn,
     Internal,
 }
 
@@ -35,6 +36,7 @@ impl LoginFailure {
             Self::Invalid | Self::Failed => LOGIN_FAILED,
             Self::NoAccount => NO_ACCOUNT,
             Self::TooMany => TOO_MANY_DEVICES,
+            Self::AlreadySignedIn => openbutler_protocol::auth::ALREADY_SIGNED_IN,
             Self::Internal => "Sign-in is temporarily unavailable. Retry shortly.",
         }
     }
@@ -73,13 +75,25 @@ impl AuthService {
         let device = device_label(&json!({ "device": device }));
         let result = tokio::task::spawn_blocking(move || {
             match UserStore::new(&data_dir).verify(&username, &password) {
-                Ok(Some(user_id)) => SessionStore::new(&data_dir)
-                    .mint(&user_id, &device, now)
-                    .map_err(|error| match error {
-                        AuthError::TooManySessions => LoginFailure::TooMany,
-                        AuthError::NoAccount => LoginFailure::NoAccount,
-                        _ => LoginFailure::Internal,
-                    }),
+                Ok(Some(user_id)) => {
+                    let store = SessionStore::new(&data_dir);
+                    // One session per device: a repeat sign-in from a
+                    // device that still holds a live session is refused
+                    // with the remedy instead of minting a duplicate.
+                    if store
+                        .has_active(&user_id, &device, now)
+                        .map_err(|_| LoginFailure::Internal)?
+                    {
+                        return Err(LoginFailure::AlreadySignedIn);
+                    }
+                    store
+                        .mint(&user_id, &device, now)
+                        .map_err(|error| match error {
+                            AuthError::TooManySessions => LoginFailure::TooMany,
+                            AuthError::NoAccount => LoginFailure::NoAccount,
+                            _ => LoginFailure::Internal,
+                        })
+                }
                 Ok(None) => Err(LoginFailure::Failed),
                 Err(AuthError::NoAccount) => Err(LoginFailure::NoAccount),
                 Err(_) => Err(LoginFailure::Internal),

@@ -60,6 +60,21 @@ impl SessionStore {
         }
     }
 
+    /// Whether this device already holds a live session for the account:
+    /// the repeat sign-in check. Expired rows never count.
+    pub fn has_active(&self, user_id: &str, device: &str, now_ms: u64) -> Result<bool, AuthError> {
+        let connection = self.open()?;
+        let active: i64 = connection
+            .query_row(
+                "SELECT COUNT(*) FROM device_sessions
+                 WHERE user_id = ?1 AND device = ?2 AND expires_at_ms > ?3",
+                rusqlite::params![user_id, device, self.db_timestamp(now_ms)?],
+                |row| row.get(0),
+            )
+            .map_err(|error| self.database_error(error))?;
+        Ok(active > 0)
+    }
+
     /// Mints a session, pruning expired records inside the same transaction.
     pub fn mint(
         &self,

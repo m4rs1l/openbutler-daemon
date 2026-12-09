@@ -28,7 +28,9 @@ use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use openbutler_protocol::auth::{LOGIN_THROTTLED, NO_ACCOUNT, SESSION_REFUSED, TOO_MANY_DEVICES};
+use openbutler_protocol::auth::{
+    ALREADY_SIGNED_IN, LOGIN_THROTTLED, NO_ACCOUNT, SESSION_REFUSED, TOO_MANY_DEVICES,
+};
 use openbutler_protocol::{DaemonRequest, DaemonResponse, MAX_DAEMON_FRAME_BYTES};
 use serde_json::{Value, json};
 
@@ -231,6 +233,9 @@ async fn login(State(state): State<AppState>, body: Bytes) -> Response {
         }
         Err(crate::auth::LoginFailure::TooMany) => {
             json_error(StatusCode::CONFLICT, TOO_MANY_DEVICES)
+        }
+        Err(crate::auth::LoginFailure::AlreadySignedIn) => {
+            json_error(StatusCode::CONFLICT, ALREADY_SIGNED_IN)
         }
         Err(crate::auth::LoginFailure::NoAccount) => {
             json_error(StatusCode::UNAUTHORIZED, NO_ACCOUNT)
