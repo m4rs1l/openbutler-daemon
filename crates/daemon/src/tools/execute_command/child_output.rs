@@ -1,8 +1,8 @@
 //! What a child process wrote, read back as text.
 //!
 //! Two ways a Windows child's output arrives wrong at a UTF-8 reader:
-//! the locale encoding (Turkish Windows: cp1254, where `ı` is the
-//! single byte `0xFD` - invalid UTF-8) and a multibyte character split
+//! the locale encoding (Turkish Windows: cp1254, where the dotless i is
+//! the single byte `0xFD` - invalid UTF-8) and a multibyte character split
 //! across two pipe reads. The decoder answers both: UTF-8 first with
 //! the incomplete tail carried to the next chunk, and a fallback to
 //! the system ANSI code page the moment a sequence is invalid - the
@@ -119,14 +119,14 @@ fn system_code_page() -> u16 {
 mod tests {
     use super::*;
 
-    /// A Turkish Windows child writes cp1254 on the pipe (`ı` is the
-    /// single byte `0xFD`, invalid UTF-8); the stream must read back
+    /// A Turkish Windows child writes cp1254 on the pipe (the dotless i
+    /// is the single byte `0xFD`, invalid UTF-8); the stream must read back
     /// as the text the child meant, never as replacement characters.
     #[test]
     fn a_child_that_wrote_its_ansi_code_page_decodes_back() {
         let mut decoder = ChildOutput::with_code_page(1254);
         let text = decoder.push(b"Girilen say\xFDlar: [2, 7]\r\n") + &decoder.finish();
-        assert_eq!(text, "Girilen sayılar: [2, 7]\r\n");
+        assert_eq!(text, "Girilen say\u{131}lar: [2, 7]\r\n");
     }
 
     /// Once the stream has shown itself ANSI, every later read follows
@@ -136,7 +136,7 @@ mod tests {
         let mut decoder = ChildOutput::with_code_page(1254);
         let first = decoder.push(b"asal say\xFD: ");
         let second = decoder.push(b"97\n");
-        assert_eq!(first + &second + &decoder.finish(), "asal sayı: 97\n");
+        assert_eq!(first + &second + &decoder.finish(), "asal say\u{131}: 97\n");
     }
 
     /// A multibyte UTF-8 character split across two pipe reads must
@@ -144,17 +144,17 @@ mod tests {
     #[test]
     fn a_character_split_across_reads_survives() {
         let mut decoder = ChildOutput::with_code_page(65001);
-        let bytes = "ağ".as_bytes(); // a + the two bytes of ğ
-        let first = decoder.push(&bytes[..2]); // cuts ğ in half
+        let bytes = "a\u{11f}".as_bytes(); // a + the two bytes of U+011F
+        let first = decoder.push(&bytes[..2]); // cuts that pair in half
         let second = decoder.push(&bytes[2..]);
-        assert_eq!(first + &second + &decoder.finish(), "ağ");
+        assert_eq!(first + &second + &decoder.finish(), "a\u{11f}");
     }
 
     /// Plain UTF-8 passes through untouched.
     #[test]
     fn utf8_streams_are_untouched() {
         let mut decoder = ChildOutput::with_code_page(65001);
-        let text = decoder.push("Sayılar: [3]".as_bytes()) + &decoder.finish();
-        assert_eq!(text, "Sayılar: [3]");
+        let text = decoder.push("Say\u{131}lar: [3]".as_bytes()) + &decoder.finish();
+        assert_eq!(text, "Say\u{131}lar: [3]");
     }
 }
