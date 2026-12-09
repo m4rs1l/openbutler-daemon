@@ -50,6 +50,38 @@ fn an_empty_list_matches_nothing() {
     assert!(!is_whitelisted(Path::new("/"), &entries));
 }
 
+/// The write door's validation: absolute non-empty entries, null
+/// clears, and every wrong shape refuses by naming the field.
+#[test]
+fn the_write_door_validates_the_list() {
+    use openbutler_daemon::settings::trusted_paths::parse_paths;
+    use serde_json::json;
+
+    let good = json!({ "paths": ["/home/u/project", "/var/data"] });
+    let map = good.as_object().unwrap().clone();
+    assert_eq!(
+        parse_paths(&map).expect("valid list"),
+        vec!["/home/u/project".to_owned(), "/var/data".to_owned()]
+    );
+
+    let cleared = json!({ "paths": null });
+    assert_eq!(
+        parse_paths(cleared.as_object().unwrap()).expect("null clears"),
+        Vec::<String>::new()
+    );
+
+    for (bad, expected) in [
+        (json!({}), "paths must be a list"),
+        (json!({ "paths": "/home/u" }), "paths must be a list"),
+        (json!({ "paths": ["/ok", ""] }), "non-empty"),
+        (json!({ "paths": ["relative/path"] }), "absolute"),
+        (json!({ "paths": [42] }), "paths must be a list"),
+    ] {
+        let error = parse_paths(bad.as_object().unwrap()).expect_err("refused");
+        assert!(error.contains(expected), "{error} (wanted {expected})");
+    }
+}
+
 /// The gate reads the whitelist only for an outside shell call, and
 /// only to skip the prompt: a refusal (State) and a foreign path still
 /// ask, and an empty list is today's behaviour byte-for-byte.
