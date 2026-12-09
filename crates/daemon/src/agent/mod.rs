@@ -511,7 +511,7 @@ impl TurnRunner {
             .unwrap_or_else(|| {
                 // No selection: the turn runs in the sandbox, so the
                 // tools describe the container's root; a sandboxless
-                // install refuses every call at the binding gate.
+                // install gets no catalog at all (the branch below).
                 if crate::sandbox::InstallShape::read(&self.data_root)
                     .is_some_and(|shape| shape.has_container())
                 {
@@ -524,24 +524,37 @@ impl TurnRunner {
         // denotation suffix and the timeout field). Built once per turn
         // from the turn's workspace and shell — the batch loop resolves
         // names per call from the same catalog.
-        call.tools = [
-            "execute_command",
-            "question",
-            "file_read",
-            "file_write",
-            "file_edit",
-            "glob",
-            "grep",
-            "session_list",
-            "session_read",
-            "session_search",
-        ]
-        .iter()
-        .filter_map(|name| {
-            native_definition(name, &tool_workspace, request.command_shell.as_deref())
-        })
-        .filter_map(|definition| crate::tool_runtime::catalog::sidecar_tool(&definition).ok())
-        .collect();
+        //
+        // No workspace and no container means the agent has no tools at
+        // all: the natural absence, never a per-call refusal (owner
+        // rule, 2026-12-10). The batch loop below then sees no calls;
+        // a session that does have a context keeps the binding gate and
+        // its fail-closed sentences for a broken record.
+        let execution_context = request.workspace_root.is_some()
+            || crate::sandbox::InstallShape::read(&self.data_root)
+                .is_some_and(|shape| shape.has_container());
+        call.tools = if execution_context {
+            [
+                "execute_command",
+                "question",
+                "file_read",
+                "file_write",
+                "file_edit",
+                "glob",
+                "grep",
+                "session_list",
+                "session_read",
+                "session_search",
+            ]
+            .iter()
+            .filter_map(|name| {
+                native_definition(name, &tool_workspace, request.command_shell.as_deref())
+            })
+            .filter_map(|definition| crate::tool_runtime::catalog::sidecar_tool(&definition).ok())
+            .collect()
+        } else {
+            Vec::new()
+        };
         // One ledger row per model request (legacy `onStepUsage`): the
         // writer opens once per turn; a database that will not open means
         // no rows — the source's absent sink (`if (!sink) return`).

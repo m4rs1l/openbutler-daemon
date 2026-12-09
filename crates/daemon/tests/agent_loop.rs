@@ -3205,3 +3205,100 @@ async fn a_stop_during_the_review_drops_it_at_once() {
     );
     mock.gate.notify_one();
 }
+
+// --- the tool catalog: a natural absence, never a refusal ----------
+
+/// Seeds a session with no workspace at all (no binding, no root).
+fn seed_session_bare(root: &Path) {
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Bare session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "entries": [],
+  "conversation": []
+}}"#
+    );
+    let record = parse_record(&json).expect("bare record parses");
+    match save_session(root, &record, true).expect("bare save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+}
+
+/// Seeds a bound session that also carries the root string the turn
+/// request reads (production stamps both together at attach).
+fn seed_session_with_root(root: &Path) {
+    seed_session(root);
+    let mut record = saved(root);
+    record.meta.workspace_root = Some("/seed/workspace".to_owned());
+    match save_session(root, &record, true).expect("root save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("the root write lands"),
+    }
+}
+
+#[tokio::test]
+async fn a_turn_without_a_workspace_or_container_carries_no_tools() {
+    // Owner rule (2026-12-10): no workspace and no container means the
+    // agent has no tools - the natural absence, not a per-call error.
+    let root = temp_root("no-tools");
+    seed_session_bare(&root);
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    let runner = TurnRunner::open(&root, SESSION_ID, door, std::sync::Weak::new())
+        .await
+        .expect("open");
+
+    let req = request("basic", addr, UserEntrySource::Terminal);
+    let turn = runner.send(req).await.expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let body = mock.bodies.lock().unwrap()[0].clone();
+    let parsed: Value = serde_json::from_str(&body).expect("request body is JSON");
+    let has_tools = parsed
+        .get("tools")
+        .and_then(Value::as_array)
+        .is_some_and(|tools| !tools.is_empty());
+    assert!(
+        !has_tools,
+        "no workspace, no container: the model gets no tools: {body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+#[tokio::test]
+async fn a_turn_with_a_workspace_carries_the_tool_catalog() {
+    let root = temp_root("with-tools");
+    seed_session_with_root(&root);
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    let runner = TurnRunner::open(&root, SESSION_ID, door, std::sync::Weak::new())
+        .await
+        .expect("open");
+
+    let mut req = request("basic", addr, UserEntrySource::Terminal);
+    req.workspace_root = Some("/seed/workspace".to_owned());
+    let turn = runner.send(req).await.expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let body = mock.bodies.lock().unwrap()[0].clone();
+    let parsed: Value = serde_json::from_str(&body).expect("request body is JSON");
+    let tools = parsed
+        .get("tools")
+        .and_then(Value::as_array)
+        .unwrap_or_else(|| panic!("a workspace turn carries tools: {body}"));
+    assert!(
+        tools
+            .iter()
+            .any(|tool| tool["function"]["name"] == "execute_command"),
+        "the catalog reaches the provider: {body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}
