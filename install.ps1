@@ -4,7 +4,11 @@
 
 .DESCRIPTION
   irm https://raw.githubusercontent.com/m4rs1l/openbutler-daemon/main/install.ps1 -OutFile $env:TEMP\openbutlerd-install.ps1
-  & $env:TEMP\openbutlerd-install.ps1 [-Version <x.y.z>] [-Prefix <dir>] [-NoModifyPath] [-Quiet]
+  & $env:TEMP\openbutlerd-install.ps1 [-Version <x.y.z>] [-Prefix <dir>] [-NoModifyPath] [-Quiet] [-Shape <docker|native>]
+
+  The boundary shape (docker / native sandbox / approval gate) is
+  detected automatically and recorded once in
+  <data-dir>\install-shape; -Shape only overrides that choice.
 
   The archive carries the daemon, the bundled sidecar and the Node runtime it
   runs on; all three land beside the binary, which is where the daemon looks for
@@ -15,7 +19,9 @@ param(
     [string]$Version = "",
     [string]$Prefix = "",
     [switch]$NoModifyPath,
-    [switch]$Quiet
+    [switch]$Quiet,
+    [ValidateSet("", "docker", "native")]
+    [string]$Shape = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -151,6 +157,41 @@ try {
     }
 
     Say "$App $Version installed at $(Join-Path $Bin "$App.exe")"
+
+    # The boundary shape, decided once here and never re-probed at call
+    # time: docker when the engine answers, else MXC's Windows build,
+    # else the approval gate. -Shape only overrides.
+    $dataDir = if ($env:OPENBUTLER_DATA_DIR) { $env:OPENBUTLER_DATA_DIR }
+               elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "openbutler-daemon" }
+               else { Join-Path $Root "data" }
+    if (-not $Shape) {
+        $dockerUp = $false
+        if (Get-Command docker -ErrorAction SilentlyContinue) {
+            try {
+                docker info *> $null
+                $dockerUp = ($LASTEXITCODE -eq 0)
+            } catch {
+                $dockerUp = $false
+            }
+        }
+        $build = [Environment]::OSVersion.Version.Build
+        if ($dockerUp) { $chosen = "docker" }
+        elseif ($build -ge 26100) { $chosen = "native" }
+        else { $chosen = "approval" }
+    } else {
+        $chosen = $Shape
+        if ($chosen -eq "docker" -and -not (Get-Command docker -ErrorAction SilentlyContinue)) {
+            Die "-Shape docker needs docker on this machine (not found on PATH)."
+        }
+    }
+    New-Item -ItemType Directory -Force -Path $dataDir | Out-Null
+    Set-Content -Path (Join-Path $dataDir "install-shape") -Value $chosen -NoNewline
+    switch ($chosen) {
+        "docker" { Say "Boundary: docker (account sandboxes run as containers)." }
+        "native" { Say "Boundary: OS-native sandbox (MXC)." }
+        "approval" { Say "Boundary: approval gate (no sandbox on this machine)." }
+    }
+
     if (-not $NoModifyPath) {
         Say "Restart the terminal so the updated PATH applies."
     }

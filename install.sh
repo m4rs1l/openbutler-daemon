@@ -8,6 +8,14 @@
 #   --prefix <dir>      install under this directory (default: ~/.openbutler)
 #   --no-modify-path    leave the shell profiles alone
 #   --quiet             no progress bar, no decoration
+#   --native            force the OS-native sandbox shape (default: auto)
+#   --docker            force the docker shape (default: auto)
+#
+# The boundary shape is chosen automatically (docker when the engine is
+# running, otherwise the platform's native sandbox, otherwise the
+# approval gate) and recorded once in <data-dir>/install-shape; the
+# daemon never re-probes at call time. The flags only override the
+# choice for advanced installs.
 #
 # The archive carries the daemon, the bundled sidecar and the Node runtime it
 # runs on; all three land beside the binary, which is where the daemon looks for
@@ -20,10 +28,12 @@ REPO="${OPENBUTLER_DAEMON_REPO:-m4rs1l/openbutler-daemon}"
 ROOT="${OPENBUTLER_INSTALL_DIR:-$HOME/.openbutler}"
 BIN="$ROOT/bin"
 MARKER="$ROOT/.installed-openbutlerd"
+DATA_DIR="${OPENBUTLER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/openbutler-daemon}"
 
 quiet=""
 modify_path="yes"
 requested_version=""
+forced_shape=""
 
 say() { [ -n "$quiet" ] || printf '%s\n' "$*"; }
 die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
@@ -31,9 +41,12 @@ die() { printf 'Error: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'EOF'
 Usage: install.sh [--version <x.y.z>] [--prefix <dir>] [--no-modify-path] [--quiet]
+                  [--native | --docker]
 
 Installs openbutlerd (with its sidecar and Node runtime) from this
-repository's releases.
+repository's releases. The boundary shape (docker / native sandbox /
+approval gate) is detected automatically; --native and --docker only
+override that choice.
 EOF
 }
 
@@ -57,6 +70,16 @@ while [ $# -gt 0 ]; do
       ;;
     --quiet)
       quiet="yes"
+      shift
+      ;;
+    --native)
+      [ -z "$forced_shape" ] || die "--native and --docker are mutually exclusive."
+      forced_shape="native"
+      shift
+      ;;
+    --docker)
+      [ -z "$forced_shape" ] || die "--native and --docker are mutually exclusive."
+      forced_shape="docker"
       shift
       ;;
     -h|--help)
@@ -213,6 +236,32 @@ if [ "$modify_path" = "yes" ]; then
 fi
 
 say "openbutlerd $version installed at $BIN/$APP"
+
+# The boundary shape, decided once here and never re-probed at call
+# time: docker when the engine answers, else the platform's native
+# sandbox, else the approval gate. The flags only override.
+if [ -z "$forced_shape" ]; then
+  if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+    shape="docker"
+  elif command -v bwrap >/dev/null 2>&1 || [ -x /usr/bin/sandbox-exec ]; then
+    shape="native"
+  else
+    shape="approval"
+  fi
+else
+  shape="$forced_shape"
+  if [ "$shape" = "docker" ] && ! command -v docker >/dev/null 2>&1; then
+    die "--docker needs docker on this machine (not found on PATH)."
+  fi
+fi
+mkdir -p "$DATA_DIR"
+printf '%s\n' "$shape" > "$DATA_DIR/install-shape"
+case "$shape" in
+  docker) say "Boundary: docker (account sandboxes run as containers)." ;;
+  native) say "Boundary: OS-native sandbox." ;;
+  approval) say "Boundary: approval gate (no sandbox on this machine)." ;;
+esac
+
 say "Use it right now with: $BIN/openbutlerd"
 if [ "$modify_path" = "yes" ]; then
   say "Open a new terminal (or source your profile) so openbutlerd is on PATH."

@@ -9,7 +9,9 @@
 
 pub mod client;
 pub mod native;
+pub mod shape;
 pub mod transport;
+pub use shape::InstallShape;
 pub use transport::{DockerTransport, UNAVAILABLE};
 
 use std::path::{Path, PathBuf};

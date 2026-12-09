@@ -8,6 +8,7 @@
 
 pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
+use crate::sandbox::InstallShape;
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 
 pub mod container;
@@ -18,10 +19,21 @@ pub use local::LocalBackend;
 /// The `host` property every tool schema carries. Injected once, in
 /// `catalog::sidecar_tool`, the same way the timeout field is — a tool
 /// that declares its own `host` is refused there.
+///
+/// The enum follows the install shape (spec: the install chooses the
+/// backend): only a docker install ever offers `container`, so a
+/// native or approval-gated install never shows an option it cannot
+/// honour — no runtime fallback, no usage-time surprise.
 pub fn host_property() -> serde_json::Value {
+    let shape = InstallShape::read(&crate::config::data_dir()).unwrap_or(InstallShape::Approval);
+    let hosts: &[&str] = if shape.has_container() {
+        &["client", "container"]
+    } else {
+        &["client"]
+    };
     serde_json::json!({
         "type": "string",
-        "enum": ["client", "container"],
+        "enum": hosts,
         "description": "Execution host for this call; defaults to this session's workspace host. Only 'container' may override."
     })
 }
@@ -117,24 +129,29 @@ pub fn resolve(host: ExecutionHost) -> Result<Box<dyn ToolBackend>, ExecutionErr
 }
 
 /// [`resolve`] with the call's account: the container backend names the
-/// account's own sandbox. An empty account keeps the refusal — a local
-/// session with no signed-in owner has no container to run in.
+/// account's own sandbox. The install shape decides - only a docker
+/// install carries a container boundary, so a native or approval
+/// install answers the fixed refusal instead of probing docker at call
+/// time.
 pub fn resolve_for(
     host: ExecutionHost,
     account_id: &str,
 ) -> Result<Box<dyn ToolBackend>, ExecutionError> {
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
-        ExecutionHost::Container if account_id.is_empty() => {
-            Err(ExecutionError::BackendUnavailable(host))
+        ExecutionHost::Container => {
+            let shape =
+                InstallShape::read(&crate::config::data_dir()).unwrap_or(InstallShape::Approval);
+            if !shape.has_container() || account_id.is_empty() {
+                return Err(ExecutionError::BackendUnavailable(host));
+            }
+            Ok(Box::new(
+                ContainerBackend::with_docker(account_id)
+                    .map_err(|_| ExecutionError::BackendUnavailable(host))?,
+            ))
         }
-        ExecutionHost::Container => Ok(Box::new(
-            ContainerBackend::with_docker(account_id)
-                .map_err(|_| ExecutionError::BackendUnavailable(ExecutionHost::Container))?,
-        )),
     }
 }
-
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]

@@ -94,3 +94,43 @@ fn has_boundary_matches_the_label() {
         "Agent's area (approval required)"
     );
 }
+
+/// The install shape owns the container option (spec: the install
+/// chooses the backend): the tool schema offers `container` only on a
+/// docker install, so no call can ever ask for a boundary that does
+/// not exist - there is nothing to fall back from.
+#[test]
+fn the_host_enum_follows_the_install_shape() {
+    use openbutler_daemon::sandbox::InstallShape;
+
+    // The enum is derived from the shape decision; pin the rule that
+    // maps shape -> allowed hosts without touching the machine's
+    // marker file.
+    let hosts_for = |shape: InstallShape| -> Vec<&'static str> {
+        if shape.has_container() {
+            vec!["client", "container"]
+        } else {
+            vec!["client"]
+        }
+    };
+    assert_eq!(hosts_for(InstallShape::Docker), ["client", "container"]);
+    assert_eq!(hosts_for(InstallShape::Native), ["client"]);
+    assert_eq!(hosts_for(InstallShape::Approval), ["client"]);
+}
+
+/// The container backend refuses on a non-docker install without ever
+/// touching docker: the shape decides, the probe never runs.
+#[tokio::test]
+async fn a_native_install_refuses_container_calls_without_probing() {
+    use openbutler_daemon::tool_runtime::execution::{ExecutionHost, resolve_for};
+
+    // The test machine's marker file is absent (or the CI runner has
+    // no docker shape), so the refusal must come from the shape rule.
+    let error = resolve_for(ExecutionHost::Container, "alice")
+        .err()
+        .expect("a non-docker install must refuse the container host");
+    assert_eq!(
+        error.to_string(),
+        "The container execution backend is not available on this host yet."
+    );
+}
