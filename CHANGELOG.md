@@ -41,6 +41,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The remote executor contract (faz 8a): the `job.*` wire frames
+  (`executor.subscribe`, `job.classify`, `job.offer`, `job.output`,
+  `job.result`, `job.cancel`) in `openbutler-protocol`, the workspace
+  record's `origin` stamp, the in-memory origin registry behind the
+  WebSocket door, and the router that sends a client call to a
+  subscribed origin's pump - classify folded into the gate, one offer,
+  streamed output, the terminal result, and the pinned
+  missing-origin sentence. The origin-side runner and reconnect /
+  resume land with the remaining faz 8 items (see
+  `docs/superpowers/specs/2026-12-09-remote-client-executor-design.md`).
+
 - The outside whitelist (`trustedPaths`, written through
   `settings.set-trusted-paths`): a shell call whose every outside
   target sits on the list skips the prompt. The exception list never
