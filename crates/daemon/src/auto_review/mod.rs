@@ -39,6 +39,11 @@ pub fn gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecis
         WorkspaceScope::Unknown => GateDecision::NeedsApproval {
             gate_reason: GateReason::UnknownScope,
         },
+        // The state set never reaches the policy judgement: it is not
+        // approvable in any mode.
+        WorkspaceScope::State => GateDecision::Refused {
+            message: crate::self_protected::REFUSAL.to_owned(),
+        },
         WorkspaceScope::Workspace => match policy::judge(definition.name, &context.input) {
             policy::Judgement::Proven => GateDecision::AutoApproved,
             // `manual-review` is the source's own reason for "a scope that
@@ -77,6 +82,9 @@ mod tests {
         fn unknown(_: &ToolCallContext) -> WorkspaceScope {
             WorkspaceScope::Unknown
         }
+        fn state(_: &ToolCallContext) -> WorkspaceScope {
+            WorkspaceScope::State
+        }
         fn execute(_: &ToolCallContext) -> ToolFuture {
             Box::pin(async { json!({}) })
         }
@@ -84,6 +92,7 @@ mod tests {
             WorkspaceScope::Workspace => workspace,
             WorkspaceScope::Outside => outside,
             WorkspaceScope::Unknown => unknown,
+            WorkspaceScope::State => state,
         };
         ToolDefinition {
             provider_id: "openbutler",

@@ -8,11 +8,15 @@ use std::path::{Path, PathBuf};
 
 /// Where a target sits relative to the trusted roots.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-/// Where a path sits relative to the trusted roots.
 pub enum WorkspaceScope {
     Workspace,
     Outside,
     Unknown,
+    /// The application's own data: its own answer, ahead of every root.
+    /// Never `Workspace` (a root must not launder the set) and never
+    /// merely `Outside` (the state set is not approvable) — callers
+    /// map it to the refusal sentence.
+    State,
 }
 
 /// `resolveThroughExistingParents`: lexical resolution that walks up
@@ -75,11 +79,16 @@ pub(crate) fn is_within(target: &Path, parent: &Path) -> bool {
 
 /// Classifies against every root the owner has already trusted: the
 /// turn's workspace and the agent's own scratch area. Any single match
-/// keeps the operation inside the approved boundary.
-pub fn classify_trusted_path(path: &Path, roots: &[PathBuf]) -> WorkspaceScope {
+/// keeps the operation inside the approved boundary — except the state
+/// set, which is checked first and answered on its own (spec:
+/// self-protected enforcement point 2): no root may launder it.
+pub fn classify_trusted_path(path: &Path, roots: &[PathBuf], data_dir: &Path) -> WorkspaceScope {
     let Some(target) = resolve_through_existing_parents(path) else {
         return WorkspaceScope::Unknown;
     };
+    if crate::self_protected::is_state_path_in(data_dir, &target) {
+        return WorkspaceScope::State;
+    }
     let mut resolved_any = false;
     for root in roots {
         let Some(resolved_root) = resolve_through_existing_parents(root) else {

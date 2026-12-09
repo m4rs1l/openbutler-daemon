@@ -117,14 +117,14 @@ pub fn resolve_command_directory(value: Option<&Value>, workspace_root: &Path) -
 /// command text itself against the trusted roots.
 pub fn command_scope(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> WorkspaceScope {
     let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
-    let cwd_scope = classify_trusted_path(cwd, &roots);
+    let cwd_scope = classify_trusted_path(cwd, &roots, &env.data_dir);
     if cwd_scope != WorkspaceScope::Workspace {
         return cwd_scope;
     }
     if command_changes_directory_outside_workspace(command, cwd, &roots) {
         return WorkspaceScope::Outside;
     }
-    if command_may_access_outside_workspace(command, cwd, &roots) {
+    if command_may_access_outside_workspace(command, cwd, &roots, &env.data_dir) {
         return WorkspaceScope::Outside;
     }
     WorkspaceScope::Workspace
@@ -204,7 +204,12 @@ fn command_changes_directory_outside_workspace(
     false
 }
 
-fn command_may_access_outside_workspace(command: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
+fn command_may_access_outside_workspace(
+    command: &str,
+    cwd: &Path,
+    roots: &[PathBuf],
+    data_dir: &Path,
+) -> bool {
     for pattern in install_regexes() {
         if pattern.is_match(command) {
             return true;
@@ -231,7 +236,7 @@ fn command_may_access_outside_workspace(command: &str, cwd: &Path, roots: &[Path
             } else {
                 cwd.join(candidate)
             };
-            if classify_trusted_path(&expanded, roots) != WorkspaceScope::Workspace {
+            if classify_trusted_path(&expanded, roots, data_dir) != WorkspaceScope::Workspace {
                 return true;
             }
         }
@@ -241,7 +246,7 @@ fn command_may_access_outside_workspace(command: &str, cwd: &Path, roots: &[Path
     // token pass sees everything else a shell would expand — an
     // embedded `..`, a variable prefix, a bare parent reference.
     for token in path_tokens(command) {
-        if token_is_outside(&token, cwd, roots) {
+        if token_is_outside(&token, cwd, roots, data_dir) {
             return true;
         }
     }
@@ -288,7 +293,7 @@ fn path_tokens(command: &str) -> Vec<String> {
 /// answer expands what a shell would expand first: `~` is the home,
 /// `$PWD` and `%CD%` are this directory, and any other variable is an
 /// unknown value that must not read as inside.
-fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
+fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -> bool {
     let token = token.trim();
     if token.is_empty() {
         return false;
@@ -323,7 +328,7 @@ fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf]) -> bool {
     // Collapse `.`/`..` first: the classifier's walk reads parents
     // lexically, and a `..` sitting in an intermediate segment would
     // otherwise make it give up as `Unknown`.
-    classify_trusted_path(&collapse(&joined), roots) != WorkspaceScope::Workspace
+    classify_trusted_path(&collapse(&joined), roots, data_dir) != WorkspaceScope::Workspace
 }
 
 /// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`

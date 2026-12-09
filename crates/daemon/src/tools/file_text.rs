@@ -95,7 +95,11 @@ pub fn target_scope(context: &ToolCallContext) -> WorkspaceScope {
         return WorkspaceScope::Unknown;
     }
     let target = resolve_file_path(source, &context.workspace_root);
-    classify_trusted_path(&target, std::slice::from_ref(&context.workspace_root))
+    classify_trusted_path(
+        &target,
+        std::slice::from_ref(&context.workspace_root),
+        &context.data_dir,
+    )
 }
 
 /// The scope of a search root: an absent path means the workspace root
@@ -109,7 +113,11 @@ pub fn search_scope(context: &ToolCallContext) -> WorkspaceScope {
         .filter(|value| !value.is_empty())
         .unwrap_or(".");
     let target = resolve_file_path(source, &context.workspace_root);
-    classify_trusted_path(&target, std::slice::from_ref(&context.workspace_root))
+    classify_trusted_path(
+        &target,
+        std::slice::from_ref(&context.workspace_root),
+        &context.data_dir,
+    )
 }
 
 /// True for the control bytes no text tool accepts: NUL through backspace,

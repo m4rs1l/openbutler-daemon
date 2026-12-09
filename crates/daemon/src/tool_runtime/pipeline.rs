@@ -264,7 +264,14 @@ impl GateReason {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum GateDecision {
     AutoApproved,
-    NeedsApproval { gate_reason: GateReason },
+    NeedsApproval {
+        gate_reason: GateReason,
+    },
+    /// The call is refused outright — no prompt, no policy, no run.
+    /// The state set answers this way: it is not approvable.
+    Refused {
+        message: String,
+    },
 }
 
 /// What the approval channel answered. Auto-approval passes `Approved`
@@ -300,6 +307,9 @@ fn scope_gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDec
         },
         WorkspaceScope::Unknown => GateDecision::NeedsApproval {
             gate_reason: GateReason::UnknownScope,
+        },
+        WorkspaceScope::State => GateDecision::Refused {
+            message: crate::self_protected::REFUSAL.to_owned(),
         },
     }
 }

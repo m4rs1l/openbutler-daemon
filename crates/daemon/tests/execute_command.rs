@@ -17,12 +17,22 @@ use openbutler_daemon::tools::execute_command::{
 use serde_json::Value;
 
 fn environment(workspace: &Path) -> ExecuteEnvironment {
+    // The data directory sits beside the workspace, never inside it:
+    // a root may never overlap the state set (attach refuses the
+    // overlap, and the classifier answers `State` for the set).
+    let name = workspace
+        .file_name()
+        .expect("workspace name")
+        .to_string_lossy()
+        .into_owned();
+    let data_dir = std::env::temp_dir().join(format!("{name}-data"));
+    let _ = std::fs::create_dir_all(&data_dir);
     ExecuteEnvironment {
         workspace_root: workspace.to_path_buf(),
         scratch_root: workspace.join("scratch"),
         command_shell: None,
         session_id: None,
-        data_dir: workspace.to_path_buf(),
+        data_dir,
         stop: None,
     }
 }
@@ -205,7 +215,7 @@ fn the_host_deadline_stops_the_whole_tree() {
 fn an_overflowing_command_spills_under_tool_output_and_spares_the_data_dir() {
     let dir = temp_data_dir("exec-spill-root");
     let env = environment(&dir);
-    let precious = dir.join("settings.yaml");
+    let precious = env.data_dir.join("settings.yaml");
     std::fs::write(&precious, "defaultProvider: keep-me\n").unwrap();
     let ten_days = std::time::Duration::from_secs(10 * 24 * 60 * 60);
     std::fs::File::options()
@@ -221,7 +231,7 @@ fn an_overflowing_command_spills_under_tool_output_and_spares_the_data_dir() {
     let spilled = std::path::PathBuf::from(value["spilledTo"].as_str().expect("a spill path"));
     assert_eq!(
         spilled.parent().unwrap(),
-        dir.join("tool-output"),
+        env.data_dir.join("tool-output"),
         "spill files live under tool-output, never in the data directory root"
     );
     assert!(
@@ -229,4 +239,5 @@ fn an_overflowing_command_spills_under_tool_output_and_spares_the_data_dir() {
         "the retention sweep must not touch files outside tool-output"
     );
     let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
 }

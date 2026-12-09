@@ -27,6 +27,19 @@ use serde_json::{Value, json};
 
 // --- fixtures ----------------------------------------------------------------
 
+/// The workspace beside the data directory: a root may never overlap
+/// the state set (attach refuses the overlap), so the loop tests keep
+/// the two apart exactly as a real attachment would.
+fn workspace_of(root: &Path) -> PathBuf {
+    let name = root
+        .file_name()
+        .expect("root name")
+        .to_string_lossy()
+        .into_owned();
+    let workspace = std::env::temp_dir().join(format!("{name}-ws"));
+    let _ = std::fs::create_dir_all(&workspace);
+    workspace
+}
 fn temp_root(tag: &str) -> PathBuf {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -960,7 +973,8 @@ async fn a_stop_mid_batch_keeps_the_finished_calls_and_pairs_the_interrupted_one
     );
 
     let mut req = request("batch_four", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     let worker = {
         let runner = Arc::clone(&runner);
         tokio::spawn(async move { runner.send(req).await })
@@ -1090,7 +1104,8 @@ async fn a_retryable_provider_failure_is_retried_with_one_notice_line() {
         .with_retry_delays(vec![0, 0]);
 
     let mut req = request("flaky", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     let turn = runner.send(req).await.expect("turn");
 
     assert_eq!(
@@ -1146,7 +1161,8 @@ async fn a_stop_during_a_running_command_ends_it_and_the_next_turn_sees_it() {
     );
 
     let mut req = request("long_command", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     let worker = {
         let runner = Arc::clone(&runner);
         tokio::spawn(async move { runner.send(req).await })
@@ -1463,7 +1479,8 @@ async fn the_batch_loop_executes_the_tool_and_pairs_both_messages() {
         .expect("open");
 
     let mut req = request("batch", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     let turn = runner.send(req).await.expect("turn");
     assert_eq!(
         turn.outcome,
@@ -1549,7 +1566,8 @@ async fn a_declined_tool_stops_after_pairing_the_denial_result() {
     // Workspace mode + a command that reaches outside the workspace: the
     // gate queues a manual approval, and the client declines it.
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_mode = ApprovalMode::Workspace;
     let runner = Arc::new(runner);
     let worker = {
@@ -1605,7 +1623,8 @@ async fn an_approved_queue_entry_runs_the_tool_and_continues_the_batch() {
     );
 
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_mode = ApprovalMode::Workspace;
     let worker = {
         let runner = Arc::clone(&runner);
@@ -1652,7 +1671,8 @@ async fn an_untouched_queue_times_out_with_both_source_sentences() {
         .expect("open");
 
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_mode = ApprovalMode::Workspace;
     // One second instead of the source's 120-second default.
     req.approval_timeout_seconds = Some(1);
@@ -2275,7 +2295,8 @@ async fn a_queued_approval_reaches_the_roster_before_the_decision() {
     let worker = {
         let runner = Arc::clone(&runner);
         let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
-        req.workspace_root = Some(root.display().to_string());
+        let workspace = workspace_of(&root);
+        req.workspace_root = Some(workspace.display().to_string());
         req.approval_mode = ApprovalMode::Workspace;
         tokio::spawn(async move { runner.send(req).await })
     };
@@ -2737,7 +2758,8 @@ async fn each_step_of_a_tool_turn_records_its_attempt() {
         .expect("open");
 
     let mut req = request("batch", addr, UserEntrySource::Terminal);
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     let turn = runner.send(req).await.expect("turn");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
 
@@ -2751,11 +2773,12 @@ async fn each_step_of_a_tool_turn_records_its_attempt() {
     );
     assert!(
         rows.iter()
-            .all(|row| row.workspace_root.as_deref() == Some(root.to_str().unwrap())),
+            .all(|row| row.workspace_root.as_deref() == Some(workspace.to_str().unwrap())),
         "the turn's workspace travels: {rows:?}"
     );
 
     let _ = std::fs::remove_dir_all(&root);
+    let _ = std::fs::remove_dir_all(&workspace);
 }
 
 #[derive(Debug)]
@@ -2936,7 +2959,8 @@ async fn auto_review_asks_the_reviewer_and_its_deny_stops_the_command() {
 
     let mut req = request("auto_review_deny", addr, UserEntrySource::Terminal);
     req.approval_mode = ApprovalMode::AutoReview;
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
     let turn = runner.send(req).await.expect("turn settles");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
@@ -3013,7 +3037,8 @@ async fn a_step_with_three_calls_spends_one_review() {
 
     let mut req = request("auto_review_step", addr, UserEntrySource::Terminal);
     req.approval_mode = ApprovalMode::AutoReview;
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
     let turn = runner.send(req).await.expect("turn settles");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
@@ -3073,7 +3098,8 @@ async fn a_stop_before_the_step_runs_spends_no_review() {
 
     let mut req = request("auto_review_stopped", addr, UserEntrySource::Terminal);
     req.approval_mode = ApprovalMode::AutoReview;
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
     let worker = {
         let runner = Arc::clone(&runner);
@@ -3130,7 +3156,8 @@ async fn a_stop_during_the_review_drops_it_at_once() {
 
     let mut req = request("auto_review_hold", addr, UserEntrySource::Terminal);
     req.approval_mode = ApprovalMode::AutoReview;
-    req.workspace_root = Some(root.display().to_string());
+    let workspace = workspace_of(&root);
+    req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
     let worker = {
         let runner = Arc::clone(&runner);

@@ -713,3 +713,57 @@ fn every_tool_schema_carries_the_host_property() {
         );
     }
 }
+
+// --- the self-protected scope -------------------------------------------------
+
+#[test]
+fn a_state_path_is_refused_not_approved() {
+    let data = temp_data_dir("pipeline-state");
+    let workspace = temp_data_dir("pipeline-state-ws");
+    let state_file = data.join("openbutler.db");
+    std::fs::write(&state_file, b"x").expect("state file");
+
+    // Even with the state directory itself trusted as a root, the state
+    // set is never `Workspace`: a root must not launder the set.
+    let roots = vec![workspace.clone(), data.clone()];
+    assert_eq!(
+        openbutler_daemon::tool_runtime::workspace_scope::classify_trusted_path(
+            &state_file,
+            &roots,
+            &data
+        ),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::State,
+        "the state set is its own answer, ahead of every root"
+    );
+
+    let mut tool = echo_tool();
+    // The gate's half of the contract: whatever the scope says, `State`
+    // refuses. (The classifier's half is the assertion above; the two
+    // together pin that a state path is refused, never asked about.)
+    tool.scope = |_| WorkspaceScope::State;
+
+    // Workspace mode: a refusal, never an approval prompt - the state
+    // set is not approvable.
+    let ctx = context(&workspace, ApprovalMode::Workspace);
+    match assess(&tool, &ctx) {
+        openbutler_daemon::tool_runtime::pipeline::GateDecision::Refused { message } => {
+            assert_eq!(
+                message,
+                openbutler_daemon::self_protected::REFUSAL,
+                "the verbatim sentence"
+            );
+        }
+        _ => panic!("a state path must be refused, not asked about"),
+    }
+
+    // Auto-review mode refuses the same way: no policy judgement runs
+    // on a path the application owns.
+    let ctx = context(&workspace, ApprovalMode::AutoReview);
+    match assess(&tool, &ctx) {
+        openbutler_daemon::tool_runtime::pipeline::GateDecision::Refused { .. } => {}
+        _ => panic!("auto-review must refuse state too"),
+    }
+
+    let _ = std::fs::remove_dir_all(&data);
+    let _ = std::fs::remove_dir_all(&workspace);
+}

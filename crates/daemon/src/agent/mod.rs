@@ -644,22 +644,43 @@ impl TurnRunner {
                                 // A stop pressed during the run reaches the tool:
                                 // a blocking command reads this flag and unwinds.
                                 let context = context.with_stop(Some(Arc::clone(&self.stop)));
-                                let approval = match assess(&definition, &context) {
-                                    GateDecision::AutoApproved => ApprovalOutcome::Approved,
-                                    GateDecision::NeedsApproval { gate_reason } => {
-                                        // auto-review could not prove this call safe: ask the
-                                        // reviewer. No reviewer, no answer, or an escalation
-                                        // falls through to the owner - never to a silent allow.
-                                        let fingerprint =
-                                            crate::auto_review::approvals::fingerprint(
-                                                definition.name,
-                                                &context.input,
-                                                &context.workspace_root.display().to_string(),
-                                            );
-                                        // `approve` is a retry, not a standing yes: the
-                                        // marker is taken here and gone next time.
-                                        let reviewed = if gate_reason == GateReason::ManualReview {
-                                            if crate::auto_review::approvals::consume_approval(
+                                // The state set is never approvable: refuse
+                                // before the proposal, the same
+                                // fail-before-the-pair shape as invalid host
+                                // metadata (no ledger row, no prompt).
+                                match assess(&definition, &context) {
+                                    GateDecision::Refused { message } => {
+                                        (json!({ "status": "error", "error": message }), false)
+                                    }
+                                    decision => {
+                                        let approval = match decision {
+                                            GateDecision::AutoApproved => ApprovalOutcome::Approved,
+                                            // The outer arm already took `Refused`;
+                                            // this one exists for exhaustiveness, and
+                                            // a decline is the safe fallback - the
+                                            // call does not run.
+                                            GateDecision::Refused { .. } => {
+                                                ApprovalOutcome::Declined
+                                            }
+                                            GateDecision::NeedsApproval { gate_reason } => {
+                                                // auto-review could not prove this call safe: ask the
+                                                // reviewer. No reviewer, no answer, or an escalation
+                                                // falls through to the owner - never to a silent allow.
+                                                let fingerprint =
+                                                    crate::auto_review::approvals::fingerprint(
+                                                        definition.name,
+                                                        &context.input,
+                                                        &context
+                                                            .workspace_root
+                                                            .display()
+                                                            .to_string(),
+                                                    );
+                                                // `approve` is a retry, not a standing yes: the
+                                                // marker is taken here and gone next time.
+                                                let reviewed = if gate_reason
+                                                    == GateReason::ManualReview
+                                                {
+                                                    if crate::auto_review::approvals::consume_approval(
                                                 &self.data_root,
                                                 &fingerprint,
                                             ) {
@@ -678,10 +699,10 @@ impl TurnRunner {
                                                 )
                                                 .await
                                             }
-                                        } else {
-                                            None
-                                        };
-                                        match reviewed {
+                                                } else {
+                                                    None
+                                                };
+                                                match reviewed {
                                             Some(crate::auto_review::reviewer::Answer::Allow) => {
                                                 ApprovalOutcome::Approved
                                             }
@@ -775,36 +796,39 @@ impl TurnRunner {
                                                 outcome
                                             }
                                         }
-                                    }
-                                };
-                                match ledger.as_mut() {
-                                    None => {
-                                        (proposal_failure("openbutler.db is unavailable"), true)
-                                    }
-                                    Some(writer) => {
-                                        let pending = run_tool_call(
-                                            &definition,
-                                            &context,
-                                            &tool_call.call_id,
-                                            None,
-                                            approval,
-                                            writer,
-                                        );
-                                        tokio::pin!(pending);
-                                        // The tool may queue a question while the
-                                        // turn holds `state`; the roster publish
-                                        // rides this select — a re-entrant call
-                                        // would deadlock on the state lock.
-                                        let call_outcome = loop {
-                                            tokio::select! {
-                                                biased;
-                                                outcome = &mut pending => break outcome,
-                                                _ = self.publish_notify.notified() => {
-                                                    self.publish_now(&state, Some(&turn_id), None, true);
-                                                }
                                             }
                                         };
-                                        (call_outcome.result, call_outcome.run_stopped)
+                                        match ledger.as_mut() {
+                                            None => (
+                                                proposal_failure("openbutler.db is unavailable"),
+                                                true,
+                                            ),
+                                            Some(writer) => {
+                                                let pending = run_tool_call(
+                                                    &definition,
+                                                    &context,
+                                                    &tool_call.call_id,
+                                                    None,
+                                                    approval,
+                                                    writer,
+                                                );
+                                                tokio::pin!(pending);
+                                                // The tool may queue a question while the
+                                                // turn holds `state`; the roster publish
+                                                // rides this select — a re-entrant call
+                                                // would deadlock on the state lock.
+                                                let call_outcome = loop {
+                                                    tokio::select! {
+                                                        biased;
+                                                        outcome = &mut pending => break outcome,
+                                                        _ = self.publish_notify.notified() => {
+                                                            self.publish_now(&state, Some(&turn_id), None, true);
+                                                        }
+                                                    }
+                                                };
+                                                (call_outcome.result, call_outcome.run_stopped)
+                                            }
+                                        }
                                     }
                                 }
                             }
