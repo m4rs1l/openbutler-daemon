@@ -23,6 +23,43 @@ async fn an_unreachable_plane_answers_a_named_error() {
     assert!(error.contains("control plane"), "{error}");
 }
 
+/// The knock and the request frame, byte-for-byte: the plane's own
+/// admission parser and envelope decoder read exactly this JSON.
+#[test]
+fn the_frames_are_pinned() {
+    use openbutler_daemon::sandbox::client::{knock_frame, request_frame};
+    use openbutler_protocol::envelope::DaemonRequest;
+
+    assert_eq!(
+        knock_frame(),
+        format!(
+            r#"{{"version":{},"id":"sandbox-knock","action":"auth","token":""}}"#,
+            openbutler_protocol::DAEMON_PROTOCOL_VERSION
+        ),
+        "the knock shape is the admission contract"
+    );
+
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!("stop"));
+    let request = DaemonRequest {
+        version: openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+        id: "sandbox-stop".to_owned(),
+        action: "sandbox".to_owned(),
+        payload,
+    };
+    let frame = request_frame(&request).expect("serializes");
+    let parsed: serde_json::Value = serde_json::from_str(&frame).expect("json");
+    assert_eq!(parsed["action"], "sandbox");
+    assert_eq!(parsed["id"], "sandbox-stop");
+    // The envelope carries the payload's fields flat, the way the
+    // plane's handler reads them (`payload.get("op")` on the record).
+    assert_eq!(parsed["op"], "stop");
+    assert!(
+        parsed.get("payload").is_none(),
+        "the wire shape is flat, never nested"
+    );
+}
+
 /// The whole daemon source tree must not mention a docker socket path
 /// outside the transport module: the socket lives in the control
 /// plane's door, never in the daemon's own code.

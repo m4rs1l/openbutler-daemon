@@ -6,7 +6,7 @@
 //! docker API call and maps a missing engine onto the fixed
 //! unavailable sentence, never a panic.
 
-use super::{CreateRequest, SandboxTransport, UNAVAILABLE_TEXT};
+use super::{CreateRequest, ExecOutput, SandboxTransport, UNAVAILABLE_TEXT};
 
 /// The transport over the platform's docker endpoint: the unix socket
 /// on Linux/macOS; on Windows the engine's own pipe and Docker
@@ -193,7 +193,19 @@ impl SandboxTransport for DockerTransport {
             self.first_answer(|docker| {
                 let options = options.clone();
                 let config = config.clone();
-                async move { docker.create_container(Some(options), config).await }
+                async move {
+                    match docker.create_container(Some(options), config).await {
+                        Ok(_) => Ok(()),
+                        // Idempotent create: the account's container
+                        // already exists - the reuse path, not a
+                        // failure (the plan's daemon-side decision).
+                        Err(bollard::errors::Error::DockerResponseServerError {
+                            status_code: 409,
+                            ..
+                        }) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
             })
             .await
             .map(|_| ())
@@ -254,6 +266,72 @@ impl SandboxTransport for DockerTransport {
                 .await?;
             serde_json::to_string(&value)
                 .map_err(|error| format!("Sandbox inspect refused: {error}"))
+        })
+    }
+
+    fn exec<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let config = bollard::models::ExecConfig {
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                cmd: Some(command.to_vec()),
+                ..Default::default()
+            };
+            let created = self
+                .first_answer(|docker| {
+                    let config = config.clone();
+                    async move { docker.create_exec(name, config).await }
+                })
+                .await?;
+            let exec_id = created.id;
+
+            let results = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move {
+                        docker
+                            .start_exec(&exec_id, None::<bollard::exec::StartExecOptions>)
+                            .await
+                    }
+                })
+                .await?;
+
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            if let bollard::exec::StartExecResults::Attached { mut output, .. } = results {
+                use futures_util::StreamExt;
+                while let Some(chunk) = output.next().await {
+                    let chunk = chunk.map_err(unavailable)?;
+                    match chunk {
+                        bollard::container::LogOutput::StdOut { message }
+                        | bollard::container::LogOutput::Console { message } => {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        bollard::container::LogOutput::StdErr { message } => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let inspected = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move { docker.inspect_exec(&exec_id).await }
+                })
+                .await?;
+            let exit_code = inspected.exit_code.unwrap_or(-1);
+            Ok(ExecOutput {
+                stdout,
+                stderr,
+                exit_code,
+            })
         })
     }
 }

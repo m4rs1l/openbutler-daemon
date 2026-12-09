@@ -136,6 +136,21 @@ pub trait SandboxTransport: Send + Sync {
         &'a self,
         name: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
+    /// Runs one argv inside the running container and answers with its
+    /// stdout, stderr and exit code (the shell path of `host=container`).
+    fn exec<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>;
+}
+
+/// What one exec answered: the three fields the shell tool reports.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i64,
 }
 
 /// A transport that always answers the fixed unavailable sentence: the
@@ -166,6 +181,14 @@ impl SandboxTransport for UnavailableTransport {
         &'a self,
         _name: &'a str,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn exec<'a>(
+        &'a self,
+        _name: &'a str,
+        _command: &'a [String],
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }

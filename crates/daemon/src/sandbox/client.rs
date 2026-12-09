@@ -51,17 +51,9 @@ impl SandboxClient {
             .await
             .map_err(|error| format!("the control plane is not reachable: {error}"))?;
 
-        // The loopback admission: the peer address is the identity, so
-        // the knock carries an empty token and the plane accepts it.
-        let knock = serde_json::json!({
-            "version": DAEMON_PROTOCOL_VERSION,
-            "id": "sandbox-knock",
-            "action": "auth",
-            "token": "",
-        });
         socket
             .send(tokio_tungstenite::tungstenite::Message::Binary(
-                knock.to_string().into(),
+                knock_frame().into(),
             ))
             .await
             .map_err(|error| format!("the knock did not leave: {error}"))?;
@@ -81,7 +73,7 @@ impl SandboxClient {
             action: action.to_owned(),
             payload,
         };
-        let text = serde_json::to_string(&request)
+        let text = request_frame(&request)
             .map_err(|error| format!("the request frame is malformed: {error}"))?;
         socket
             .send(tokio_tungstenite::tungstenite::Message::Binary(text.into()))
@@ -100,6 +92,25 @@ impl SandboxClient {
     pub async fn sandbox_op(&self, payload: Map<String, Value>) -> Result<Value, String> {
         self.request("sandbox", payload).await
     }
+}
+
+/// The loopback admission frame: the peer address is the identity, so
+/// the knock carries an empty token. Pinned byte-for-byte by the client
+/// tests - the plane's admission parser reads exactly this shape.
+pub fn knock_frame() -> String {
+    serde_json::json!({
+        "version": DAEMON_PROTOCOL_VERSION,
+        "id": "sandbox-knock",
+        "action": "auth",
+        "token": "",
+    })
+    .to_string()
+}
+
+/// One action frame: the protocol envelope, serialized once here so the
+/// wire shape has a single producer.
+pub fn request_frame(request: &DaemonRequest) -> Result<String, serde_json::Error> {
+    serde_json::to_string(request)
 }
 
 /// Reads one JSON answer off the socket (the plane sends one frame

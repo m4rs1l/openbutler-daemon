@@ -445,6 +445,45 @@ async fn handle_sandbox(
             transport.create(&create).await?;
             (json!({ "op": "create", "name": name.clone() }), name)
         }
+        "exec" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            validate_container_name(&name)?;
+            // Fail-closed argv rule: a non-empty list of non-empty
+            // strings under a bounded size, so a payload can never
+            // smuggle a giant or structured command past this door.
+            let command: Vec<String> = payload
+                .get("command")
+                .and_then(Value::as_array)
+                .filter(|items| (1..=128).contains(&items.len()))
+                .map(|items| {
+                    items
+                        .iter()
+                        .map(|item| item.as_str().unwrap_or("").to_owned())
+                        .collect::<Vec<_>>()
+                })
+                .filter(|items: &Vec<String>| {
+                    !items.is_empty()
+                        && items.iter().all(|item| !item.is_empty())
+                        && items.iter().map(String::len).sum::<usize>() <= 32 * 1024
+                })
+                .ok_or(
+                    "Sandbox exec refused: command must be 1-128 non-empty arguments under 32KB.",
+                )?;
+            let output = transport.exec(&name, &command).await?;
+            let value = json!({
+                "op": "exec",
+                "name": name.clone(),
+                "stdout": output.stdout,
+                "stderr": output.stderr,
+                "exitCode": output.exit_code,
+            });
+            sandbox_audit(data_dir, state, &op, &name, "ok");
+            return Ok(value);
+        }
         "start" | "stop" | "inspect" => {
             let name = payload
                 .get("name")
@@ -1105,6 +1144,7 @@ mod tests {
         created: std::sync::Mutex<Vec<String>>,
         started: std::sync::Mutex<Vec<String>>,
         stopped: std::sync::Mutex<Vec<String>>,
+        execs: std::sync::Mutex<Vec<(String, Vec<String>)>>,
     }
 
     impl crate::sandbox::SandboxTransport for RecordingTransport {
@@ -1138,6 +1178,27 @@ mod tests {
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
         {
             Box::pin(std::future::ready(Ok(format!("{{\"name\":\"{name}\"}}"))))
+        }
+        fn exec<'a>(
+            &'a self,
+            name: &'a str,
+            command: &'a [String],
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<crate::sandbox::ExecOutput, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            self.execs
+                .lock()
+                .unwrap()
+                .push((name.to_owned(), command.to_vec()));
+            Box::pin(std::future::ready(Ok(crate::sandbox::ExecOutput {
+                stdout: "ok".to_owned(),
+                stderr: String::new(),
+                exit_code: 0,
+            })))
         }
     }
 
@@ -1263,6 +1324,58 @@ mod tests {
             .await
             .expect_err("only known ops run");
         assert!(error.contains("unknown op"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_exec_routes_the_argv_and_pins_the_bounds() {
+        let dir = temp_data_dir("sandbox-exec");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+
+        let payload = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["sh", "-c", "echo hi"]
+        });
+        let answer = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect("a bounded argv runs");
+        assert_eq!(answer["stdout"], "ok");
+        assert_eq!(
+            *transport.execs.lock().unwrap(),
+            vec![(
+                "openbutler-sandbox-alice".to_owned(),
+                vec!["sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()]
+            )],
+            "the validated argv is what reached the transport"
+        );
+
+        // The bounds: empty, oversized and non-string payloads refuse
+        // before the transport sees anything.
+        for bad in [
+            serde_json::json!({"op": "exec", "name": "openbutler-sandbox-alice", "command": []}),
+            serde_json::json!({"op": "exec", "name": "openbutler-sandbox-alice", "command": ["sh", 7]}),
+            serde_json::json!({"op": "exec", "name": "openbutler-sandbox-alice", "command": ["sh", ""]}),
+        ] {
+            let before = transport.execs.lock().unwrap().len();
+            let error = lifecycle_with(&mut admin, &dir, &sandbox_request(bad), &transport)
+                .await
+                .expect_err("the bounds refuse");
+            assert!(error.contains("Sandbox exec refused"), "{error}");
+            assert_eq!(transport.execs.lock().unwrap().len(), before);
+        }
+
+        // A foreign container name never reaches the argv either.
+        let error = lifecycle_with(
+            &mut admin,
+            &dir,
+            &sandbox_request(serde_json::json!({"op": "exec", "name": "redis", "command": ["sh"]})),
+            &transport,
+        )
+        .await
+        .expect_err("only sandbox containers are addressable");
+        assert!(error.contains("not a sandbox container"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
