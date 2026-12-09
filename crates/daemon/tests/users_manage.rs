@@ -126,6 +126,22 @@ fn an_account_added_over_the_wire_enters_the_directory_without_its_verifier() {
             "verifiers never leave the store: {row}"
         );
     }
+    // The screen the client prints by default: a count header and one
+    // row per account - the terminal never encodes the JSON itself.
+    let lines = result["lines"]
+        .as_array()
+        .expect("the host composes a screen");
+    let texts: Vec<&str> = lines
+        .iter()
+        .map(|line| line["text"].as_str().unwrap_or_default())
+        .collect();
+    assert_eq!(texts[0], "accounts:  2");
+    assert!(
+        texts
+            .iter()
+            .any(|text| text.contains("guest") && text.contains("member")),
+        "the guest row is on the screen: {texts:?}"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

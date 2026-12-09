@@ -18,7 +18,9 @@ use serde_json::{Value, json};
 use crate::auth::UserStore;
 use crate::shape::screen_line;
 
-/// The account directory without verifiers.
+/// The account directory without verifiers: the rows for data readers
+/// and the screen the client prints - the host composes both, so the
+/// default answer is never a raw JSON dump in the terminal.
 pub fn list(data_dir: &Path) -> Result<Value, String> {
     let rows = UserStore::new(data_dir)
         .list()
@@ -35,7 +37,32 @@ pub fn list(data_dir: &Path) -> Result<Value, String> {
             })
         })
         .collect();
-    Ok(json!({ "users": users }))
+    let mut lines = Vec::with_capacity(users.len() + 2);
+    if users.is_empty() {
+        lines.push(screen_line("plain", "No accounts.".to_owned()));
+    } else {
+        lines.push(screen_line(
+            "plain",
+            format!("{:<10} {}", "accounts:", users.len()),
+        ));
+        for row in &users {
+            let status = if row["enabled"] == json!(true) {
+                "enabled"
+            } else {
+                "disabled"
+            };
+            lines.push(screen_line(
+                "plain",
+                format!(
+                    "  {:<12} {:<8} {}",
+                    row["username"].as_str().unwrap_or_default(),
+                    row["role"].as_str().unwrap_or_default(),
+                    status
+                ),
+            ));
+        }
+    }
+    Ok(json!({ "users": users, "lines": lines }))
 }
 
 /// Adds an account under a role; the answer carries the host's line and
