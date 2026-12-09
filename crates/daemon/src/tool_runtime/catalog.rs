@@ -279,10 +279,17 @@ pub fn sidecar_tool(definition: &ToolDefinition) -> Result<SidecarTool, String> 
             "{TOOL_TIMEOUT_FIELD} is reserved for host execution control."
         ));
     }
+    if existing.contains_key("host") {
+        return Err("host is reserved for host execution control.".to_owned());
+    }
     let mut properties = existing;
     properties.insert(
         TOOL_TIMEOUT_FIELD.to_owned(),
         json!({ "type": "integer", "minimum": 1, "maximum": MAX_TOOL_TIMEOUT_SECONDS }),
+    );
+    properties.insert(
+        "host".to_owned(),
+        crate::tool_runtime::execution::host_property(),
     );
     // `parameters` was proven an object above, so this insert always lands.
     if let Some(object) = parameters.as_object_mut() {

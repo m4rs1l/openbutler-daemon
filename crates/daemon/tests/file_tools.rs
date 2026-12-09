@@ -8,6 +8,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::tool_runtime::execution::ExecutionHost;
 use openbutler_daemon::tool_runtime::pipeline::{
     GateDecision, GateReason, ToolCallContext, ToolDefinition, assess,
 };
@@ -58,6 +59,7 @@ impl Fixture {
             input,
             ApprovalMode::FullAccess,
             self.root.clone(),
+            ExecutionHost::Client,
             self.data.clone(),
             self.data.clone(),
             "ses-AAAAAAAAA".to_owned(),

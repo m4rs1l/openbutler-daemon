@@ -36,6 +36,26 @@ pub const MAX_TOOL_RESULT_CHARS: usize = 16_000;
 /// rather than a plain call.
 pub type ToolFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Value> + Send>>;
 
+/// The call's host: the workspace host by default; the input may
+/// override only toward `container`, never back out of one. The key is
+/// host-owned and is stripped from the input like the timeout field.
+fn resolve_host(input: &Value, workspace_host: ExecutionHost) -> Result<ExecutionHost, String> {
+    match input.get("host") {
+        None => Ok(workspace_host),
+        Some(value) => {
+            let requested = match value.as_str() {
+                Some("client") => ExecutionHost::Client,
+                Some("container") => ExecutionHost::Container,
+                _ => return Err(r#"host must be "client" or "container"."#.to_owned()),
+            };
+            if workspace_host == ExecutionHost::Container && requested == ExecutionHost::Client {
+                return Err("A container workspace cannot run on the client host.".to_owned());
+            }
+            Ok(requested)
+        }
+    }
+}
+
 /// The answer a queued question resolves to: `None` when dismissed
 /// (the owner's stop). The tool shapes its own result from it; the
 /// channel only transports the answer.
@@ -79,6 +99,7 @@ pub struct ToolCallContext {
 }
 
 impl ToolCallContext {
+    #[allow(clippy::too_many_arguments)]
     /// Builds a context from model arguments, extracting the host's timeout
     /// field. An invalid value fails closed with the source sentence
     /// (timeout.ts L13-18); a valid one never reaches the tool.
@@ -86,6 +107,7 @@ impl ToolCallContext {
         input: Value,
         approval_mode: ApprovalMode,
         workspace_root: PathBuf,
+        workspace_host: ExecutionHost,
         scratch_root: PathBuf,
         data_dir: PathBuf,
         session_id: String,
@@ -95,6 +117,7 @@ impl ToolCallContext {
             input,
             approval_mode,
             workspace_root,
+            workspace_host,
             scratch_root,
             data_dir,
             session_id,
@@ -112,6 +135,7 @@ impl ToolCallContext {
         input: Value,
         approval_mode: ApprovalMode,
         workspace_root: PathBuf,
+        workspace_host: ExecutionHost,
         scratch_root: PathBuf,
         data_dir: PathBuf,
         session_id: String,
@@ -119,16 +143,18 @@ impl ToolCallContext {
         ask: Option<Arc<dyn AskPort>>,
     ) -> Result<Self, String> {
         let timeout_seconds = tool_timeout_seconds(input.get(TOOL_TIMEOUT_FIELD))?;
+        let host = resolve_host(&input, workspace_host)?;
         let mut input = input;
         if let Some(object) = input.as_object_mut() {
             object.remove(TOOL_TIMEOUT_FIELD);
+            object.remove("host");
         }
         Ok(Self {
             input,
             timeout_seconds,
             approval_mode,
             workspace_root,
-            host: ExecutionHost::Client,
+            host,
             scratch_root,
             data_dir,
             session_id,

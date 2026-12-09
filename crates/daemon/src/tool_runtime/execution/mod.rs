@@ -13,6 +13,17 @@ use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture}
 pub mod local;
 pub use local::LocalBackend;
 
+/// The `host` property every tool schema carries. Injected once, in
+/// `catalog::sidecar_tool`, the same way the timeout field is — a tool
+/// that declares its own `host` is refused there.
+pub fn host_property() -> serde_json::Value {
+    serde_json::json!({
+        "type": "string",
+        "enum": ["client", "container"],
+        "description": "Execution host for this call; defaults to this session's workspace host. Only 'container' may override."
+    })
+}
+
 /// One job's position in its lifecycle. Forward-only: a terminal state
 /// has no outgoing transition.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -53,8 +53,8 @@ use chrono::Utc;
 use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{NoticeTone, SessionEntry, TurnOutcome, UserEntrySource};
 use openbutler_protocol::session::{
-    RunState, SessionView, ToolCallRequest, ToolChange, ToolData, ToolEffect, ToolNetwork,
-    ToolOutbound, ToolReversible,
+    ExecutionHost, RunState, SessionView, ToolCallRequest, ToolChange, ToolData, ToolEffect,
+    ToolNetwork, ToolOutbound, ToolReversible,
 };
 use openbutler_protocol::sidecar::SidecarEvent;
 use serde_json::{Value, json};
@@ -590,6 +590,10 @@ impl TurnRunner {
                         tool_call.arguments.clone(),
                         request.approval_mode,
                         tool_workspace.clone(),
+                        // No workspace record is bound to this session
+                        // yet; the selection flow (task 6) switches this
+                        // to the record's host.
+                        ExecutionHost::Client,
                         crate::config::scratch_root(),
                         self.data_root.clone(),
                         self.session_id.clone(),
@@ -880,6 +884,8 @@ impl TurnRunner {
                 call.arguments.clone(),
                 request.approval_mode,
                 workspace.to_path_buf(),
+                // See the other call site: bound in task 6.
+                ExecutionHost::Client,
                 crate::config::scratch_root(),
                 self.data_root.clone(),
                 self.session_id.clone(),

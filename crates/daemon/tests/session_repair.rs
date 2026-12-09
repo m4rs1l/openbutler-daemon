@@ -10,6 +10,7 @@ use std::path::Path;
 
 use common::{session_id, temp_data_dir, write_session};
 use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::tool_runtime::execution::ExecutionHost;
 use openbutler_daemon::tool_runtime::pipeline::{ToolCallContext, ToolDefinition};
 use openbutler_daemon::tools::sessions::{create_session_read_tool, create_session_search_tool};
 use serde_json::{Value, json};
@@ -19,6 +20,7 @@ fn context(root: &Path, input: Value) -> ToolCallContext {
         input,
         ApprovalMode::FullAccess,
         root.to_path_buf(),
+        ExecutionHost::Client,
         root.join("scratch"),
         root.to_path_buf(),
         "ses-AAAAAAAAA".to_owned(),

@@ -16,6 +16,7 @@ use common::temp_data_dir;
 use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::settings::ApprovalMode;
 use openbutler_daemon::tool_runtime::catalog::{create_execute_command_tool, sidecar_tool};
+use openbutler_daemon::tool_runtime::execution::{ExecutionHost, host_property};
 use openbutler_daemon::tool_runtime::pipeline::{
     ApprovalOutcome, DEFAULT_TOOL_TIMEOUT_SECONDS, GateDecision, GateReason, TOOL_TIMEOUT_FIELD,
     ToolCallContext, ToolDefinition, ToolFuture, approval_failure, assess, denial_message,
@@ -92,6 +93,7 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
         json!({ "command": "echo hello" }),
         mode,
         workspace.to_path_buf(),
+        ExecutionHost::Client,
         workspace.join("scratch"),
         workspace.to_path_buf(),
         "ses-AAAAAAAAA".to_owned(),
@@ -429,6 +431,7 @@ fn the_timeout_field_is_host_owned_and_stripped() {
         json!({ "command": "echo", "_timeoutSeconds": 120 }),
         ApprovalMode::FullAccess,
         dir.clone(),
+        ExecutionHost::Client,
         dir.join("scratch"),
         dir.clone(),
         "session".to_owned(),
@@ -451,6 +454,7 @@ fn the_timeout_field_is_host_owned_and_stripped() {
             json!({ "command": "echo", "_timeoutSeconds": bad }),
             ApprovalMode::FullAccess,
             dir.clone(),
+            ExecutionHost::Client,
             dir.join("scratch"),
             dir.clone(),
             "session".to_owned(),
@@ -593,4 +597,119 @@ async fn results_over_the_inline_budget_spill_to_disk() {
     assert!(recorded.contains("\"truncated\""), "{recorded}");
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- host selection -------------------------------------------------------------
+
+#[test]
+fn the_host_defaults_to_the_workspace_host() {
+    let dir = temp_data_dir("host-default");
+    let ctx = ToolCallContext::new(
+        json!({ "command": "echo hi" }),
+        ApprovalMode::Workspace,
+        dir.clone(),
+        ExecutionHost::Container,
+        dir.join("scratch"),
+        dir.clone(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    )
+    .expect("plain input carries no host field");
+    assert_eq!(ctx.host, ExecutionHost::Container);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn container_may_override_from_a_client_workspace() {
+    let dir = temp_data_dir("host-override");
+    let ctx = ToolCallContext::new(
+        json!({ "command": "echo hi", "host": "container" }),
+        ApprovalMode::Workspace,
+        dir.clone(),
+        ExecutionHost::Client,
+        dir.join("scratch"),
+        dir.clone(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    )
+    .expect("the container override is legal");
+    assert_eq!(ctx.host, ExecutionHost::Container);
+    assert!(
+        ctx.input.get("host").is_none(),
+        "the host key is host-owned, like the timeout field"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn client_cannot_override_a_container_workspace() {
+    let dir = temp_data_dir("host-escape");
+    let result = ToolCallContext::new(
+        json!({ "command": "echo hi", "host": "client" }),
+        ApprovalMode::Workspace,
+        dir.clone(),
+        ExecutionHost::Container,
+        dir.join("scratch"),
+        dir.clone(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    );
+    let error = match result {
+        Ok(_) => panic!("a container workspace cannot run on the client host"),
+        Err(error) => error,
+    };
+    assert_eq!(
+        error,
+        "A container workspace cannot run on the client host."
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_unknown_host_value_fails_closed() {
+    let dir = temp_data_dir("host-unknown");
+    let result = ToolCallContext::new(
+        json!({ "command": "echo hi", "host": "vm" }),
+        ApprovalMode::Workspace,
+        dir.clone(),
+        ExecutionHost::Client,
+        dir.join("scratch"),
+        dir.clone(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    );
+    let error = match result {
+        Ok(_) => panic!("an unknown host fails closed"),
+        Err(error) => error,
+    };
+    assert_eq!(error, "host must be \"client\" or \"container\".");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn every_tool_schema_carries_the_host_property() {
+    let workspace = Path::new(".");
+    let names = [
+        "execute_command",
+        "question",
+        "file_read",
+        "file_write",
+        "file_edit",
+        "glob",
+        "grep",
+        "session_list",
+        "session_read",
+        "session_search",
+    ];
+    for name in names {
+        let definition =
+            openbutler_daemon::tool_runtime::catalog::native_definition(name, workspace, None)
+                .expect("a definition for every registry name");
+        let tool = sidecar_tool(&definition).expect("wire shape");
+        assert_eq!(
+            tool.parameters["properties"]["host"],
+            host_property(),
+            "{name} carries the host property"
+        );
+    }
 }
