@@ -1525,3 +1525,30 @@ fn a_new_chat_attach_creates_a_fresh_draft_and_binds_the_connection() {
     assert_eq!(load_value["ok"], json!(true), "{load_value}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn an_existing_chat_without_a_root_attaches_as_scratch() {
+    let dir = temp_data_dir("attach-existing-scratch");
+    let sid = session_id(50);
+    write_session(
+        &dir,
+        &sid,
+        &pretty_session(&sid, None, "rootless chat", true),
+    );
+    let host = Host::new();
+    let mut state = DispatchState::new();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request("w50", &[("chatSessionId", json!(sid))]),
+    );
+    let result = success_result(response);
+    assert_eq!(
+        result["workspace"]["kind"],
+        json!("scratch"),
+        "an existing chat that never chose a root opens in its scratch"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

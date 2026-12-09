@@ -138,11 +138,6 @@ pub fn attach_chat(
     {
         return Err(super::SESSION_NOT_YOURS.to_owned());
     }
-    let kind = if has_new && request.payload.get("workspaceRoot").is_none() {
-        WorkspaceKind::Scratch
-    } else {
-        WorkspaceKind::Selected
-    };
     attach_session(
         host,
         data_dir,
@@ -150,7 +145,6 @@ pub fn attach_chat(
         chat_session_id,
         client_kind,
         entries_window,
-        kind,
     )
 }
 
@@ -161,9 +155,18 @@ fn stamp_workspace(
     data_dir: &std::path::Path,
     state: &DispatchState,
     root: Option<&str>,
-    kind: WorkspaceKind,
 ) -> Result<WorkspaceView, String> {
     let root = root.ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+    // One rule everywhere, the migration's own: a root under the scratch
+    // base is the fallback, never a choice. `create_draft` pre-fills the
+    // scratch path, so root presence alone would mislabel every draft —
+    // and an existing chat that never chose a root must land the same
+    // way the backfill labels it.
+    let kind = if std::path::Path::new(root).starts_with(crate::config::scratch_base()) {
+        WorkspaceKind::Scratch
+    } else {
+        WorkspaceKind::Selected
+    };
     let record = crate::WorkspaceStore::new(data_dir)
         .upsert(
             state.user(),
@@ -193,7 +196,6 @@ fn attach_session(
     session_id: String,
     client_kind: LocalClientKind,
     entries_window: Option<i64>,
-    kind: WorkspaceKind,
 ) -> Result<Value, String> {
     let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
@@ -203,7 +205,7 @@ fn attach_session(
     // (owner, root), stamped before the snapshot so the answer and the
     // disk carry the same id.
     let effective_root = super::session_write::chat_workspace_root(host, &view);
-    let workspace = stamp_workspace(data_dir, state, effective_root.as_deref(), kind)?;
+    let workspace = stamp_workspace(data_dir, state, effective_root.as_deref())?;
     view.meta.workspace_id = Some(workspace.id.clone());
     crate::state::update_session(data_dir, &session_id, true, |record| {
         if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
@@ -341,12 +343,7 @@ fn attach_non_chat(
         draft.meta.workspace_root = scope_root.clone();
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
-        let kind = if scope_root.is_some() {
-            WorkspaceKind::Selected
-        } else {
-            WorkspaceKind::Scratch
-        };
-        return attach_session(host, data_dir, state, id, client_kind, entries_window, kind);
+        return attach_session(host, data_dir, state, id, client_kind, entries_window);
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
     // then the workspace compare — a passing lookup opens the schedule's
@@ -395,7 +392,6 @@ fn attach_non_chat(
             session_id,
             client_kind,
             entries_window,
-            WorkspaceKind::Selected,
         );
     }
     // The selection gate guarantees one of the four names — this is the
