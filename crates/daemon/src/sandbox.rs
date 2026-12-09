@@ -111,6 +111,49 @@ fn lexical_inside(path: &Path, root: &Path) -> bool {
     path.starts_with(&root)
 }
 
+/// The transport the control plane drives after validation. Task 3 ships
+/// the docker implementation; the seam exists so validation and the
+/// action's framing are testable without a socket.
+pub trait SandboxTransport: Send + Sync {
+    fn create(&self, request: &CreateRequest) -> Result<(), String>;
+    fn start(&self, name: &str) -> Result<(), String>;
+    fn stop(&self, name: &str) -> Result<(), String>;
+    fn inspect(&self, name: &str) -> Result<String, String>;
+}
+
+/// A transport that always answers the fixed unavailable sentence: the
+/// default until the docker implementation lands (Task 3), so a valid
+/// request never half-runs.
+pub struct UnavailableTransport;
+
+impl SandboxTransport for UnavailableTransport {
+    fn create(&self, _request: &CreateRequest) -> Result<(), String> {
+        Err("The container execution backend is not available on this host yet.".to_owned())
+    }
+    fn start(&self, _name: &str) -> Result<(), String> {
+        Err("The container execution backend is not available on this host yet.".to_owned())
+    }
+    fn stop(&self, _name: &str) -> Result<(), String> {
+        Err("The container execution backend is not available on this host yet.".to_owned())
+    }
+    fn inspect(&self, _name: &str) -> Result<String, String> {
+        Err("The container execution backend is not available on this host yet.".to_owned())
+    }
+}
+
+/// The container name a lifecycle op may name: exactly the shape
+/// `container_name` produces, so an op can never address a foreign
+/// container.
+pub fn validate_container_name(name: &str) -> Result<(), String> {
+    let Some(account) = name.strip_prefix("openbutler-sandbox-") else {
+        return refuse("name is not a sandbox container");
+    };
+    if !is_account_id(account) {
+        return refuse("account id outside the sandbox alphabet");
+    }
+    Ok(())
+}
+
 /// The fail-closed validation the control plane runs before any docker
 /// call. Every refusal starts with the fixed prefix.
 pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), String> {

@@ -36,11 +36,13 @@ pub const AGENT_PORT: u16 = openbutler_protocol::DEFAULT_CONTROL_PLANE_PORT;
 /// Every lifecycle action on this plane carries the host's own key.
 const LIFECYCLE_CAPABILITY: &str = "host.manage";
 
-/// The actions this plane answers. Both are declared in the protocol
+/// The actions this plane answers. Each is declared in the protocol
 /// catalog, so the client's own declaration gate lets them through; a
 /// `stop` with `restart: true` means stop-then-start (the same wire rule
 /// the host's own stop arm follows), which is how a dead host comes back.
-const ACTIONS: [&str; 3] = ["status", "stop", "daemon.disable"];
+/// `sandbox` is the container lifecycle: the payload is validated by the
+/// pure spec before any transport call.
+const ACTIONS: [&str; 4] = ["status", "stop", "daemon.disable", "sandbox"];
 
 /// Serve the control plane on its pinned port until the process dies
 /// (it should not).
@@ -297,9 +299,27 @@ async fn lifecycle(
     data_dir: &Path,
     request: &DaemonRequest,
 ) -> Result<Value, String> {
+    lifecycle_with(
+        state,
+        data_dir,
+        request,
+        &crate::sandbox::UnavailableTransport,
+    )
+    .await
+}
+
+/// The action body with the sandbox transport injected: production
+/// passes the unavailable placeholder until Task 3 ships docker, tests
+/// pass a fake that records what reached it.
+async fn lifecycle_with(
+    state: &mut DispatchState,
+    data_dir: &Path,
+    request: &DaemonRequest,
+    transport: &dyn crate::sandbox::SandboxTransport,
+) -> Result<Value, String> {
     if !ACTIONS.contains(&request.action.as_str()) {
         return Err(format!(
-            "The control plane answers status, stop and daemon.disable - not {}.",
+            "The control plane answers status, stop, daemon.disable and sandbox - not {}.",
             request.action
         ));
     }
@@ -384,8 +404,79 @@ async fn lifecycle(
                 }
             }
         }
+        "sandbox" => handle_sandbox(state, data_dir, request, transport),
         _ => unreachable!("the action set is closed"),
     }
+}
+
+/// The container lifecycle op: decode, validate by the pure spec, then
+/// hand the validated request to the transport. Nothing reaches the
+/// transport before `validate_create` (or the name check) accepts it.
+fn handle_sandbox(
+    state: &DispatchState,
+    data_dir: &Path,
+    request: &DaemonRequest,
+    transport: &dyn crate::sandbox::SandboxTransport,
+) -> Result<Value, String> {
+    use crate::sandbox::{CreateRequest, validate_container_name, validate_create};
+
+    let mut payload = request.payload.clone();
+    let op = payload
+        .get("op")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_owned();
+    payload.remove("op");
+
+    let (value, name) = match op.as_str() {
+        "create" => {
+            let create: CreateRequest = serde_json::from_value(Value::Object(payload))
+                .map_err(|error| format!("Sandbox create refused: {error}"))?;
+            validate_create(&create, data_dir)?;
+            let name = create.name.clone();
+            transport.create(&create)?;
+            (json!({ "op": "create", "name": name.clone() }), name)
+        }
+        "start" | "stop" | "inspect" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            validate_container_name(&name)?;
+            match op.as_str() {
+                "start" => transport.start(&name)?,
+                "stop" => transport.stop(&name)?,
+                _ => {
+                    let info = transport.inspect(&name)?;
+                    let value = json!({ "op": "inspect", "name": name.clone(), "info": info });
+                    sandbox_audit(data_dir, state, &op, &name, "ok");
+                    return Ok(value);
+                }
+            }
+            (json!({ "op": op.clone(), "name": name.clone() }), name)
+        }
+        _ => return Err(format!("Sandbox request refused: unknown op `{op}`.")),
+    };
+    sandbox_audit(data_dir, state, &op, &name, "ok");
+    Ok(value)
+}
+
+/// One audit line per lifecycle op: actor, op and container name -
+/// never a payload, never a value.
+fn sandbox_audit(data_dir: &Path, state: &DispatchState, op: &str, name: &str, result: &str) {
+    crate::audit::note(
+        data_dir,
+        crate::audit::Evidence {
+            event: "audit.sandbox_lifecycle",
+            actor: state.actor(),
+            user: state.user(),
+            target: &format!("{op} {name}"),
+            result,
+            code: "",
+            source: "tcp",
+        },
+    );
 }
 
 /// The admission verdict: either an identity plus its acknowledgment, or
@@ -997,5 +1088,157 @@ mod tests {
                 other => panic!("the plane closed early: {other:?}"),
             }
         }
+    }
+
+    /// A transport that records what reached it: the seam the payload
+    /// rules must pass before any docker call exists.
+    #[derive(Default)]
+    struct RecordingTransport {
+        created: std::sync::Mutex<Vec<String>>,
+        started: std::sync::Mutex<Vec<String>>,
+        stopped: std::sync::Mutex<Vec<String>>,
+    }
+
+    impl crate::sandbox::SandboxTransport for RecordingTransport {
+        fn create(&self, request: &crate::sandbox::CreateRequest) -> Result<(), String> {
+            self.created.lock().unwrap().push(request.name.clone());
+            Ok(())
+        }
+        fn start(&self, name: &str) -> Result<(), String> {
+            self.started.lock().unwrap().push(name.to_owned());
+            Ok(())
+        }
+        fn stop(&self, name: &str) -> Result<(), String> {
+            self.stopped.lock().unwrap().push(name.to_owned());
+            Ok(())
+        }
+        fn inspect(&self, name: &str) -> Result<String, String> {
+            Ok(format!("{{\"name\":\"{name}\"}}"))
+        }
+    }
+
+    fn sandbox_request(payload: serde_json::Value) -> DaemonRequest {
+        let mut request = DaemonRequest::new("t-sandbox", "sandbox");
+        if let Some(object) = payload.as_object() {
+            for (key, value) in object {
+                request.payload.insert(key.clone(), value.clone());
+            }
+        }
+        request
+    }
+
+    fn valid_create_payload() -> serde_json::Value {
+        serde_json::json!({
+            "op": "create",
+            "name": "openbutler-sandbox-alice",
+            "labels": [["openbutler.account", "alice"]],
+            "mounts": [{
+                "source": "/var/lib/openbutler-sandbox/alice",
+                "target": "/workspace",
+                "readonly": false
+            }],
+            "privileged": false,
+            "network": {"Disabled": null}
+        })
+    }
+
+    #[tokio::test]
+    async fn sandbox_create_reaches_the_transport_after_validation() {
+        let dir = temp_data_dir("sandbox-create-ok");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let answer = lifecycle_with(
+            &mut admin,
+            &dir,
+            &sandbox_request(valid_create_payload()),
+            &transport,
+        )
+        .await
+        .expect("a valid create is accepted");
+        assert_eq!(answer["name"], "openbutler-sandbox-alice");
+        assert_eq!(
+            *transport.created.lock().unwrap(),
+            vec!["openbutler-sandbox-alice".to_owned()],
+            "the validated request is what reached the transport"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_create_validates_before_the_transport() {
+        let dir = temp_data_dir("sandbox-create-refused");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let mut payload = valid_create_payload();
+        payload["privileged"] = serde_json::Value::Bool(true);
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect_err("privileged must refuse");
+        assert!(error.contains("privileged"), "{error}");
+        assert!(
+            transport.created.lock().unwrap().is_empty(),
+            "a refused payload never reaches the transport"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_state_mounts_never_reach_the_transport() {
+        let dir = temp_data_dir("sandbox-state-mount");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let mut payload = valid_create_payload();
+        payload["mounts"][0]["source"] = serde_json::json!("/var/lib/openbutler");
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect_err("a state mount must refuse");
+        assert!(error.contains("refused"), "{error}");
+        assert!(transport.created.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_needs_the_capability_on_a_remote_connection() {
+        let dir = temp_data_dir("sandbox-capability");
+        let mut member = state_with(&[]);
+        let transport = RecordingTransport::default();
+        let error = lifecycle_with(
+            &mut member,
+            &dir,
+            &sandbox_request(valid_create_payload()),
+            &transport,
+        )
+        .await
+        .expect_err("a member never reaches the socket");
+        assert_eq!(error, "Permission denied.");
+        assert!(transport.created.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_stop_refuses_a_foreign_container_name() {
+        let dir = temp_data_dir("sandbox-foreign-name");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let payload = serde_json::json!({ "op": "stop", "name": "redis" });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect_err("only sandbox containers are addressable");
+        assert!(error.contains("not a sandbox container"), "{error}");
+        assert!(transport.stopped.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn sandbox_unknown_op_is_refused() {
+        let dir = temp_data_dir("sandbox-unknown-op");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let payload = serde_json::json!({ "op": "teleport" });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect_err("only known ops run");
+        assert!(error.contains("unknown op"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
