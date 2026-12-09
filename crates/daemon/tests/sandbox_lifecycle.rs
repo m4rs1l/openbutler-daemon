@@ -1,0 +1,49 @@
+//! The account sandbox lifecycle from the owner's hard rule: the tree
+//! exists from account creation and dies with the account - "remove
+//! deletes fundamentally", whatever the engine answers.
+#![allow(clippy::unwrap_used, clippy::expect_used)]
+
+mod common;
+
+use common::temp_data_dir;
+use openbutler_daemon::sandbox::InstallShape;
+use openbutler_daemon::sandbox::lifecycle::{account_root, account_tree, remove_account};
+
+/// A pre-existing account tree, the shape `ensure_account` leaves
+/// behind.
+fn seed_tree(dir: &std::path::Path, account_id: &str) -> std::path::PathBuf {
+    let tree = account_tree(dir).join(account_id);
+    std::fs::create_dir_all(account_root(&tree)).expect("the seeded tree");
+    tree
+}
+
+/// Remove deletes fundamentally: the account's tree is account data
+/// and goes on every install shape, even when the engine cannot
+/// answer. Before this, a native install returned before touching
+/// the tree and a docker install stopped at the first plane failure -
+/// both orphaned the directory the account left behind.
+#[test]
+fn remove_deletes_the_tree_whatever_the_engine_answers() {
+    // Native shape (no marker): the container part is a no-op, the
+    // tree still goes.
+    let dir = temp_data_dir("lifecycle-remove-native");
+    let native = seed_tree(&dir, "usr-treetest01");
+    let result = remove_account(&dir, "usr-treetest01");
+    assert!(
+        !native.exists(),
+        "the tree goes on a native install: {result:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+
+    // Docker shape: same verdict whether the plane answers or not
+    // (a made-up id removes nothing real on either side).
+    let dir = temp_data_dir("lifecycle-remove-docker");
+    InstallShape::Docker.write(&dir).expect("marker");
+    let docker = seed_tree(&dir, "usr-treetest02");
+    let result = remove_account(&dir, "usr-treetest02");
+    assert!(
+        !docker.exists(),
+        "the tree goes on a docker install too: {result:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

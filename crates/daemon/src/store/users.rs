@@ -487,15 +487,16 @@ impl UserStore {
         Ok(())
     }
 
-    /// Signs an account off: sign-in stops and every device session it
-    /// holds is revoked in the same call. The last enabled admin survives.
+    /// Signs an account off: sign-in stops, and the sessions it holds
+    /// stop verifying with it - the rows are kept, because the history
+    /// is account data and only `remove` deletes it (`verify_details`
+    /// rejects a disabled account's token on its own). The last
+    /// enabled admin survives.
     pub fn disable(&self, username: &str) -> Result<(), AuthError> {
         let mut connection = self.open()?;
         let (target, role) = self.identity(&connection, username)?;
-        // The count, the sign-off and the session revocation share one
-        // write transaction: a concurrent admin operation sees this
-        // one's result, and a partial disable — account off, sessions
-        // still live — cannot exist.
+        // The count and the sign-off share one write transaction: a
+        // concurrent admin operation sees this one's result.
         let transaction = connection
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(db_error)?;
@@ -516,9 +517,6 @@ impl UserStore {
                 "UPDATE users SET enabled = 0, updated_at = ?2 WHERE id = ?1",
                 params![target, creation_stamp()],
             )
-            .map_err(db_error)?;
-        transaction
-            .execute("DELETE FROM device_sessions WHERE user_id = ?1", [&target])
             .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
         Ok(())

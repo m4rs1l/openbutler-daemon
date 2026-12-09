@@ -100,22 +100,29 @@ pub fn ensure_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
         .map_err(|error| lifecycle_error("create", account_id, error))
 }
 
-/// The account was removed: its container and tree go with it.
+/// The account was removed: its container and tree go with it. The
+/// tree is account data and goes on every install shape, whatever the
+/// engine answers - a dead plane must not orphan the directory
+/// ("remove deletes fundamentally"); the container part is
+/// best-effort and its failure still reaches the audit chain.
 pub fn remove_account(data_dir: &Path, account_id: &str) -> Result<(), String> {
-    if InstallShape::read(data_dir) != Some(InstallShape::Docker) {
-        return Ok(());
+    let mut failures = Vec::new();
+    if InstallShape::read(data_dir) == Some(InstallShape::Docker)
+        && let Err(error) = SandboxClient::new().sandbox_op_sync(op_payload("remove", account_id))
+    {
+        failures.push(format!("the container could not be removed: {error}"));
     }
-    let client = SandboxClient::new();
-    client
-        .sandbox_op_sync(op_payload("remove", account_id))
-        .map(|_| ())
-        .map_err(|error| lifecycle_error("remove", account_id, error))?;
     let tree = account_tree(data_dir).join(account_id);
-    if tree.exists() {
-        std::fs::remove_dir_all(&tree)
-            .map_err(|error| lifecycle_error("remove-tree", account_id, error.to_string()))?;
+    if tree.exists()
+        && let Err(error) = std::fs::remove_dir_all(&tree)
+    {
+        failures.push(format!("the account tree could not be removed: {error}"));
     }
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(failures.join("; "))
+    }
 }
 
 /// The account was disabled: its container stops (it may come back on

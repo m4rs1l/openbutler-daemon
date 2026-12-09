@@ -257,23 +257,15 @@ fn the_last_admin_survives_a_disable() {
 }
 
 #[test]
-fn disabling_a_second_account_revokes_its_sessions_and_the_chain_names_who_did_it() {
+fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did_it() {
     let dir = temp_data_dir("users-disable");
     let admin_id = bootstrap(&dir);
     insert_member(&dir, "usr-MEMBER0001", "guest");
-    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
-    connection
-        .execute(
-            "INSERT INTO device_sessions
-             (id, device, salt, hash, created_at_ms, expires_at_ms,
-              last_seen_at_ms, user_id)
-             VALUES ('sess-TEST00001', 'laptop', X'01', X'02',
-                     1764000000000, 1764000600000, 1764000000000,
-                     'usr-MEMBER0001')",
-            [],
-        )
-        .unwrap();
-    drop(connection);
+    let sessions = SessionStore::new(&dir);
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let issued = sessions
+        .mint("usr-MEMBER0001", "laptop", now)
+        .expect("a session to keep");
     let host = Host::new();
 
     let mut state = admin_state(&dir, &admin_id);
@@ -288,17 +280,21 @@ fn disabling_a_second_account_revokes_its_sessions_and_the_chain_names_who_did_i
         panic!("a second admin disables the member");
     };
 
-    // Sessions gone, the row kept (disabled, not deleted).
-    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
-    let sessions: i64 = connection
-        .query_row(
-            "SELECT COUNT(*) FROM device_sessions WHERE user_id = 'usr-MEMBER0001'",
-            [],
-            |row| row.get(0),
-        )
-        .unwrap();
-    drop(connection);
-    assert_eq!(sessions, 0, "disabling revokes every session");
+    // Disable is a sign-off, not a deletion: the rows survive...
+    let kept = sessions
+        .list_for_user("usr-MEMBER0001", now)
+        .expect("the rows stay readable");
+    assert_eq!(
+        kept.len(),
+        1,
+        "disable keeps the session rows: the history is account data"
+    );
+    // ...and the disabled account's session verifies nowhere (the
+    // account itself is what kills it, not a row delete).
+    assert!(
+        sessions.verify(&issued.token, now).unwrap().is_none(),
+        "a disabled account's session is dead"
+    );
     let users = UserStore::new(&dir).list().unwrap();
     let guest = users
         .iter()
