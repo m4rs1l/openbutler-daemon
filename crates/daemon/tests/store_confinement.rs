@@ -29,13 +29,16 @@ const SQL_ROOTS: &[&str] = &["store", "ledger", "team"];
 /// surface waits for its port decision.
 const OPEN_ROOTS: &[&str] = &["ledger", "store", "team"];
 
-/// The rusqlite entry points a SQL statement can hide behind.
+/// The rusqlite entry points a SQL statement can hide behind. The
+/// statement itself is always a string literal, so the marker carries
+/// the opening quote: a tool's `.execute(definition, ...)` call is not
+/// SQL and must not trip this.
 const SQL_MARKERS: &[&str] = &[
-    ".execute(",
-    ".execute_batch(",
-    ".prepare(",
-    ".query_row(",
-    ".query_map(",
+    ".execute(\"",
+    ".execute_batch(\"",
+    ".prepare(\"",
+    ".query_row(\"",
+    ".query_map(\"",
     ".unchecked_transaction(",
     ".transaction(",
 ];

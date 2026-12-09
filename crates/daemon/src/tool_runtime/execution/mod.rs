@@ -10,7 +10,9 @@ pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 
+pub mod container;
 pub mod local;
+pub use container::ContainerBackend;
 pub use local::LocalBackend;
 
 /// The `host` property every tool schema carries. Injected once, in
@@ -107,11 +109,29 @@ pub trait ToolBackend: Send + Sync {
 }
 
 /// The backend for a host. `Client` runs on this machine (today's
-/// spawn); `Container` arrives with its backend in a later phase.
+/// spawn); `Container` drives the account's container through the
+/// control-plane transport, and a host without an engine (or an
+/// account-less local session) keeps the unavailable refusal.
 pub fn resolve(host: ExecutionHost) -> Result<Box<dyn ToolBackend>, ExecutionError> {
+    resolve_for(host, "")
+}
+
+/// [`resolve`] with the call's account: the container backend names the
+/// account's own sandbox. An empty account keeps the refusal — a local
+/// session with no signed-in owner has no container to run in.
+pub fn resolve_for(
+    host: ExecutionHost,
+    account_id: &str,
+) -> Result<Box<dyn ToolBackend>, ExecutionError> {
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
-        ExecutionHost::Container => Err(ExecutionError::BackendUnavailable(host)),
+        ExecutionHost::Container if account_id.is_empty() => {
+            Err(ExecutionError::BackendUnavailable(host))
+        }
+        ExecutionHost::Container => Ok(Box::new(
+            ContainerBackend::with_docker(account_id)
+                .map_err(|_| ExecutionError::BackendUnavailable(ExecutionHost::Container))?,
+        )),
     }
 }
 
@@ -141,13 +161,162 @@ mod tests {
     }
 
     #[test]
-    fn resolve_refuses_container_with_the_exact_sentence() {
+    fn resolve_refuses_container_without_an_account_with_the_exact_sentence() {
+        // No signed-in owner: there is no account's container to run
+        // in, and the sentence stays the fixed copy.
         let error = match resolve(ExecutionHost::Container) {
-            Ok(_) => panic!("no container backend yet"),
+            Ok(_) => panic!("an account-less session must not resolve a container"),
             Err(error) => error,
         };
         assert_eq!(
             error.to_string(),
+            "The container execution backend is not available on this host yet."
+        );
+    }
+
+    #[test]
+    fn resolve_for_with_an_account_hands_out_the_container_backend() {
+        let backend = resolve_for(ExecutionHost::Container, "alice").expect("account resolves");
+        assert_eq!(backend.host(), ExecutionHost::Container);
+    }
+
+    /// The recorded shape of one exec that reached the fake transport.
+    type RecordedExec = (String, Vec<String>, Option<String>);
+
+    /// A fake transport: records the exec and answers a fixed output.
+    struct FakeTransport {
+        execs: std::sync::Mutex<Vec<RecordedExec>>,
+    }
+
+    impl crate::sandbox::SandboxTransport for FakeTransport {
+        fn create<'a>(
+            &'a self,
+            _request: &'a crate::sandbox::CreateRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn start<'a>(
+            &'a self,
+            _name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn stop<'a>(
+            &'a self,
+            _name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(())))
+        }
+        fn inspect<'a>(
+            &'a self,
+            _name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok("{}".to_owned())))
+        }
+        fn exec<'a>(
+            &'a self,
+            name: &'a str,
+            command: &'a [String],
+            working_dir: Option<&'a str>,
+        ) -> std::pin::Pin<
+            Box<
+                dyn std::future::Future<Output = Result<crate::sandbox::ExecOutput, String>>
+                    + Send
+                    + 'a,
+            >,
+        > {
+            self.execs.lock().unwrap().push((
+                name.to_owned(),
+                command.to_vec(),
+                working_dir.map(str::to_owned),
+            ));
+            Box::pin(std::future::ready(Ok(crate::sandbox::ExecOutput {
+                stdout: "in-container\n".to_owned(),
+                stderr: String::new(),
+                exit_code: 0,
+            })))
+        }
+    }
+
+    fn shell_context(host: ExecutionHost) -> crate::tool_runtime::pipeline::ToolCallContext {
+        use crate::tool_runtime::pipeline::ToolCallContext;
+        let context = ToolCallContext::new(
+            serde_json::json!({ "command": "echo hi" }),
+            crate::settings::ApprovalMode::FullAccess,
+            std::path::PathBuf::from("/workspace"),
+            host,
+            std::path::PathBuf::from("/scratch"),
+            std::path::PathBuf::from("/state"),
+            "ses-1".to_owned(),
+            None,
+        )
+        .expect("valid context");
+        context.with_account("alice")
+    }
+
+    fn shell_definition() -> crate::tool_runtime::pipeline::ToolDefinition {
+        crate::tool_runtime::pipeline::ToolDefinition {
+            provider_id: "test",
+            name: "execute_command",
+            description: String::new(),
+            parameters: serde_json::json!({}),
+            effect_json: "{}",
+            max_result_chars: 4096,
+            scope: |_| crate::tool_runtime::workspace_scope::WorkspaceScope::Workspace,
+            execute: |_| {
+                Box::pin(async { serde_json::json!({ "status": "completed", "local": true }) })
+            },
+        }
+    }
+
+    #[tokio::test]
+    async fn the_container_backend_routes_the_shell_through_the_transport() {
+        let fake = FakeTransport {
+            execs: std::sync::Mutex::new(Vec::new()),
+        };
+        let backend = ContainerBackend::new("alice", std::sync::Arc::new(fake));
+        let result = backend
+            .execute(&shell_definition(), shell_context(ExecutionHost::Container))
+            .await;
+        assert_eq!(result["status"], "completed");
+        assert_eq!(result["stdout"], "in-container\n");
+        assert!(
+            result.get("local").is_none(),
+            "the shell never falls back to the local spawn"
+        );
+    }
+
+    #[tokio::test]
+    async fn other_tools_keep_their_local_implementation_over_the_mount() {
+        let fake = FakeTransport {
+            execs: std::sync::Mutex::new(Vec::new()),
+        };
+        let backend = ContainerBackend::new("alice", std::sync::Arc::new(fake));
+        let definition = crate::tool_runtime::pipeline::ToolDefinition {
+            name: "file_read",
+            ..shell_definition()
+        };
+        let result = backend
+            .execute(&definition, shell_context(ExecutionHost::Container))
+            .await;
+        assert_eq!(result["local"], true, "the mount path stays local");
+    }
+
+    #[tokio::test]
+    async fn an_accountless_session_answers_the_fixed_sentence() {
+        let fake = FakeTransport {
+            execs: std::sync::Mutex::new(Vec::new()),
+        };
+        let backend = ContainerBackend::new("", std::sync::Arc::new(fake));
+        let result = backend
+            .execute(&shell_definition(), shell_context(ExecutionHost::Container))
+            .await;
+        assert_eq!(
+            result["error"],
             "The container execution backend is not available on this host yet."
         );
     }

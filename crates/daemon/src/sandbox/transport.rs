@@ -273,6 +273,7 @@ impl SandboxTransport for DockerTransport {
         &'a self,
         name: &'a str,
         command: &'a [String],
+        working_dir: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(async move {
@@ -280,6 +281,7 @@ impl SandboxTransport for DockerTransport {
                 attach_stdout: Some(true),
                 attach_stderr: Some(true),
                 cmd: Some(command.to_vec()),
+                working_dir: working_dir.map(str::to_owned),
                 ..Default::default()
             };
             let created = self

@@ -426,7 +426,9 @@ async fn handle_sandbox(
     request: &DaemonRequest,
     transport: &dyn crate::sandbox::SandboxTransport,
 ) -> Result<Value, String> {
-    use crate::sandbox::{CreateRequest, validate_container_name, validate_create};
+    use crate::sandbox::{
+        CreateRequest, WORKSPACE_TARGET, validate_container_name, validate_create,
+    };
 
     let mut payload = request.payload.clone();
     let op = payload
@@ -473,7 +475,29 @@ async fn handle_sandbox(
                 .ok_or(
                     "Sandbox exec refused: command must be 1-128 non-empty arguments under 32KB.",
                 )?;
-            let output = transport.exec(&name, &command).await?;
+            // Optional working directory: a container path under the
+            // workspace mount, so an exec can never cd into the state
+            // set or a foreign tree through this door.
+            let working_dir = match payload.get("cwd") {
+                None | Some(Value::Null) => None,
+                Some(Value::String(cwd)) => {
+                    if !cwd.starts_with(WORKSPACE_TARGET)
+                        || (cwd.len() > WORKSPACE_TARGET.len()
+                            && !cwd[WORKSPACE_TARGET.len()..].starts_with('/'))
+                    {
+                        return Err(format!(
+                            "Sandbox exec refused: cwd must stay under {WORKSPACE_TARGET}."
+                        ));
+                    }
+                    Some(cwd.clone())
+                }
+                Some(_) => {
+                    return Err("Sandbox exec refused: cwd must be a string.".to_owned());
+                }
+            };
+            let output = transport
+                .exec(&name, &command, working_dir.as_deref())
+                .await?;
             let value = json!({
                 "op": "exec",
                 "name": name.clone(),
@@ -1139,12 +1163,16 @@ mod tests {
 
     /// A transport that records what reached it: the seam the payload
     /// rules must pass before any docker call exists.
+    /// The recorded shape of one exec that reached the transport:
+    /// container name, argv and optional working directory.
+    type RecordedExec = (String, Vec<String>, Option<String>);
+
     #[derive(Default)]
     struct RecordingTransport {
         created: std::sync::Mutex<Vec<String>>,
         started: std::sync::Mutex<Vec<String>>,
         stopped: std::sync::Mutex<Vec<String>>,
-        execs: std::sync::Mutex<Vec<(String, Vec<String>)>>,
+        execs: std::sync::Mutex<Vec<RecordedExec>>,
     }
 
     impl crate::sandbox::SandboxTransport for RecordingTransport {
@@ -1183,6 +1211,7 @@ mod tests {
             &'a self,
             name: &'a str,
             command: &'a [String],
+            working_dir: Option<&'a str>,
         ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<Output = Result<crate::sandbox::ExecOutput, String>>
@@ -1190,10 +1219,11 @@ mod tests {
                     + 'a,
             >,
         > {
-            self.execs
-                .lock()
-                .unwrap()
-                .push((name.to_owned(), command.to_vec()));
+            self.execs.lock().unwrap().push((
+                name.to_owned(),
+                command.to_vec(),
+                working_dir.map(str::to_owned),
+            ));
             Box::pin(std::future::ready(Ok(crate::sandbox::ExecOutput {
                 stdout: "ok".to_owned(),
                 stderr: String::new(),
@@ -1346,10 +1376,36 @@ mod tests {
             *transport.execs.lock().unwrap(),
             vec![(
                 "openbutler-sandbox-alice".to_owned(),
-                vec!["sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()]
+                vec!["sh".to_owned(), "-c".to_owned(), "echo hi".to_owned()],
+                None
             )],
             "the validated argv is what reached the transport"
         );
+
+        // A cwd under the workspace mount travels; a foreign one refuses.
+        let with_cwd = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/workspace/src"
+        });
+        lifecycle_with(&mut admin, &dir, &sandbox_request(with_cwd), &transport)
+            .await
+            .expect("a mounted cwd runs");
+        assert_eq!(
+            transport.execs.lock().unwrap().last().unwrap().2,
+            Some("/workspace/src".to_owned())
+        );
+        let bad_cwd = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/etc"
+        });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(bad_cwd), &transport)
+            .await
+            .expect_err("a foreign cwd refuses");
+        assert!(error.contains("cwd must stay under"), "{error}");
 
         // The bounds: empty, oversized and non-string payloads refuse
         // before the transport sees anything.

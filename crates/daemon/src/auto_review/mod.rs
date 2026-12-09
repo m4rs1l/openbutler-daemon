@@ -115,6 +115,7 @@ mod tests {
             host: ExecutionHost::Client,
             scratch_root: PathBuf::from("."),
             data_dir: PathBuf::from("."),
+            account_id: String::new(),
             session_id: "ses-000000001".to_owned(),
             command_shell: None,
             ask: None,

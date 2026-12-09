@@ -142,6 +142,7 @@ pub trait SandboxTransport: Send + Sync {
         &'a self,
         name: &'a str,
         command: &'a [String],
+        working_dir: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>;
 }
 
@@ -188,6 +189,7 @@ impl SandboxTransport for UnavailableTransport {
         &'a self,
         _name: &'a str,
         _command: &'a [String],
+        _working_dir: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))

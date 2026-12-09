@@ -87,6 +87,10 @@ pub struct ToolCallContext {
     pub scratch_root: PathBuf,
     pub data_dir: PathBuf,
     pub session_id: String,
+    /// The account this call runs for: the container backend resolves
+    /// the account's own sandbox from it. Empty for local calls with no
+    /// signed-in owner (the machine's own sessions).
+    pub account_id: String,
     pub command_shell: Option<String>,
     /// The question channel when a runner drives this call; `None` for
     /// callers with no interactive owner (the source's `ask ===
@@ -158,10 +162,19 @@ impl ToolCallContext {
             scratch_root,
             data_dir,
             session_id,
+            account_id: String::new(),
             command_shell,
             ask,
             stop: None,
         })
+    }
+
+    /// The signed-in owner's account for this call: the container
+    /// backend resolves that account's own sandbox from it. Local calls
+    /// without an owner keep the empty default from `new`.
+    pub fn with_account(mut self, account_id: impl Into<String>) -> Self {
+        self.account_id = account_id.into();
+        self
     }
 
     /// Carries the turn's stop flag (the batch loop's runner wires it in):
@@ -531,17 +544,23 @@ pub async fn run_tool_call(
     // The host seam: an approved call whose backend does not exist yet
     // fails here, before `started` — a Failed record without a Started
     // one is the ledger's own "never ran the tool" shape.
-    if let Err(error) = crate::tool_runtime::execution::resolve(context.host) {
-        let message = error.to_string();
-        let result = json!({ "status": "failed", "error": message });
-        if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message)) {
-            eprintln!("openbutlerd: ledger action write: {error}");
-        }
-        return CallOutcome {
-            result,
-            run_stopped: false,
+    let backend =
+        match crate::tool_runtime::execution::resolve_for(context.host, &context.account_id) {
+            Ok(backend) => backend,
+            Err(error) => {
+                let message = error.to_string();
+                let result = json!({ "status": "failed", "error": message });
+                if let Err(error) =
+                    write(ToolActionState::Failed, Some(result.clone()), Some(message))
+                {
+                    eprintln!("openbutlerd: ledger action write: {error}");
+                }
+                return CallOutcome {
+                    result,
+                    run_stopped: false,
+                };
+            }
         };
-    }
 
     // Approved path: approved → started → execute → one outcome record
     // (L417-418). A failed record before execution never ran the tool.
@@ -561,7 +580,7 @@ pub async fn run_tool_call(
         };
     }
 
-    let executed = (definition.execute)(context).await;
+    let executed = backend.execute(definition, context.clone()).await;
     let state = tool_outcome(&executed);
     let bounded = bound_result(
         &executed,
