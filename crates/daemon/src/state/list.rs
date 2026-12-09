@@ -47,6 +47,14 @@ pub fn list_sessions(
         if row.id == CUSTODIAN_SESSION_ID || !row.has_user {
             continue;
         }
+        // A session rooted in the state set never reaches the picker,
+        // whatever the filter asks for (spec: self-protected
+        // enforcement point 5).
+        if let Some(root) = row.workspace_root.as_deref()
+            && crate::self_protected::is_state_path_in(data_root, Path::new(root))
+        {
+            continue;
+        }
         let summary = SessionSummary {
             running: None,
             project: row

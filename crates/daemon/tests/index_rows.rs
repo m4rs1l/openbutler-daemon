@@ -108,3 +108,37 @@ fn retiring_a_file_after_indexing_keeps_the_hit() {
     );
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// A session rooted in the state set is indexed but never returned:
+/// the search results drop it before the page is built.
+#[test]
+fn state_rooted_sessions_never_appear_in_search() {
+    let root = temp_data_dir("index-state");
+    let id = session_id(33);
+    let needle = "quarantineneedle";
+    let forward = root.display().to_string().replace('\\', "/");
+    let json = body(&id, needle).replace(
+        "\"hasUserMessage\": true",
+        &format!("\"workspaceRoot\": \"{forward}\", \"hasUserMessage\": true"),
+    );
+    let record = state::parse_record(&json).expect("fixture record parses");
+    state::save_session(&root, &record, true).expect("the rows land");
+
+    let result = indexing::search(&root, &request(needle)).expect("search runs");
+    assert_eq!(
+        result.total, 0,
+        "a state-rooted session never reaches the results: {result:?}"
+    );
+
+    // The same text in a normal session still comes back.
+    let other = session_id(34);
+    let plain = state::parse_record(&body(&other, needle)).expect("fixture record parses");
+    state::save_session(&root, &plain, true).expect("the rows land");
+    let result = indexing::search(&root, &request(needle)).expect("search runs");
+    assert!(
+        result.total >= 1,
+        "a normal session with the same text is still found: {result:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

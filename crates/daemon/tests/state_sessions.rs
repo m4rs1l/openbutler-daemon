@@ -215,3 +215,34 @@ fn root_placeholder() -> PathBuf {
 fn _summary_type_check(entry: &SessionSummary) -> &str {
     &entry.id
 }
+
+#[test]
+fn state_rooted_sessions_never_appear_in_a_listing() {
+    let root = temp_root("list-state");
+    let state_id = session_id(5);
+    let data_root = root.display().to_string();
+    write_session(
+        &root,
+        &state_id,
+        &pretty_session(&state_id, Some(&data_root), "In state", true),
+    );
+    let normal = session_id(6);
+    write_session(
+        &root,
+        &normal,
+        &pretty_session(&normal, None, "Normal", true),
+    );
+
+    let list = state::list_sessions(&root, &WorkspaceFilter::Any).expect("listing");
+    let ids: Vec<&str> = list.iter().map(|entry| entry.id.as_str()).collect();
+    assert!(
+        !ids.contains(&state_id.as_str()),
+        "a session rooted in the state set never reaches the picker: {ids:?}"
+    );
+    assert!(
+        ids.contains(&normal.as_str()),
+        "the normal session still lists: {ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&root);
+}

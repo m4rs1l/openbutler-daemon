@@ -29,6 +29,23 @@ fn context(root: &Path, input: Value) -> ToolCallContext {
     .unwrap()
 }
 
+/// The same context with a workspace that is not the data directory: a
+/// root may never overlap the state set, so scoped-list tests keep the
+/// two apart exactly as attach refuses the overlap.
+fn context_scoped(data: &Path, workspace: &Path, input: Value) -> ToolCallContext {
+    ToolCallContext::new(
+        input,
+        ApprovalMode::FullAccess,
+        workspace.to_path_buf(),
+        ExecutionHost::Client,
+        workspace.join("scratch"),
+        data.to_path_buf(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    )
+    .unwrap()
+}
+
 async fn run(definition: &ToolDefinition, context: &ToolCallContext) -> Value {
     (definition.execute)(context).await
 }
@@ -90,9 +107,10 @@ async fn session_list_orders_newest_first_and_honours_the_limit() {
 #[tokio::test]
 async fn session_list_narrows_to_the_calling_workspace() {
     let root = temp_data_dir("session-scope");
+    let workspace_dir = temp_data_dir("session-scope-ws");
     let here = session_id(1);
     let elsewhere = session_id(2);
-    let workspace = canonical_root(&root);
+    let workspace = canonical_root(&workspace_dir);
     write_session(
         &root,
         &here,
@@ -104,7 +122,11 @@ async fn session_list_narrows_to_the_calling_workspace() {
         &pretty_session(&elsewhere, Some("/somewhere/else"), "Elsewhere", true),
     );
     let tool = create_session_list_tool();
-    let scoped = run(&tool, &context(&root, json!({ "scope": "workspace" }))).await;
+    let scoped = run(
+        &tool,
+        &context_scoped(&root, &workspace_dir, json!({ "scope": "workspace" })),
+    )
+    .await;
     assert_eq!(scoped["scope"], "workspace");
     assert_eq!(scoped["count"], 1);
     assert_eq!(scoped["sessions"][0]["id"], here);

@@ -714,6 +714,21 @@ fn run_tier(
 /// fill the page is followed by the next one, so one coincidental phrase hit
 /// cannot hide the rows the strict tier would have found. A row that appears
 /// in more than one tier is returned once, at the best tier it matched.
+/// Sessions whose workspace root lands in the state set: indexed like
+/// every other row, never returned by a search (spec: self-protected
+/// enforcement point 5).
+fn state_session_ids(data_dir: &Path) -> Result<HashSet<String>, IndexError> {
+    let mut ids = HashSet::new();
+    for row in crate::store::sessions::list_rows(data_dir)? {
+        if let Some(root) = row.workspace_root.as_deref()
+            && crate::self_protected::is_state_path_in(data_dir, Path::new(root))
+        {
+            ids.insert(row.id);
+        }
+    }
+    Ok(ids)
+}
+
 pub fn search(data_dir: &Path, request: &SearchRequest) -> Result<SearchResult, IndexError> {
     let counts = ensure_indexed(data_dir)?;
     let tokens = tokenize(&request.query);
@@ -735,6 +750,10 @@ pub fn search(data_dir: &Path, request: &SearchRequest) -> Result<SearchResult, 
     let plan = plan_query(&connection, counts.entries, &tokens)?;
     let needed = request.offset.saturating_add(request.limit);
     let raw = needed.saturating_mul(8).clamp(request.limit, RAW_MAX);
+    // Sessions rooted in the state set are indexed but never returned
+    // (spec: self-protected enforcement point 5): the results drop them
+    // before the page is built.
+    let state_sessions = state_session_ids(data_dir)?;
     let mut hits: Vec<Hit> = Vec::new();
     let mut seen: HashSet<(String, i64)> = HashSet::new();
     let mut truncated = false;
@@ -757,6 +776,9 @@ pub fn search(data_dir: &Path, request: &SearchRequest) -> Result<SearchResult, 
             truncated = true;
         }
         for mut hit in fetched {
+            if state_sessions.contains(&hit.session_id) {
+                continue;
+            }
             if seen.insert((hit.session_id.clone(), hit.entry)) {
                 hit.tier = tier;
                 hits.push(hit);
