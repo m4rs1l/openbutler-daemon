@@ -1710,7 +1710,7 @@ async fn an_untouched_queue_times_out_with_both_source_sentences() {
             .is_some_and(|error| error.starts_with("No approval decision within 1 seconds:")),
         "the registry's denial sentence"
     );
-    assert_eq!(ledger_states(&root), ["proposed", "denied"]);
+    assert_eq!(ledger_states(&root), ["proposed", "timeout"]);
 
     let _ = std::fs::remove_dir_all(&root);
 }

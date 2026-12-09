@@ -413,7 +413,13 @@ async fn the_ledger_records_the_full_sequence() {
         )
         .await;
         assert!(!outcome.run_stopped, "soft denials keep the run alive");
-        assert_eq!(transitions(&dir, &request_id), ["proposed", "denied"]);
+        // A timeout is its own verdict; a soft denial stays `denied`.
+        let expected = if index == 0 {
+            ["proposed", "denied"]
+        } else {
+            ["proposed", "timeout"]
+        };
+        assert_eq!(transitions(&dir, &request_id), expected);
     }
 
     let _ = std::fs::remove_dir_all(&dir);

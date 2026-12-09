@@ -19,12 +19,13 @@ use super::{LedgerError, now_iso};
 /// The nine action states — **the single authority**: the type below and
 /// the table's `CHECK` constraint are both built from this array (the
 /// source keeps the same array as type and constraint).
-pub const TOOL_ACTION_STATES: [&str; 9] = [
+pub const TOOL_ACTION_STATES: [&str; 10] = [
     "proposed",
     "reviewed",
     "review_unavailable",
     "approved",
     "denied",
+    "timeout",
     "started",
     "completed",
     "failed",
@@ -33,7 +34,7 @@ pub const TOOL_ACTION_STATES: [&str; 9] = [
 
 /// The source's `TERMINAL_ACTION_STATES` — everything else is what boot
 /// recovery sweeps to `failed`.
-const TERMINAL_ACTION_STATES: [&str; 3] = ["completed", "failed", "cancelled"];
+const TERMINAL_ACTION_STATES: [&str; 4] = ["completed", "failed", "cancelled", "timeout"];
 
 /// A row's lifecycle position (`TOOL_ACTION_STATES` as a type).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +45,7 @@ pub enum ToolActionState {
     ReviewUnavailable,
     Approved,
     Denied,
+    Timeout,
     Started,
     Completed,
     Failed,
@@ -59,6 +61,7 @@ impl ToolActionState {
             Self::ReviewUnavailable => "review_unavailable",
             Self::Approved => "approved",
             Self::Denied => "denied",
+            Self::Timeout => "timeout",
             Self::Started => "started",
             Self::Completed => "completed",
             Self::Failed => "failed",

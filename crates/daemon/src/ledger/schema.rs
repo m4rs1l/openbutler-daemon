@@ -11,14 +11,14 @@
 use std::path::Path;
 use std::sync::{Mutex, OnceLock};
 
-use rusqlite::Connection;
+use rusqlite::{Connection, OptionalExtension};
 
 use super::{LedgerError, OBSERVED_EVENT_STATES, TOOL_ACTION_STATES, db_path};
 use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -74,6 +74,56 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
         "root_warning_acknowledged_at",
         "INTEGER",
     )?;
+    // v12: the approval timeout earned its own state. SQLite cannot
+    // ALTER a CHECK constraint, so a table still carrying the old list
+    // is rebuilt around the new one - rows and indexes carry over; a
+    // fresh file already has the new list and is left alone.
+    let definition: Option<String> = connection
+        .query_row(
+            "SELECT sql FROM sqlite_master
+             WHERE type = 'table' AND name = 'openbutler_actions'",
+            [],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if let Some(definition) = definition
+        && !definition.contains("\"timeout\"")
+    {
+        connection.execute_batch(
+            "CREATE TABLE openbutler_actions_v12 (
+                request_id TEXT PRIMARY KEY,
+                workspace_root TEXT NOT NULL,
+                session_id TEXT NOT NULL,
+                event_id TEXT,
+                provider_id TEXT NOT NULL,
+                tool_name TEXT NOT NULL,
+                skill TEXT,
+                state TEXT NOT NULL CHECK (state IN
+                    ('proposed', 'reviewed', 'review_unavailable', 'approved',
+                     'denied', 'timeout', 'started', 'completed', 'failed', 'cancelled')),
+                effect_json TEXT NOT NULL,
+                input_json TEXT NOT NULL,
+                input_sha256 TEXT NOT NULL,
+                result_json TEXT,
+                error TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT
+            );
+            INSERT INTO openbutler_actions_v12
+                SELECT request_id, workspace_root, session_id, event_id,
+                       provider_id, tool_name, skill, state, effect_json,
+                       input_json, input_sha256, result_json, error,
+                       created_at, updated_at, completed_at
+                FROM openbutler_actions;
+            DROP TABLE openbutler_actions;
+            ALTER TABLE openbutler_actions_v12 RENAME TO openbutler_actions;
+            CREATE INDEX openbutler_actions_session_created_idx
+                ON openbutler_actions(session_id, created_at);
+            CREATE INDEX openbutler_actions_state_updated_idx
+                ON openbutler_actions(state, updated_at);",
+        )?;
+    }
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

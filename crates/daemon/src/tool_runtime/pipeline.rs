@@ -562,12 +562,17 @@ pub async fn run_tool_call(
         };
     }
 
-    // Denial: one `denied` record, and only a plain decline stops the run.
+    // Denial: one record for the verdict, and only a plain decline stops
+    // the run. A timeout is its own verdict - nobody refused anything.
     if !matches!(outcome, ApprovalOutcome::Approved) {
         let message = denial_message(&outcome);
         let denial = denial_result(&outcome);
         let run_stopped = matches!(outcome, ApprovalOutcome::Declined);
-        return match write(ToolActionState::Denied, Some(denial.clone()), None) {
+        let state = match outcome {
+            ApprovalOutcome::TimedOut { .. } => ToolActionState::Timeout,
+            _ => ToolActionState::Denied,
+        };
+        return match write(state, Some(denial.clone()), None) {
             Ok(()) => CallOutcome {
                 result: denial,
                 run_stopped,
