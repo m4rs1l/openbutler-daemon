@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The license moves from MIT to the Apache License, Version 2.0: `LICENSE`
+  carries the canonical text, `NOTICE` names the copyright, and the
+  workspace, the sidecar package and the README now declare
+  `Apache-2.0`. Contributions are signed off under the Developer
+  Certificate of Origin (see `CONTRIBUTING.md`), and the OpenButler name
+  is governed by `TRADEMARK.md`.
 - Provider keys leave the filesystem: every `keys.add` / `keys.remove`
   and the turn's secret read now go through one `KeyStore` trait whose
   default backend is the platform credential store (Windows Credential

@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "description": "Stateless model transport for OpenButler: door protocol on stdin/stdout, AI SDK for provider calls.",
-  "license": "MIT",
+  "license": "Apache-2.0",
   "scripts": {
     "build": "node build.mjs"
   },

@@ -5,7 +5,7 @@ members = ["crates/daemon"]
 [workspace.package]
 version = "0.0.24"
 edition = "2024"
-license = "MIT"
+license = "Apache-2.0"
 
 # Every dependency version is declared exactly once, here. Crates opt in with
 # `dep = { workspace = true }`, so a version bump is a one-line change and two
