@@ -194,6 +194,9 @@ fn attach_session(
         snapshot: snapshot.clone(),
         runtime: runtime.clone(),
         saved_sessions,
+        // Filled with the session's workspace record in the selection
+        // flow; absent until then (the wire field is optional).
+        workspace: None,
     };
     if let Some(sink) = state.sink.clone() {
         let baseline = crate::agent::events::PublishSnapshot {
