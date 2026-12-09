@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{bound_state, session_id, temp_data_dir, with_binding, write_session};
+use common::{session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
@@ -89,7 +89,7 @@ fn a_search_answers_with_rows_and_the_composed_screen() {
         ),
     );
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let response = call(
         &host,
         &root,
@@ -143,7 +143,7 @@ fn a_relaxed_hit_names_its_tier() {
         ),
     );
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let result = success_result(call(
         &host,
         &root,
@@ -175,7 +175,7 @@ fn no_matches_composes_the_empty_sentence() {
         ),
     );
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let result = success_result(call(
         &host,
         &root,
@@ -191,7 +191,7 @@ fn no_matches_composes_the_empty_sentence() {
 fn unicode_queries_use_utf8_bytes_and_js_integer_limits() {
     let root = temp_data_dir("search-action-unicode");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let at_cap = call(
         &host,
@@ -229,7 +229,7 @@ fn unicode_queries_use_utf8_bytes_and_js_integer_limits() {
 fn the_request_is_validated_before_the_index_is_touched() {
     let root = temp_data_dir("search-action-validation");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let empty = call(
         &host,

@@ -22,6 +22,7 @@ use serde_json::{Value, json};
 
 fn manage(dir: &Path, host: &Host, payload: Value) -> Result<Value, String> {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("perm-1", "permissions.manage");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

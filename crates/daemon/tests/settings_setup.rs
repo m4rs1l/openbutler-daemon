@@ -26,6 +26,7 @@ const URL: &str = "http://127.0.0.1:9999/v1";
 fn setup(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new(id, "settings.setup");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {
@@ -356,6 +357,7 @@ fn a_repeated_key_is_stored_once() {
 fn review(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new(id, "settings.setup.review");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

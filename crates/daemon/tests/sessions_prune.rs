@@ -31,7 +31,9 @@ fn call(host: &Host, dir: &Path, payload: Value) -> DaemonResponse {
     if let Value::Object(fields) = payload {
         request.payload = fields;
     }
-    handle(host, dir, &mut DispatchState::new(), &request)
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    handle(host, dir, &mut state, &request)
 }
 
 fn result_of(response: DaemonResponse) -> Value {
@@ -195,6 +197,7 @@ fn a_remote_connection_cannot_prune_session_files() {
         request.payload = fields;
     }
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     state.set_remote(true);
     assert_eq!(
         error_of(handle(&host, &dir, &mut state, &request)),

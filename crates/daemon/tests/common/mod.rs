@@ -38,6 +38,31 @@ pub fn bound_state() -> DispatchState {
     state
 }
 
+/// A connection that has signed in on this machine: the admin
+/// account's role and keys, without changing the door. Account-surface
+/// tests (attach, sessions) start here - the gate asks every
+/// connection for its keys now, and agent work belongs to an account.
+pub fn signed_in_state() -> DispatchState {
+    let mut state = DispatchState::new();
+    state.set_actor("ses-TEST0000001");
+    state.set_user("usr-TEST000001");
+    state.set_role("admin");
+    state.set_capabilities(
+        openbutler_protocol::Capability::ALL
+            .iter()
+            .map(|key| key.as_str().to_owned()),
+    );
+    state
+}
+
+/// A connection that signed in and already attached: the account's
+/// keys plus the binding every session-scoped action echoes back.
+pub fn attached_state() -> DispatchState {
+    let mut state = signed_in_state();
+    state.binding_key = Some(WORKSPACE_KEY.to_owned());
+    state
+}
+
 /// Echoes the connection's stored binding key on a request, the way a
 /// real client returns the key `attach` answered with. An explicit key
 /// always wins, so gate-refusal tests keep their own value.

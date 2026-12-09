@@ -36,6 +36,7 @@ fn reload_answers_with_the_status_view() {
     let dir = temp_data_dir("answer");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
 
     let response = handle(&host, &dir, &mut state, &request("settings.reload"));
 
@@ -53,6 +54,7 @@ fn reload_picks_up_an_outside_change() {
     let dir = temp_data_dir("outside");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     handle(&host, &dir, &mut state, &request("settings.reload"));
     assert_eq!(
         host.settings().as_ref().unwrap().default_provider,
@@ -81,6 +83,7 @@ fn a_broken_store_fails_the_reload_and_keeps_the_previous_copy() {
     let dir = temp_data_dir("broken");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     put(&dir, "settings.yaml", "defaultProvider: healthy\n");
     handle(&host, &dir, &mut state, &request("settings.reload"));
     assert_eq!(
@@ -110,6 +113,7 @@ fn reload_is_repeatable_on_a_healthy_store() {
     let dir = temp_data_dir("repeat");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
 
     for attempt in 0..2 {
         let response = handle(&host, &dir, &mut state, &request("settings.reload"));

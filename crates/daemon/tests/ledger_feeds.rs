@@ -36,6 +36,7 @@ fn dispatch(
     request: DaemonRequest,
 ) -> openbutler_protocol::DaemonResponse {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     handle(host, dir, &mut state, &request)
 }
 

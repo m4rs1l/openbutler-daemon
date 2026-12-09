@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{bound_state, temp_data_dir};
+use common::temp_data_dir;
 use openbutler_daemon::dispatch::{self, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
@@ -37,7 +37,7 @@ fn refusal(response: DaemonResponse) -> String {
 fn emit_stores_lists_and_marks_read() {
     let data_dir = temp_data_dir("notif-roundtrip");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
 
     // The empty inbox: the honest sentence and a zero count.
     let result = answer(dispatch::handle(
@@ -129,7 +129,7 @@ fn emit_stores_lists_and_marks_read() {
 fn the_same_dedupe_key_lands_once() {
     let data_dir = temp_data_dir("notif-dedupe");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
 
     let first = answer(dispatch::handle(
         &host,
@@ -174,7 +174,7 @@ fn the_same_dedupe_key_lands_once() {
 fn a_view_only_session_reads_but_never_produces() {
     let data_dir = temp_data_dir("notif-viewonly");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
     state.read_only = true;
 
     // Reading is view-only: the list answers.
@@ -225,7 +225,7 @@ fn crate_notifications_unread(data_dir: &std::path::Path) -> usize {
 fn status_carries_the_unread_count() {
     let data_dir = temp_data_dir("notif-status");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
 
     let result = answer(dispatch::handle(
         &host,
@@ -262,7 +262,7 @@ fn status_carries_the_unread_count() {
 fn credential_shaped_extra_never_persists() {
     let data_dir = temp_data_dir("notif-redact");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
 
     answer(dispatch::handle(
         &host,
@@ -306,7 +306,7 @@ fn credential_shaped_extra_never_persists() {
 fn invalid_payloads_answer_the_host_sentences() {
     let data_dir = temp_data_dir("notif-refusals");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::signed_in_state();
 
     let error = refusal(dispatch::handle(
         &host,

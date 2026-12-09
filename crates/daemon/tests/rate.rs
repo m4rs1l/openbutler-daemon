@@ -17,6 +17,7 @@ fn a_connection_that_outpaces_the_host_is_refused_with_its_sentence() {
     let dir = temp_data_dir("rate");
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     for round in 0..RATE_BURST as usize {
         let response = dispatch::handle(
@@ -68,6 +69,7 @@ fn one_sessions_connections_share_a_pace() {
     let mut session_refused = false;
     for connection in 0..((budget / 30) + 3) {
         let mut state = bound_state();
+        state.trust_machine_identity();
         state.set_actor("dev-SESSION1");
         for round in 0..30 {
             let response = dispatch::handle(
@@ -96,6 +98,7 @@ fn one_sessions_connections_share_a_pace() {
 
     // A fresh connection from the same session is still refused...
     let mut same = bound_state();
+    same.trust_machine_identity();
     same.set_actor("dev-SESSION1");
     let response = dispatch::handle(
         &host,
@@ -110,6 +113,7 @@ fn one_sessions_connections_share_a_pace() {
 
     // ...while another session is untouched.
     let mut other = bound_state();
+    other.trust_machine_identity();
     other.set_actor("dev-SESSION2");
     let response = dispatch::handle(
         &host,

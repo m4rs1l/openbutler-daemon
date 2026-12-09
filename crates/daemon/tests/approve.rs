@@ -9,13 +9,13 @@ use common::temp_data_dir;
 use openbutler_daemon::auto_review::approvals::{
     Denial, consume_approval, fingerprint, record_denial,
 };
-use openbutler_daemon::dispatch::{DispatchState, Host, handle};
+use openbutler_daemon::dispatch::{Host, handle};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
 fn call(dir: &std::path::Path, payload: Value) -> DaemonResponse {
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let mut request = DaemonRequest::new("a1", "auto_review.approve");
     request.payload = payload.as_object().cloned().unwrap_or_default();
     handle(&host, dir, &mut state, &request)

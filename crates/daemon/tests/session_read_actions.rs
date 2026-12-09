@@ -10,7 +10,7 @@
 
 mod common;
 
-use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
+use common::{pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_protocol::payload::require_string;
 use openbutler_protocol::session::read::{InlineAttachment, load_session_id};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -101,7 +101,7 @@ fn load_returns_the_saved_record_with_meta_and_entries() {
     write_session(&dir, &id, &pretty_session(&id, None, "A chat", true));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let result = success_result(call(
         &host,
         &dir,
@@ -125,7 +125,7 @@ fn load_answers_a_tail_window_with_markers() {
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let result = success_result(call(
         &host,
         &dir,
@@ -150,7 +150,7 @@ fn load_honors_an_explicit_entries_window() {
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let result = success_result(call(
         &host,
         &dir,
@@ -187,7 +187,7 @@ fn load_refuses_an_invalid_entries_window() {
     let id = session_id(5);
     write_session(&dir, &id, &pretty_session(&id, None, "A chat", true));
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     for value in [json!(0), json!(2001), json!("x"), json!(1.5)] {
         let error = failure_text(call(
             &host,
@@ -213,7 +213,7 @@ fn the_windowed_load_feeds_entries_range_for_the_rest() {
     let texts: Vec<String> = (0..120).map(|index| format!("m{index:03}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     // Only the tail arrives with the load ...
     let loaded = success_result(call(
         &host,
@@ -248,7 +248,7 @@ fn the_windowed_load_feeds_entries_range_for_the_rest() {
 fn load_refuses_the_machine_custodian_with_the_fixed_sentence() {
     let dir = temp_data_dir("load-custodian");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let error = failure_text(call(
         &host,
@@ -273,7 +273,7 @@ fn load_refuses_the_machine_custodian_with_the_fixed_sentence() {
 fn load_reports_an_unknown_chat_as_not_found() {
     let dir = temp_data_dir("load-unknown");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let error = failure_text(call(
         &host,
@@ -288,7 +288,7 @@ fn load_reports_an_unknown_chat_as_not_found() {
 fn load_validates_the_payload_with_the_fixed_wording() {
     let dir = temp_data_dir("load-validate");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let error = failure_text(call(
         &host,
@@ -327,7 +327,7 @@ fn range_pages_the_chat_this_connection_loaded() {
     write_session(&dir, &id, &session_with_entries(&id, &texts));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     // A client pages the chat it just opened: load first, then ask.
     call(
         &host,
@@ -379,7 +379,7 @@ fn range_pages_the_chat_this_connection_loaded() {
 fn range_without_a_loaded_chat_is_not_found() {
     let dir = temp_data_dir("range-nochat");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let error = failure_text(call(
         &host,
@@ -397,7 +397,7 @@ fn range_validates_limit_and_before_with_the_fixed_wording() {
     let texts: Vec<String> = (0..5).map(|index| format!("m{index}")).collect();
     write_session(&dir, &id, &session_with_entries(&id, &texts));
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     call(
         &host,
         &dir,
@@ -436,7 +436,7 @@ fn range_follows_the_last_loaded_chat_on_the_same_connection() {
     write_session(&dir, &second, &session_with_entries(&second, &second_texts));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     call(
         &host,
         &dir,
@@ -469,7 +469,7 @@ fn find_attachment_resolves_inline_images_and_nulls_everything_else() {
     write_session(&dir, &id, &session_with_attachments(&id));
 
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     call(
         &host,
         &dir,
@@ -527,7 +527,7 @@ fn find_attachment_resolves_inline_images_and_nulls_everything_else() {
 fn find_attachment_validates_the_payload_and_needs_a_loaded_chat() {
     let dir = temp_data_dir("find-attachment-guard");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let error = failure_text(call(
         &host,
@@ -580,7 +580,7 @@ fn loading_the_current_chat_skips_the_busy_gate() {
     let host = Host::new();
     let executor = common::RecordingExecutor::default();
     host.set_executor(std::sync::Arc::new(executor.clone()));
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let first = call(
         &host,
         &dir,
@@ -615,7 +615,7 @@ fn switching_away_from_a_running_chat_is_refused() {
     let host = Host::new();
     let executor = common::RecordingExecutor::default();
     host.set_executor(std::sync::Arc::new(executor.clone()));
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let first = call(
         &host,
         &dir,

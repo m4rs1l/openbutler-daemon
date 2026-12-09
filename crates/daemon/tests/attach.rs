@@ -105,7 +105,7 @@ fn an_attach_answers_with_the_chat_snapshot_and_subscribes_the_sink() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let sink = Arc::new(RecordingSink::default());
     state.set_sink(sink.clone());
 
@@ -169,7 +169,7 @@ fn only_a_web_attach_may_window_the_transcript() {
     host.reload_settings(&dir).expect("settings load");
 
     // Web with a window: one entry, with the window markers.
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     state.set_sink(Arc::new(RecordingSink::default()));
     let result = success_result(call(
         &host,
@@ -196,7 +196,7 @@ fn only_a_web_attach_may_window_the_transcript() {
 
     // Terminal ignores the field entirely (L3317): full transcript, no
     // window markers.
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     state.set_sink(Arc::new(RecordingSink::default()));
     let result = success_result(call(
         &host,
@@ -232,7 +232,7 @@ fn attach_validation_keeps_the_source_wording() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     // clientKind values (L3313).
     assert_eq!(
@@ -343,7 +343,7 @@ fn attach_boolean_fields_keep_their_own_wording() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     // isolatedSession may be any boolean (L3327): `false` selects
     // nothing, so the request falls to the nothing-selected sentence —
@@ -487,7 +487,7 @@ fn the_binding_gate_runs_before_any_handler_reads_the_request() {
     let dir = temp_data_dir("gate-order");
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     // No connection: even with a well-formed key the match refuses
     // before the handler would read anything — an empty command name
@@ -536,7 +536,7 @@ fn a_bound_connection_answers_only_with_its_own_binding_key() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let key = attach_and_key(&host, &dir, &mut state, &session_id);
 
     // A different key is another workspace: refused without reading.
@@ -585,7 +585,7 @@ fn the_binding_key_matches_case_insensitively_on_windows() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let key = attach_and_key(&host, &dir, &mut state, &session_id);
 
     let response = call(
@@ -611,7 +611,7 @@ fn host_wide_actions_never_need_a_binding() {
     let dir = temp_data_dir("gate-pre-attach");
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     // The pre-attach partition answers with no bindingKey at all.
     let status = call(&host, &dir, &mut state, action_request("p1", "status", &[]));
@@ -635,7 +635,7 @@ fn a_read_only_connection_may_read_but_not_send() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let key = attach_and_key(&host, &dir, &mut state, &session_id);
     state.read_only = true;
 
@@ -668,7 +668,7 @@ fn a_read_only_connection_cannot_reach_mutating_pre_attach_actions() {
     let session_id = seed_chat(&dir);
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let _key = attach_and_key(&host, &dir, &mut state, &session_id);
     state.read_only = true;
 
@@ -725,7 +725,7 @@ fn an_attached_session_list_scopes_to_the_bound_workspace() {
     host.reload_settings(&dir).expect("settings load");
 
     // Unattached: the whole picker.
-    let mut browsing = DispatchState::new();
+    let mut browsing = common::signed_in_state();
     let all = success_result(call(
         &host,
         &dir,
@@ -743,7 +743,7 @@ fn an_attached_session_list_scopes_to_the_bound_workspace() {
 
     // Attached: only the bound workspace's sessions (L3584 lists the
     // attachment's controller, one workspace).
-    let mut attached = DispatchState::new();
+    let mut attached = common::signed_in_state();
     let key = attach_and_key(&host, &dir, &mut attached, &chat_a);
     let scoped = success_result(call(
         &host,
@@ -787,7 +787,7 @@ fn session_load_rebinds_the_connection_to_the_loaded_chat() {
     );
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let key_a = attach_and_key(&host, &dir, &mut state, &chat_a);
 
     // The load itself rides the current binding (L3621 is post-attach).
@@ -871,7 +871,7 @@ fn seed_schedule(dir: &Path, id: &str, workspace_root: &str) {
 fn an_attach_that_selects_nothing_is_refused() {
     let dir = temp_data_dir("b2-empty");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(&host, &dir, &mut state, request("v1", &[]));
     assert_eq!(
         failure_text(response),
@@ -886,7 +886,7 @@ fn isolated_false_is_not_a_selection() {
     // still selects nothing (L3365).
     let dir = temp_data_dir("b2-false");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -905,7 +905,7 @@ fn the_custodian_data_directory_cannot_be_a_workspace() {
     let dir = temp_data_dir("b2-custodian");
     std::fs::create_dir_all(dir.join("custodian")).unwrap();
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -935,7 +935,7 @@ fn the_custodian_gate_runs_before_the_worker_gates() {
     let dir = temp_data_dir("b2-order");
     std::fs::create_dir_all(dir.join("custodian")).unwrap();
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -970,7 +970,7 @@ fn the_custodian_gate_sees_through_a_second_spelling_of_the_data_directory() {
     std::fs::create_dir_all(dir.join("custodian")).unwrap();
     std::fs::create_dir_all(dir.join("nested")).unwrap();
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir.join("nested").join(".."),
@@ -997,7 +997,7 @@ fn the_custodian_gate_sees_through_a_second_spelling_of_the_data_directory() {
 fn two_worker_view_modes_are_refused() {
     let dir = temp_data_dir("b2-two-views");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1018,7 +1018,7 @@ fn two_worker_view_modes_are_refused() {
 fn a_worker_view_cannot_open_an_isolated_session() {
     let dir = temp_data_dir("b2-worker-iso");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1042,7 +1042,7 @@ fn a_worker_view_cannot_open_an_isolated_session() {
 fn a_worker_view_cannot_open_a_schedule() {
     let dir = temp_data_dir("b2-worker-sched");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1066,7 +1066,7 @@ fn a_worker_view_cannot_open_a_schedule() {
 fn a_schedule_cannot_open_with_an_isolated_session() {
     let dir = temp_data_dir("b2-sched-iso");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1090,7 +1090,7 @@ fn a_schedule_cannot_open_with_an_isolated_session() {
 fn a_worker_session_id_is_limited_to_128_characters() {
     let dir = temp_data_dir("b2-worker-len");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1110,7 +1110,7 @@ fn a_worker_id_without_a_worker_record_is_refused() {
     // always null here (L3401) — the source's own sentence, not an interim.
     let dir = temp_data_dir("b2-worker-record");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1128,7 +1128,7 @@ fn a_worker_id_without_a_worker_record_is_refused() {
 fn a_running_worker_of_is_limited_to_128_characters() {
     let dir = temp_data_dir("b2-running-len");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1148,7 +1148,7 @@ fn a_running_worker_view_needs_a_running_worker() {
     // no worker of this parent is busy, so the source answer stands.
     let dir = temp_data_dir("b2-running-none");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1169,7 +1169,7 @@ fn an_isolated_attachment_opens_a_fresh_private_session() {
     // the connection to it.
     let dir = temp_data_dir("b2-isolated");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1210,7 +1210,7 @@ fn an_isolated_attachment_opens_a_fresh_private_session() {
 fn a_schedule_id_is_limited_to_64_characters() {
     let dir = temp_data_dir("b2-sched-len");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1228,7 +1228,7 @@ fn a_schedule_id_is_limited_to_64_characters() {
 fn an_unknown_schedule_does_not_belong() {
     let dir = temp_data_dir("b2-sched-unknown");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1251,7 +1251,7 @@ fn a_schedule_from_another_workspace_does_not_belong() {
     std::fs::create_dir_all(&requested).unwrap();
     seed_schedule(&dir, "sched-1", &other.to_string_lossy());
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1281,7 +1281,7 @@ fn a_schedule_attachment_opens_the_persistent_session() {
     std::fs::create_dir_all(&requested).unwrap();
     seed_schedule(&dir, "sched-1", &requested.to_string_lossy());
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1351,7 +1351,7 @@ fn a_schedule_attachment_opens_the_persistent_session() {
 fn attach_without_a_selection_carries_no_workspace() {
     let dir = temp_data_dir("attach-scratch");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1385,7 +1385,7 @@ fn attach_with_a_root_creates_a_selected_record_owned_by_the_account() {
     let workspace = temp_data_dir("attach-root-workspace");
     std::fs::create_dir_all(&workspace).unwrap();
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1406,8 +1406,8 @@ fn attach_with_a_root_creates_a_selected_record_owned_by_the_account() {
         .expect("get")
         .expect("the record exists");
     assert_eq!(
-        record.owner, "",
-        "the pipe has no account; the record is the machine's"
+        record.owner, "usr-TEST000001",
+        "attach carries the account; the record is owned by it"
     );
     assert_eq!(record.kind, WorkspaceKind::Selected);
     assert_eq!(record.root, result["workspace"]["root"].as_str().unwrap());
@@ -1431,7 +1431,7 @@ fn the_attach_answer_carries_the_workspace_view() {
         &pretty_session(&sid, Some(&chosen.display().to_string()), "view chat", true),
     );
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1466,7 +1466,7 @@ fn a_new_chat_attach_creates_a_fresh_draft_and_binds_the_connection() {
     let dir = temp_data_dir("attach-new-chat");
     let host = Arc::new(Host::new());
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let sink = Arc::new(RecordingSink::default());
     state.set_sink(sink.clone());
 
@@ -1537,7 +1537,7 @@ fn an_existing_chat_without_a_root_carries_no_workspace_and_binds_to_itself() {
         &pretty_session(&sid, None, "rootless chat", true),
     );
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1565,7 +1565,7 @@ fn an_existing_chat_without_a_root_carries_no_workspace_and_binds_to_itself() {
 fn choosing_the_data_directory_as_a_root_is_refused() {
     let dir = temp_data_dir("attach-state-root");
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,
@@ -1637,7 +1637,7 @@ fn a_root_that_contains_the_data_dir_is_refused() {
         .to_string_lossy()
         .into_owned();
     let host = Host::new();
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     let response = call(
         &host,
         &dir,

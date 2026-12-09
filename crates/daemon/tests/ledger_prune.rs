@@ -49,6 +49,7 @@ fn action(request_id: &str, state: ToolActionState) -> ToolActionUpdate {
 fn prune(dir: &Path, payload: Value) -> Result<Value, String> {
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("prune-1", "ledger.prune");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

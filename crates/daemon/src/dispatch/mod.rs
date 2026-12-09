@@ -238,13 +238,13 @@ fn route(
         );
         return failure(request, local_refusal(entry.name));
     }
-    // The capability gate, right beside exposure: a remote connection may
-    // only run actions its account's role carries the key for. The host
-    // pipe carries the machine's own identity and never reaches this —
-    // the operating system already proved who asked there. An empty key
-    // set (unknown or disabled account, load failure) denies everything:
-    // fail closed, never open.
-    if state.remote && !state.allows(entry.capability.as_str()) {
+    // The capability gate, right beside exposure: every connection -
+    // the host pipe included - runs only actions its keys carry. The
+    // pipe's machine identity holds the local admin set, so agent work
+    // needs a signed-in account and the refusal says so by name. An
+    // empty key set (unknown or disabled account, load failure) denies
+    // everything: fail closed, never open.
+    if !state.allows(entry.capability.as_str()) {
         audit_event(
             data_dir,
             state,
@@ -253,6 +253,13 @@ fn route(
             "denied",
             "capability",
         );
+        if !state.remote && !state.has_session() {
+            return failure(
+                request,
+                "Local admin holds no account; sign in first: openbutler login <username>."
+                    .to_owned(),
+            );
+        }
         return failure(request, "Permission denied.".to_owned());
     }
     // The view-only gate on the resolved action (L3497-3499): the flag

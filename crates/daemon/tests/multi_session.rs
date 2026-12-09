@@ -130,7 +130,7 @@ fn a_chat_snapshot_carries_its_own_runtime_view() {
 
     // ...and the second chat still reads its own record's model.
     let sink = Arc::new(RecordingSink::default());
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     state.set_sink(sink.clone());
     let result = attach(&host, &dir, &mut state, &sink, "a1", &second);
     assert_eq!(
@@ -140,7 +140,7 @@ fn a_chat_snapshot_carries_its_own_runtime_view() {
     );
     // The first chat keeps its own as well.
     let first_sink2 = Arc::new(RecordingSink::default());
-    let mut first_state = DispatchState::new();
+    let mut first_state = common::signed_in_state();
     first_state.set_sink(first_sink2.clone());
     let first_result = attach(&host, &dir, &mut first_state, &first_sink2, "a2", &first);
     assert_eq!(
@@ -160,9 +160,9 @@ fn each_connection_receives_only_its_own_chat() {
 
     let first_sink = Arc::new(RecordingSink::default());
     let second_sink = Arc::new(RecordingSink::default());
-    let mut first_state = DispatchState::new();
+    let mut first_state = common::signed_in_state();
     first_state.set_sink(first_sink.clone());
-    let mut second_state = DispatchState::new();
+    let mut second_state = common::signed_in_state();
     second_state.set_sink(second_sink.clone());
 
     let first_result = attach(&host, &dir, &mut first_state, &first_sink, "a1", &first);
@@ -200,9 +200,9 @@ fn attaching_a_chat_does_not_move_the_other_connection() {
 
     let first_sink = Arc::new(RecordingSink::default());
     let second_sink = Arc::new(RecordingSink::default());
-    let mut first_state = DispatchState::new();
+    let mut first_state = common::signed_in_state();
     first_state.set_sink(first_sink.clone());
-    let mut second_state = DispatchState::new();
+    let mut second_state = common::signed_in_state();
     second_state.set_sink(second_sink.clone());
 
     attach(&host, &dir, &mut first_state, &first_sink, "a1", &first);

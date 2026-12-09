@@ -15,7 +15,9 @@ use serde_json::{Value, json};
 
 fn call(host: &Host, dir: &Path, enabled: Value) -> DaemonResponse {
     let request = DaemonRequest::new("r1", "settings.set-update").with("enabled", enabled);
-    handle(host, dir, &mut DispatchState::new(), &request)
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    handle(host, dir, &mut state, &request)
 }
 
 /// Reads the live switch through a call that drops the settings guard

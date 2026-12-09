@@ -262,6 +262,7 @@ fn a_failed_admin_action_leaves_pipe_evidence() {
     let dir = temp_data_dir("audit-dispatch");
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     // `sessions.prune` refuses an empty payload — the arm still records
     // the attempt, actor `local`, source `pipe`.
@@ -300,6 +301,7 @@ fn a_remote_exposure_refusal_names_the_session_that_asked() {
     let dir = temp_data_dir("audit-refused");
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
     state.set_remote(true);
     state.set_actor("dev-ABCDEF123");
     state.set_user("usr-ACCOUNT11");
@@ -343,6 +345,7 @@ fn query_refusals_are_the_hosts_own_sentences() {
     let dir = temp_data_dir("audit-refusals");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
 
     let error = refusal(dispatch::handle(
         &host,
@@ -374,6 +377,7 @@ fn audit_query_answers_newest_first_and_walks_oldest_on_ask() {
     }
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     let result = answer(dispatch::handle(
         &host,
@@ -415,6 +419,7 @@ fn the_background_check_records_itself_on_the_chain() {
     let dir = temp_data_dir("audit-background-check");
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     openbutler_daemon::update::record_check(&dir, &openbutler_daemon::update::Outcome::UpToDate);
     openbutler_daemon::update::record_check(

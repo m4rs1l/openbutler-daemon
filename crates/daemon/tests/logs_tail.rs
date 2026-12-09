@@ -13,11 +13,13 @@ use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
 fn call(host: &Host, dir: &Path, payload: Value) -> DaemonResponse {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("r1", "logs.tail");
     if let Value::Object(fields) = payload {
         request.payload = fields;
     }
-    handle(host, dir, &mut DispatchState::new(), &request)
+    handle(host, dir, &mut state, &request)
 }
 
 fn error_of(response: DaemonResponse) -> String {

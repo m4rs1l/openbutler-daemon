@@ -16,6 +16,12 @@ use openbutler_daemon::skills::{
 };
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 
+fn local_admin() -> DispatchState {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    state
+}
+
 fn root(dir: &Path, scope: SkillScope) -> SkillRoot {
     SkillRoot {
         path: dir.to_path_buf(),
@@ -183,8 +189,7 @@ fn the_action_reports_the_global_roots() {
     let host = Host::new();
     host.reload_settings(&dir).expect("settings load");
     let request = DaemonRequest::new("r1", "skills.list");
-    let DaemonResponse::Success { result, .. } =
-        handle(&host, &dir, &mut DispatchState::new(), &request)
+    let DaemonResponse::Success { result, .. } = handle(&host, &dir, &mut local_admin(), &request)
     else {
         panic!("expected a success envelope");
     };
@@ -214,8 +219,7 @@ fn a_workspace_in_the_payload_is_ignored() {
     request
         .payload
         .insert("workspace".to_owned(), serde_json::json!(workspace));
-    let DaemonResponse::Success { result, .. } =
-        handle(&host, &dir, &mut DispatchState::new(), &request)
+    let DaemonResponse::Success { result, .. } = handle(&host, &dir, &mut local_admin(), &request)
     else {
         panic!("expected a success envelope");
     };

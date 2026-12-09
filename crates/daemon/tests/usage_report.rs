@@ -16,6 +16,12 @@ mod common;
 
 use std::path::{Path, PathBuf};
 
+fn local_admin() -> DispatchState {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    state
+}
+
 use chrono::TimeZone;
 use common::temp_data_dir;
 use openbutler_daemon::dispatch::{DispatchState, Host, handle};
@@ -88,7 +94,7 @@ fn request(payload: Value) -> DaemonRequest {
 
 fn call(dir: &Path, payload: Value) -> DaemonResponse {
     let host = Host::new();
-    handle(&host, dir, &mut DispatchState::new(), &request(payload))
+    handle(&host, dir, &mut local_admin(), &request(payload))
 }
 
 fn report_of(response: DaemonResponse) -> Value {

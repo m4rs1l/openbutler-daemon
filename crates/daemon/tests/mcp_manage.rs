@@ -17,6 +17,7 @@ use serde_json::{Value, json};
 fn call(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new(id, "mcp.manage");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {
@@ -59,6 +60,7 @@ fn a_remote_connection_cannot_install_or_remove_a_server() {
 
     // Local: the install lands, so the remote remove has something to hit.
     let mut local = dispatch::DispatchState::new();
+    local.trust_machine_identity();
     let mut add = DaemonRequest::new("l1", "mcp.manage");
     add.payload.insert("command".to_owned(), json!("add"));
     add.payload.insert("id".to_owned(), json!("local"));

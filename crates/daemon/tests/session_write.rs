@@ -18,7 +18,7 @@ mod common;
 use std::path::Path;
 use std::sync::{Arc, Barrier, Mutex};
 
-use common::{bound_state, pretty_session, session_id, temp_data_dir, with_binding, write_session};
+use common::{pretty_session, session_id, temp_data_dir, with_binding, write_session};
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -159,7 +159,7 @@ fn new_refuses_while_the_current_chat_runs() {
     let executor = RecordingExecutor::default();
     *executor.busy.lock().unwrap() = true;
     host.set_executor(Arc::new(executor));
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(1);
     write_session(&dir, &id, &pretty_session(&id, None, "Busy chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -175,7 +175,7 @@ fn new_refuses_while_the_current_chat_runs() {
 fn new_creates_an_invisible_draft_and_points_the_connection_at_it() {
     let dir = temp_data_dir("sw-new-ok");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     state.set_sink(Arc::new(AcceptSink));
 
     let response = call(&host, &dir, &mut state, request("1", "session.new", &[]));
@@ -221,7 +221,7 @@ fn new_creates_an_invisible_draft_and_points_the_connection_at_it() {
 fn new_rejects_a_non_string_project_id() {
     let dir = temp_data_dir("sw-new-proj");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let response = call(
         &host,
@@ -249,7 +249,7 @@ fn new_rejects_a_non_string_project_id() {
 fn select_project_is_no_longer_an_action() {
     let dir = temp_data_dir("sw-no-proj");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let response = call(
         &host,
@@ -271,7 +271,7 @@ fn select_project_is_no_longer_an_action() {
 fn add_entry_needs_an_open_chat() {
     let dir = temp_data_dir("sw-entry-open");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let response = call(
         &host,
@@ -290,7 +290,7 @@ fn add_entry_needs_an_open_chat() {
 fn add_entry_rejects_malformed_entries_with_the_source_messages() {
     let dir = temp_data_dir("sw-entry-bad");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(2);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -328,7 +328,7 @@ fn add_entry_rejects_malformed_entries_with_the_source_messages() {
 fn add_entry_appends_a_notice_immediately() {
     let dir = temp_data_dir("sw-entry-notice");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(3);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -381,7 +381,7 @@ fn concurrent_add_entry_requests_preserve_every_success() {
         let id = id.clone();
         let barrier = Arc::clone(&barrier);
         workers.push(std::thread::spawn(move || {
-            let mut state = bound_state();
+            let mut state = common::attached_state();
             load_chat(&host, &dir, &mut state, &id);
             barrier.wait();
             let response = call(
@@ -434,7 +434,7 @@ fn concurrent_add_entry_requests_preserve_every_success() {
 fn add_entry_gates_everything_but_notices_on_a_view_only_chat() {
     let dir = temp_data_dir("sw-entry-view");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(4);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -475,7 +475,7 @@ fn add_entry_gates_everything_but_notices_on_a_view_only_chat() {
 fn save_reasoning_persists_with_the_chat() {
     let dir = temp_data_dir("sw-reasoning");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(5);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -515,7 +515,7 @@ fn save_reasoning_persists_with_the_chat() {
 fn save_reasoning_validates_the_variant_id() {
     let dir = temp_data_dir("sw-reasoning-bad");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(6);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -536,7 +536,7 @@ fn save_reasoning_validates_the_variant_id() {
 fn save_show_reasoning_toggles_with_the_chat() {
     let dir = temp_data_dir("sw-show");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(7);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
     load_chat(&host, &dir, &mut state, &id);
@@ -574,7 +574,7 @@ fn save_approval_mode_lands_in_settings_and_the_live_copy() {
     std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
     let host = Host::new();
     host.reload_settings(&dir).unwrap();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
 
     let response = call(
         &host,
@@ -618,7 +618,7 @@ fn save_approval_mode_lands_in_settings_and_the_live_copy() {
 fn flush_passes_for_an_open_chat_and_reports_a_missing_one() {
     let dir = temp_data_dir("sw-flush");
     let host = Host::new();
-    let mut state = bound_state();
+    let mut state = common::attached_state();
     let id = session_id(8);
     write_session(&dir, &id, &pretty_session(&id, None, "Chat", true));
 
@@ -631,34 +631,35 @@ fn flush_passes_for_an_open_chat_and_reports_a_missing_one() {
 }
 
 #[test]
-fn session_new_stamps_the_owning_account_and_leaves_the_pipe_unowned() {
+fn session_new_stamps_the_owning_account_on_every_chat() {
     let dir = temp_data_dir("session-owner-stamp");
     let host = Host::new();
 
     // A signed-in connection creates a chat: the stamp ties it to the
     // account — the row member scoping will filter on later.
-    let mut signed_in = bound_state();
-    signed_in.set_user("usr-ACCOUNT11");
-    let response = call(
-        &host,
-        &dir,
-        &mut signed_in,
-        request("1", "session.new", &[]),
-    );
+    let mut first = common::attached_state();
+    first.set_user("usr-ACCOUNT11");
+    let response = call(&host, &dir, &mut first, request("1", "session.new", &[]));
     success_result(response);
-    let owned = signed_in
+    let owned_first = first
         .current_session()
         .expect("the connection points at the chat")
         .to_owned();
 
-    // The host pipe carries no account: that chat stays unowned — visible
-    // to admins only — never wrongly visible to a member later.
-    let mut pipe = bound_state();
-    let response = call(&host, &dir, &mut pipe, request("2", "session.new", &[]));
+    // A second account's chat is owned by it too: the gate refuses the
+    // session surface to a connection that never signed in, so no chat
+    // can exist without an owner to scope it.
+    let mut second = common::attached_state();
+    second.set_user("usr-ACCOUNT22");
+    let response = call(&host, &dir, &mut second, request("2", "session.new", &[]));
     success_result(response);
+    let owned_second = second
+        .current_session()
+        .expect("the connection points at the chat")
+        .to_owned();
 
     let connection = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
-    let rows: Vec<(String, String)> = {
+    let mut rows: Vec<(String, String)> = {
         let mut statement = connection
             .prepare("SELECT session_id, user_id FROM session_owners")
             .unwrap();
@@ -669,10 +670,15 @@ fn session_new_stamps_the_owning_account_and_leaves_the_pipe_unowned() {
             .collect()
     };
     drop(connection);
+    rows.sort();
+    let mut expected = vec![
+        (owned_first, "usr-ACCOUNT11".to_owned()),
+        (owned_second, "usr-ACCOUNT22".to_owned()),
+    ];
+    expected.sort();
     assert_eq!(
-        rows,
-        vec![(owned, "usr-ACCOUNT11".to_owned())],
-        "exactly the signed-in chat is owned; the pipe chat stays out"
+        rows, expected,
+        "every chat is owned by the account that created it"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

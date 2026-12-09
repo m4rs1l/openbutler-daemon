@@ -88,7 +88,8 @@ fn the_pipe_hears_the_machine_with_every_key() {
 
     let host = Host::new();
     let mut state = bound_state();
-    // The pipe admission trusts the machine identity with every key.
+    // The pipe admission trusts the machine identity with the local
+    // admin set - never the account surface.
     state.trust_machine_identity();
     let result = answer(dispatch::handle(&host, &dir, &mut state, &request()));
 
@@ -99,8 +100,8 @@ fn the_pipe_hears_the_machine_with_every_key() {
     let keys = result["keys"].as_array().expect("keys array");
     assert_eq!(
         keys.len(),
-        openbutler_protocol::Capability::ALL.len(),
-        "the machine identity holds the full set: {keys:?}"
+        openbutler_protocol::Capability::MACHINE_ADMIN.len(),
+        "the machine identity holds the local admin set: {keys:?}"
     );
 
     let _ = std::fs::remove_dir_all(&dir);

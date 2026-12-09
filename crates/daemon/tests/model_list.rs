@@ -65,6 +65,7 @@ fn write_settings(dir: &Path, yaml: &str) {
 
 fn call(host: &Host, dir: &Path, payload: Value) -> DaemonResponse {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("m1", "catalog.listToolModels");
     request.payload = payload.as_object().cloned().unwrap_or_default();
     handle(host, dir, &mut state, &request)

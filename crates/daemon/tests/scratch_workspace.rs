@@ -54,7 +54,7 @@ fn a_session_without_a_directory_carries_no_workspace() {
     let id = seed(&dir, "ses-AAAAAAAAA", None);
     let host = Host::new();
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     let result = attach(&host, &dir, &mut state, "a1", &id);
     // No chosen directory: the answer invents no root and stamps no
@@ -97,7 +97,7 @@ fn an_explicit_directory_still_wins() {
     let id = seed(&dir, "ses-EEEEEEEEE", Some(&chosen));
     let host = Host::new();
     host.reload_settings(&dir).expect("settings load");
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
 
     let result = attach(&host, &dir, &mut state, "a1", &id);
     assert_eq!(

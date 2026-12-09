@@ -19,9 +19,9 @@ fn call(dir: &Path) -> Value {
     let host = Host::new();
     host.reload_settings(dir).expect("settings load");
     let request = DaemonRequest::new("r1", "about.report");
-    let DaemonResponse::Success { result, .. } =
-        handle(&host, dir, &mut DispatchState::new(), &request)
-    else {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    let DaemonResponse::Success { result, .. } = handle(&host, dir, &mut state, &request) else {
         panic!("expected a success envelope");
     };
     result

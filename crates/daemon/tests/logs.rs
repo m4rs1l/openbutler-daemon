@@ -69,6 +69,7 @@ fn a_bare_query_answers_the_newest_twenty_newest_first() {
     seed(&data_dir, 30);
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     let result = answer(dispatch::handle(
         &host,
@@ -118,6 +119,7 @@ fn filters_narrow_the_window_and_bad_values_refuse() {
     seed(&data_dir, 5);
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     // A level the seed does not carry answers empty, not everything.
     let result = answer(dispatch::handle(
@@ -188,6 +190,7 @@ fn set_level_changes_the_thresholds_the_host_reports_back() {
         move |line| sink_lines.lock().unwrap().push(line.to_owned()),
     ));
     let mut state = bound_state();
+    state.trust_machine_identity();
 
     // Raise the global threshold to debug: the snapshot says so…
     let result = answer(dispatch::handle(

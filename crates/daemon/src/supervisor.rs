@@ -215,12 +215,15 @@ async fn handle_connection(
     // The gate rides the connection: the account's role and keys, empty
     // on store failure so the gate denies by default.
     let mut state = DispatchState::new();
-    // A loopback peer carries the machine's own identity, never a remote
-    // account's: the gate skips it exactly as it skips the host pipe.
+    // A loopback peer is the machine's own door: the local admin set,
+    // the same identity the host pipe carries. A remote peer rides the
+    // account its token admitted.
     state.set_remote(!loopback);
     state.set_actor(identity.session.id.clone());
     state.set_user(identity.session.user_id.clone());
-    if let Ok((role, capabilities)) =
+    if loopback {
+        state.trust_machine_identity();
+    } else if let Ok((role, capabilities)) =
         crate::auth::UserStore::new(&data_dir).role_and_capabilities(&identity.session.user_id)
     {
         state.set_role(&role);
@@ -1023,9 +1026,11 @@ mod tests {
         let dir = temp_data_dir("roundtrip");
 
         // An account through the host's own dispatch (the empty store
-        // makes this first row the admin whatever role it asks for).
+        // makes this first row the admin whatever role it asks for),
+        // with the machine identity the pipe admission carries.
         let host = Host::new();
         let mut state = DispatchState::new();
+        state.trust_machine_identity();
         let admin = DaemonRequest::new("t-admin", "user.add")
             .with("username", "admin")
             .with("password", "roundtrip-secret-1")

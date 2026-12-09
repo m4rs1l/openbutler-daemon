@@ -1,7 +1,8 @@
-//! The dispatch capability gate: a remote connection runs only the actions
-//! its account's role carries the key for, an unknown account is denied
-//! everything (fail closed), and the host pipe keeps the machine's own
-//! authority — the OS already proved who asks there.
+//! The dispatch capability gate: every connection - the remote doors and
+//! the host pipe alike - runs only the actions its keys carry, an unknown
+//! account is denied everything (fail closed), and the pipe's machine
+//! identity holds the local admin set: maintenance answers, agent work
+//! needs a signed-in account.
 //!
 //! Fail-before: before the gate, `route()` resolved identity (exposure,
 //! view-only) but never the role, so any admitted remote session could run
@@ -155,10 +156,11 @@ fn an_unknown_remote_account_is_denied_everything() {
 
 #[test]
 fn the_host_pipe_keeps_machine_authority() {
-    // The pipe never loads an account: its authority comes from the
-    // operating system, so the capability gate must not speak here — a
-    // payload refusal from the arm itself is the expected answer for an
-    // empty manage-surface call.
+    // The pipe carries the machine's own identity: the local admin set,
+    // loaded the way admission loads it. The gate speaks for it like
+    // for any connection - a payload refusal from the arm itself is
+    // the expected answer for an empty manage-surface call, never a
+    // permission refusal.
     let dir = temp_data_dir("gate-pipe");
     UserStore::new(&dir)
         .create("owner", "correct horse battery")
@@ -166,6 +168,7 @@ fn the_host_pipe_keeps_machine_authority() {
     let host = Host::new();
 
     let mut state = bound_state();
+    state.trust_machine_identity();
     match dispatch::handle(&host, &dir, &mut state, &request("status")) {
         DaemonResponse::Success { .. } => {}
         DaemonResponse::Failure { error, .. } => {
@@ -280,8 +283,8 @@ fn an_admin_may_restart_a_host_from_anywhere_and_a_member_may_not() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The host pipe's status reports every key the machine identity holds:
-/// the setup is not the gate (the gate skips the pipe) but the screen -
+/// The host pipe's status reports the local admin keys the machine
+/// identity holds: the setup is the gate's input now, and the screen -
 /// an empty list there would tell the operator they hold nothing.
 #[test]
 fn the_pipe_status_reports_every_declared_key() {
@@ -292,14 +295,14 @@ fn the_pipe_status_reports_every_declared_key() {
 
     let mut caps: Vec<String> = state.capabilities();
     caps.sort();
-    let mut expected: Vec<String> = openbutler_protocol::Capability::ALL
+    let mut expected: Vec<String> = openbutler_protocol::Capability::MACHINE_ADMIN
         .iter()
         .map(|key| key.as_str().to_owned())
         .collect();
     expected.sort();
     assert_eq!(
         caps, expected,
-        "the machine identity holds every declared key"
+        "the machine identity holds the local admin set"
     );
 
     let response = dispatch::handle(
@@ -319,8 +322,65 @@ fn the_pipe_status_reports_every_declared_key() {
         .collect();
     assert_eq!(
         reported.len(),
-        openbutler_protocol::Capability::ALL.len(),
-        "status renders the full set, not an empty line"
+        openbutler_protocol::Capability::MACHINE_ADMIN.len(),
+        "status renders the local admin set, not an empty line"
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The pipe is not outside the gate: the machine identity holds the
+/// local admin set, so host and account maintenance answer on a
+/// sessionless pipe while the account surface refuses with the
+/// sign-in sentence - and a signed-in pipe runs it on the account's
+/// keys.
+#[test]
+fn the_pipe_holds_the_local_admin_set_and_needs_an_account_for_agent_work() {
+    let dir = temp_data_dir("pipe-admin");
+    let owner = UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("admin row and seeds");
+    let host = Host::new();
+
+    // Local admin work answers on a sessionless pipe.
+    let mut state = bound_state();
+    state.trust_machine_identity();
+    match dispatch::handle(&host, &dir, &mut state, &request("user.list")) {
+        DaemonResponse::Success { .. } => {}
+        DaemonResponse::Failure { error, .. } => {
+            panic!("local admin lists users, got: {error}")
+        }
+    }
+
+    // The account surface refuses with the sign-in sentence.
+    let mut agent = bound_state();
+    agent.trust_machine_identity();
+    let error = refusal(dispatch::handle(
+        &host,
+        &dir,
+        &mut agent,
+        &request("notifications.list"),
+    ));
+    assert_eq!(
+        error,
+        "Local admin holds no account; sign in first: openbutler login <username>."
+    );
+
+    // A signed-in pipe connection carries the account's keys and runs it.
+    let mut signed = bound_state();
+    signed.trust_machine_identity();
+    signed.set_actor("ses-PIPE000001");
+    signed.set_user(owner.id.clone());
+    let (role, capabilities) = UserStore::new(&dir)
+        .role_and_capabilities(&owner.id)
+        .expect("the store answers");
+    signed.set_role(&role);
+    signed.set_capabilities(capabilities);
+    match dispatch::handle(&host, &dir, &mut signed, &request("notifications.list")) {
+        DaemonResponse::Success { .. } => {}
+        DaemonResponse::Failure { error, .. } => {
+            panic!("a signed-in pipe runs the session surface, got: {error}")
+        }
+    }
+
     let _ = std::fs::remove_dir_all(&dir);
 }

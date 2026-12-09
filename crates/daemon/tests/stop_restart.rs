@@ -57,6 +57,7 @@ fn stop(host: &Host, dir: &Path, state: &mut DispatchState, payload: Value) -> D
 
 fn refusal(host: &Host, dir: &Path, payload: Value) -> String {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     match stop(host, dir, &mut state, payload) {
         DaemonResponse::Failure { error, .. } => error,
         DaemonResponse::Success { result, .. } => panic!("expected a refusal, got {result}"),
@@ -98,6 +99,7 @@ fn a_restart_stop_notifies_every_other_connection() {
         .register(other.clone() as SharedSink, Door::Tcp);
     let requester = sink();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     state.set_sink(requester.clone() as SharedSink);
 
     let response = stop(&host, &dir, &mut state, json!({ "restart": true }));
@@ -133,6 +135,7 @@ fn a_plain_stop_uses_the_stopping_wording() {
     host.clients()
         .register(other.clone() as SharedSink, Door::Tcp);
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
 
     let response = stop(&host, &dir, &mut state, json!({}));
     assert!(matches!(response, DaemonResponse::Success { .. }));
@@ -155,6 +158,7 @@ fn stop_defers_the_shutdown_to_the_connection() {
     let shutdown = host.subscribe_shutdown();
     assert!(!*shutdown.borrow());
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let response = stop(&host, &dir, &mut state, json!({ "restart": true }));
     assert!(matches!(response, DaemonResponse::Success { .. }));
     assert!(

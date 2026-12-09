@@ -19,7 +19,9 @@ fn call(host: &Host, dir: &Path, action: &str, payload: Value) -> DaemonResponse
     if let Value::Object(fields) = payload {
         request.payload = fields;
     }
-    handle(host, dir, &mut DispatchState::new(), &request)
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    handle(host, dir, &mut state, &request)
 }
 
 fn result_of(response: DaemonResponse) -> Value {
@@ -206,6 +208,7 @@ fn a_signed_in_remote_session_may_write_the_store() {
     seed(&dir);
     let host = host_over(&dir);
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     common::admit_as_admin(&mut state);
     let mut request = DaemonRequest::new("r1", "keys.add");
     request.payload.insert("provider".to_owned(), json!("mock"));

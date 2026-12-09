@@ -730,6 +730,7 @@ fn a_sign_out_without_a_session_says_so_instead_of_pretending() {
     let dir = scratch("logout-none");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let response = dispatch::handle(
         &host,
         &dir,
@@ -751,6 +752,7 @@ fn a_stale_uninstall_ask_points_at_the_control_plane() {
     let dir = scratch("stale-uninstall");
     let host = Host::new();
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let response = dispatch::handle(
         &host,
         &dir,

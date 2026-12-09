@@ -82,6 +82,12 @@ fn report_of(response: DaemonResponse) -> Value {
     result
 }
 
+fn local_admin() -> DispatchState {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    state
+}
+
 fn host_over(dir: &Path) -> Host {
     let host = Host::new();
     host.reload_settings(dir).expect("settings load");
@@ -142,7 +148,7 @@ fn mcp_rows_and_the_two_kv_lines_match_the_source() {
         ),
     );
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     let mcp = report["mcpServers"].as_array().unwrap();
     // Sorted id order (our store is a BTreeMap; documented divergence).
@@ -185,7 +191,7 @@ fn provider_rows_follow_the_stored_order_and_carry_kind_and_keys() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     let rows = report["providers"].as_array().unwrap();
     assert_eq!(rows.len(), 2);
@@ -219,7 +225,7 @@ fn without_a_catalog_the_tool_count_is_unknown_not_zero() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["catalogLoaded"], false);
     let rows = report["providers"].as_array().unwrap();
@@ -252,7 +258,7 @@ fn a_loaded_catalog_counts_tool_capable_models_for_catalog_providers_only() {
         &dir,
         Arc::new(DeadTransport),
     )));
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["catalogLoaded"], true);
     let rows = report["providers"].as_array().unwrap();
@@ -273,7 +279,7 @@ fn no_provider_is_the_source_refusal_pair() {
     let dir = temp_data_dir("cfg-empty");
     write_settings(&dir, "reasoning: high\n");
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["hasProviders"], false);
     assert_eq!(report["readiness"]["ready"], false);
@@ -298,7 +304,7 @@ fn a_configured_provider_without_a_catalog_still_owes_the_catalog() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["readiness"]["ready"], false);
     assert_eq!(
@@ -333,7 +339,7 @@ fn a_custom_provider_with_a_default_pair_is_ready() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["readiness"]["ready"], true);
     assert_eq!(report["readiness"]["problems"], json!([]));
@@ -362,7 +368,7 @@ fn an_unset_default_falls_back_to_the_most_used_usable_model() {
     seed_usage(&dir, "mock", "favoured", now - 20_000);
     seed_usage(&dir, "mock", "favoured", now - 10_000);
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["default"]["modelId"], "favoured");
     assert_eq!(report["default"]["source"], "usage");
@@ -398,7 +404,7 @@ fn an_explicit_default_beats_recorded_usage() {
     seed_usage(&dir, "mock", "popular", now - 5_000);
     seed_usage(&dir, "mock", "popular", now - 4_000);
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
 
     assert_eq!(report["default"]["modelId"], "chosen");
     assert_eq!(report["default"]["source"], "settings");
@@ -422,7 +428,7 @@ fn the_reasoning_line_normalizes_auto_and_names_the_effective_variant() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
     assert_eq!(report["reasoning"], "default", "auto normalizes to default");
     assert_eq!(report["showReasoning"], false);
 
@@ -439,7 +445,7 @@ fn the_reasoning_line_normalizes_auto_and_names_the_effective_variant() {
          defaultModel: m\n",
     );
     host.reload_settings(&dir).unwrap();
-    let report = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let report = report_of(call(&host, &dir, &mut local_admin()));
     assert_eq!(report["reasoning"], "high (this model: default)");
     assert_eq!(report["showReasoning"], true, "absent means on");
 }
@@ -454,7 +460,7 @@ fn a_read_only_attachment_may_read_the_report() {
     )
     .unwrap();
     let host = host_over(&dir);
-    let mut state = DispatchState::new();
+    let mut state = local_admin();
     state.binding_key = Some("/ob/workspace".to_owned());
     state.read_only = true;
     let report = report_of(call(&host, &dir, &mut state));
@@ -479,7 +485,7 @@ async fn the_first_report_starts_the_download_and_the_next_one_sees_it() {
     let host = host_over(&dir);
     host.set_catalog(Arc::clone(&store));
 
-    let first = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let first = report_of(call(&host, &dir, &mut local_admin()));
     assert_eq!(first["catalogLoaded"], false);
     assert_eq!(
         first["catalogLoading"], true,
@@ -501,7 +507,7 @@ async fn the_first_report_starts_the_download_and_the_next_one_sees_it() {
         "exactly one download, never one per report"
     );
 
-    let second = report_of(call(&host, &dir, &mut DispatchState::new()));
+    let second = report_of(call(&host, &dir, &mut local_admin()));
     assert_eq!(second["catalogLoaded"], true);
     let rows = second["providers"].as_array().unwrap();
     assert_eq!(rows[0]["toolCapableCount"], 2);
@@ -525,7 +531,7 @@ fn a_fresh_draft_starts_on_the_usage_default() {
     let now = chrono::Utc::now().timestamp_millis();
     seed_usage(&dir, "mock", "remembered", now - 1_000);
     let host = host_over(&dir);
-    let mut state = DispatchState::new();
+    let mut state = common::signed_in_state();
     state.binding_key = Some("/ob/workspace".to_owned());
     let response = handle(
         &host,

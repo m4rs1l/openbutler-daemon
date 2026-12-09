@@ -26,6 +26,7 @@ fn workspace_beside(dir: &Path) -> PathBuf {
 fn call(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new(id, "schedule.manage");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

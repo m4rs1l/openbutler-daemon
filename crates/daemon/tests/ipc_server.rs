@@ -419,6 +419,20 @@ async fn session_list_returns_summaries_from_disk() {
     ));
 
     let mut client = client::connect(&endpoint).await;
+    // The session surface needs a signed-in connection.
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let login: Value = request(
+        &mut client,
+        &format!(
+            r#"{{"version":{},"id":"t-login","action":"login","username":"owner","password":"correct horse battery","device":"local"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    assert_eq!(login["ok"], Value::Bool(true), "login: {login}");
+
     let response: Value = request(
         &mut client,
         r#"{"version":2,"id":"t-list","action":"session.list"}"#,
@@ -499,6 +513,20 @@ async fn unknown_action_is_a_failure_response() {
 
     let mut client = client::connect(&endpoint).await;
     let mut buffer: Vec<u8> = Vec::new();
+
+    // The session surface (attach below) needs a signed-in connection.
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let login: Value = request(
+        &mut client,
+        &format!(
+            r#"{{"version":{},"id":"t-login","action":"login","username":"owner","password":"correct horse battery","device":"local"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    assert_eq!(login["ok"], Value::Bool(true), "login: {login}");
 
     // Unattached: the catalog answers first. A name it does not declare is
     // not an action, so the refusal is about the name and not about the

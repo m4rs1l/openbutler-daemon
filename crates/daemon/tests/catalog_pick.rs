@@ -57,6 +57,7 @@ fn payload() -> Value {
 
 fn call(host: &Host, dir: &Path, action: &str, payload: Value) -> DaemonResponse {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("c1", action);
     request.payload = payload.as_object().cloned().unwrap_or_default();
     handle(host, dir, &mut state, &request)

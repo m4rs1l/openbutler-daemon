@@ -20,7 +20,9 @@ fn request(listen: Value) -> DaemonRequest {
 }
 
 fn call(host: &Host, dir: &Path, listen: Value) -> DaemonResponse {
-    handle(host, dir, &mut DispatchState::new(), &request(listen))
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    handle(host, dir, &mut state, &request(listen))
 }
 
 fn success_json(response: DaemonResponse) -> Value {
@@ -120,12 +122,16 @@ fn a_missing_or_non_string_value_is_one_refusal() {
     let host = Host::new();
     host.reload_settings(&dir).unwrap();
 
-    let missing = handle(
-        &host,
-        &dir,
-        &mut DispatchState::new(),
-        &DaemonRequest::new("r2", "settings.set-listen"),
-    );
+    let missing = {
+        let mut state = DispatchState::new();
+        state.trust_machine_identity();
+        handle(
+            &host,
+            &dir,
+            &mut state,
+            &DaemonRequest::new("r2", "settings.set-listen"),
+        )
+    };
     assert_eq!(
         failure_text(missing),
         "listen must be a host:port address or null."

@@ -50,6 +50,7 @@ fn manage(input: Value) -> DaemonRequest {
 
 fn apply(host: &Host, dir: &Path, input: Value) -> openbutler_protocol::DaemonResponse {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     handle(host, dir, &mut state, &manage(input))
 }
 

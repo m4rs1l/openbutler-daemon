@@ -26,6 +26,7 @@ fn set_mode(mode: &str) -> DaemonRequest {
 
 fn apply(host: &Host, dir: &Path, mode: &str) -> openbutler_protocol::DaemonResponse {
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     handle(host, dir, &mut state, &set_mode(mode))
 }
 

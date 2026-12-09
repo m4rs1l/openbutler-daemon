@@ -37,6 +37,7 @@ fn signed_in(dir: &std::path::Path, user_id: &str) -> DispatchState {
     // Unattached, like every real CLI connection: no binding key, the
     // host-wide surface only.
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     state.set_remote(true);
     state.set_user(user_id);
     let (role, capabilities) = UserStore::new(dir)
@@ -164,6 +165,7 @@ fn both_device_arms_refuse_on_the_host_pipe() {
 
     // The pipe is the machine, not an account: nothing to list.
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let error = refusal(dispatch::handle(
         &host,
         &dir,
@@ -177,6 +179,7 @@ fn both_device_arms_refuse_on_the_host_pipe() {
 
     // ...and nothing of its own to revoke.
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     let mut req = request("device.revoke");
     req.payload
         .insert("sessionId".to_owned(), json!("dev-ANY000001"));
@@ -206,6 +209,7 @@ fn a_pipe_connection_with_an_account_lists_its_sessions() {
 
     // What the pipe's `login` admission leaves on the connection.
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     state.set_actor(issued.id.clone());
     state.set_user(&admin.id);
     let (role, capabilities) = UserStore::new(&dir)

@@ -30,6 +30,7 @@ fn seed(dir: &Path) {
 fn call(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new(id, "logs.tail");
     if let Value::Object(fields) = payload {
         for (key, value) in fields {

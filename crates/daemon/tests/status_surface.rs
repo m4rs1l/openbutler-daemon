@@ -30,6 +30,7 @@ fn quiet_sink() -> SharedSink {
 fn status_payload(data_dir: &std::path::Path, client_version: Option<&str>) -> serde_json::Value {
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("t-1", "status");
     if let Some(version) = client_version {
         request
@@ -50,6 +51,7 @@ fn status_payload_with_actions(
 ) -> serde_json::Value {
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("t-1", "status");
     if let Some(version) = client_version {
         request
@@ -234,6 +236,7 @@ fn a_malformed_action_list_is_refused() {
     let dir = temp_data_dir("status-actions-shape");
     let host = Host::new();
     let mut state = bound_state();
+    state.trust_machine_identity();
     let mut request = DaemonRequest::new("t-1", "status");
     request
         .payload
@@ -269,6 +272,7 @@ fn the_screen_lists_the_attached_clients_it_knows() {
         .identify(second_id, Some("user-2"), Some(""), None);
 
     let mut state = DispatchState::new();
+    state.trust_machine_identity();
     state.set_roster_id(second_id);
     let mut request = DaemonRequest::new("t-1", "status");
     request
@@ -368,6 +372,7 @@ fn the_session_row_names_the_asking_connection() {
 
     // The pipe speaks for the machine.
     let mut pipe = bound_state();
+    pipe.trust_machine_identity();
     let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut pipe, &request);
     let DaemonResponse::Success { result, .. } = response else {
         panic!("status must answer, got {response:?}");
@@ -422,6 +427,7 @@ fn the_pipe_session_line_names_the_signed_in_account() {
     let id = host.clients().register(sink, Door::Pipe);
     host.clients().identify(id, Some(""), Some(""), None);
     let mut sessionless = bound_state();
+    sessionless.trust_machine_identity();
     sessionless.set_roster_id(id);
     let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut sessionless, &request);
     let DaemonResponse::Success { result, .. } = response else {
