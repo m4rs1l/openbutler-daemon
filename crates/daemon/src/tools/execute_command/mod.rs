@@ -692,6 +692,112 @@ fn spawn_reader<R: Read + Send + 'static>(
 /// The boundary wrap for one spawn: bwrap on Linux, Seatbelt on macOS,
 /// the untouched spawn where the install has no native backend (which
 /// is also the Windows path - MXC lands with its own task).
+/// One shell run through Windows MXC (spec phase 5, the owner's
+/// decision): the SDK owns the one-shot lifecycle - spawn, capture and
+/// timeout - and answers the same result shape the local spawn does.
+/// Network and UI stay omitted (denied by default, matching the other
+/// backends); the state directory is never a granted path.
+#[cfg(windows)]
+fn run_shell_mxc(
+    command: &str,
+    cwd: &Path,
+    env: &ExecuteEnvironment,
+    timeout: Duration,
+    shell: &shell::ResolvedShell,
+) -> Value {
+    use mxc_sdk::v1::policy::FilesystemPolicy;
+    use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
+
+    // The command line the sandboxed shell receives: launcher flags
+    // first, the command text last - the same order the local spawn
+    // uses.
+    let mut cmdline = format!("\"{}\"", shell.executable);
+    for flag in &shell.launcher_args {
+        cmdline.push_str(&format!(" \"{flag}\""));
+    }
+    cmdline.push_str(&format!(" \"{command}\""));
+
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let mut request = ContainerRequest::new(cmdline);
+    request.filesystem = Some(FilesystemPolicy {
+        readwrite_paths: vec![
+            env.workspace_root.display().to_string(),
+            env.scratch_root.display().to_string(),
+        ],
+        readonly_paths: vec![format!("{system_root}\\System32")],
+        denied_paths: Vec::new(),
+        clear_policy_on_exit: None,
+    });
+    request.working_directory = Some(cwd.display().to_string());
+    // MXC requires these two; TEMP/TMP keep per-user files inside the
+    // granted scratch tree.
+    request.environment = Some(vec![
+        ("SystemRoot".to_owned(), system_root),
+        (
+            "LOCALAPPDATA".to_owned(),
+            env.scratch_root.display().to_string(),
+        ),
+        ("TEMP".to_owned(), env.scratch_root.display().to_string()),
+        ("TMP".to_owned(), env.scratch_root.display().to_string()),
+    ]);
+    request.timeout_ms = Some(timeout.as_millis().min(u128::from(u32::MAX)) as u32);
+
+    let mut result = serde_json::Map::new();
+    match run(request, RunOptions { telemetry: None }) {
+        Ok(execution) => {
+            let code = match execution.outcome {
+                mxc_sdk::v1::WaitResult::Exited(code) => Some(code),
+                _ => None,
+            };
+            let timed_out = !matches!(execution.outcome, mxc_sdk::v1::WaitResult::Exited(_));
+            if timed_out {
+                result.insert("status".into(), json!("timed_out"));
+                result.insert(
+                    "error".into(),
+                    json!(format!(
+                        "Tool exceeded {} seconds. Cancellation was requested; inspect the target before retrying because external effects may be incomplete.",
+                        timeout.as_secs()
+                    )),
+                );
+                result.insert("exitCode".into(), Value::Null);
+            } else {
+                result.insert(
+                    "status".into(),
+                    json!(if code == Some(0) {
+                        "completed"
+                    } else {
+                        "failed"
+                    }),
+                );
+                result.insert(
+                    "exitCode".into(),
+                    match code {
+                        Some(code) => json!(code),
+                        None => Value::Null,
+                    },
+                );
+                result.insert("error".into(), Value::Null);
+            }
+            let stdout = String::from_utf8_lossy(&execution.stdout);
+            let stderr = String::from_utf8_lossy(&execution.stderr);
+            result.insert("stdout".into(), json!(clean_output(&stdout)));
+            result.insert("stderr".into(), json!(clean_output(&stderr)));
+            result.insert("truncated".into(), json!(false));
+        }
+        Err(error) => {
+            // A backend that cannot serve the request (host prep, tier,
+            // policy): the honest failure, never a silent local spawn.
+            result.insert("status".into(), json!("failed"));
+            result.insert("exitCode".into(), Value::Null);
+            result.insert("error".into(), json!(format!("MXC: {error}")));
+            result.insert("stdout".into(), json!(""));
+            result.insert("stderr".into(), json!(""));
+            result.insert("truncated".into(), json!(false));
+        }
+    }
+    Value::Object(result)
+}
+
 #[cfg(unix)]
 fn wrap_spawn(
     executable: &str,
@@ -769,7 +875,15 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
         &env.scratch_root,
     );
     #[cfg(windows)]
-    let (program, arguments, spawn_cwd) = (shell.executable.clone(), arguments, cwd.to_path_buf());
+    let (program, arguments, spawn_cwd) = {
+        use crate::sandbox::native::NativeSandbox;
+        if NativeSandbox::detect() == NativeSandbox::Mxc {
+            // MXC owns the whole one-shot lifecycle (spawn, capture,
+            // timeout): the shell never reaches Command::spawn.
+            return run_shell_mxc(command, cwd, env, timeout, &shell);
+        }
+        (shell.executable.clone(), arguments, cwd.to_path_buf())
+    };
 
     let mut command_builder = Command::new(&program);
     command_builder
