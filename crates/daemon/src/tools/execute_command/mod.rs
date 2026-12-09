@@ -126,20 +126,20 @@ pub fn resolve_command_directory(value: Option<&Value>, workspace_root: &Path) -
 // --- workspace scope ---------------------------------------------------------
 
 /// The scope hook for this tool: the working directory first, then the
-/// command text itself against the trusted roots.
+/// command text itself against the trusted roots. `State` propagates
+/// from every layer — the state set is never downgraded into an
+/// approval prompt (the invariant: not approvable).
 pub fn command_scope(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> WorkspaceScope {
     let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
     let cwd_scope = classify_trusted_path(cwd, &roots, &env.data_dir);
     if cwd_scope != WorkspaceScope::Workspace {
         return cwd_scope;
     }
-    if command_changes_directory_outside_workspace(command, cwd, &roots) {
-        return WorkspaceScope::Outside;
+    let (cd_scope, effective) = classify_cd(command, cwd, &roots, &env.data_dir);
+    if cd_scope != WorkspaceScope::Workspace {
+        return cd_scope;
     }
-    if command_may_access_outside_workspace(command, cwd, &roots, &env.data_dir) {
-        return WorkspaceScope::Outside;
-    }
-    WorkspaceScope::Workspace
+    classify_command_access(command, cwd, &effective, &roots, &env.data_dir)
 }
 
 fn is_within_directory(root: &Path, target: &Path) -> bool {
@@ -160,11 +160,18 @@ fn normalize(path: &Path) -> PathBuf {
     }
 }
 
-fn command_changes_directory_outside_workspace(
+/// What the command's `cd` chain claims, plus where the shell ends up.
+/// `State` the moment an effective directory lands in the state set —
+/// checked per step, because a `cd` into state is itself an access;
+/// `Outside` for shapes that cannot prove insideness (unknown
+/// variables, quotes, popd). The second element is the walked final
+/// directory for the token pass to classify against.
+fn classify_cd(
     command: &str,
     cwd: &Path,
     roots: &[PathBuf],
-) -> bool {
+    data_dir: &Path,
+) -> (WorkspaceScope, PathBuf) {
     let segments = segment_split(command);
     let cd = cd_regex();
     let mut current_directory = cwd.to_path_buf();
@@ -174,7 +181,7 @@ fn command_changes_directory_outside_workspace(
         };
         let operation = captures[1].to_ascii_lowercase();
         if operation == "popd" || operation == "pop-location" {
-            return true;
+            return (WorkspaceScope::Outside, current_directory);
         }
         let target = captures[2].trim().to_owned();
         let target = {
@@ -189,52 +196,76 @@ fn command_changes_directory_outside_workspace(
                 .unwrap_or(&target);
             stripped.to_owned()
         };
-        if target.is_empty() || target.contains(['$', '%', '~']) {
-            return true;
+        if let Some(rest) = strip_variable(&target, "$OPENBUTLER_DATA_DIR") {
+            let base = data_dir.to_path_buf();
+            current_directory = match rest {
+                None => base,
+                Some(rest) => base.join(rest),
+            };
+        } else if let Some(rest) = strip_variable(&target, "%OPENBUTLER_DATA_DIR%") {
+            let base = data_dir.to_path_buf();
+            current_directory = match rest {
+                None => base,
+                Some(rest) => base.join(rest),
+            };
+        } else if target.is_empty() || target.contains(['$', '%', '~']) {
+            return (WorkspaceScope::Outside, current_directory);
+        } else {
+            let target = if let Some(quoted) = quoted_path(&target) {
+                quoted
+            } else if target.contains(' ') {
+                return (WorkspaceScope::Outside, current_directory);
+            } else {
+                target
+            };
+            let absolute = PathBuf::from(&target);
+            let absolute = if absolute.is_absolute() {
+                absolute
+            } else {
+                current_directory.join(&target)
+            };
+            current_directory = std::fs::canonicalize(&absolute).unwrap_or(absolute);
         }
-        let target = if let Some(quoted) = quoted_path(&target) {
-            quoted
-        } else if target.contains(' ') {
-            return true;
-        } else {
-            target
-        };
-        let absolute = PathBuf::from(&target);
-        let absolute = if absolute.is_absolute() {
-            absolute
-        } else {
-            current_directory.join(&target)
-        };
-        current_directory = std::fs::canonicalize(&absolute).unwrap_or(absolute);
+        if crate::self_protected::is_state_path_in(data_dir, &current_directory) {
+            return (WorkspaceScope::State, current_directory);
+        }
         if !roots
             .iter()
             .any(|root| is_within_directory(root, &current_directory))
         {
-            return true;
+            return (WorkspaceScope::Outside, current_directory);
         }
     }
-    false
+    (WorkspaceScope::Workspace, current_directory)
 }
 
-fn command_may_access_outside_workspace(
+/// What the command's own text claims: `State` as soon as one path
+/// candidate lands in the state set (never downgraded to an approval
+/// prompt), `Outside` for the shapes that cannot prove insideness,
+/// `Workspace` otherwise. Tokens classify against the initial cwd and
+/// — when a `cd` moved the shell — against the effective directory
+/// too. Arbitrary interpreter code and shell assignments are outside
+/// this transitional layer's claims: they cannot be proven from text
+/// and ask as ordinary outside paths until a sandbox boundary exists.
+fn classify_command_access(
     command: &str,
     cwd: &Path,
+    effective: &Path,
     roots: &[PathBuf],
     data_dir: &Path,
-) -> bool {
+) -> WorkspaceScope {
     for pattern in install_regexes() {
         if pattern.is_match(command) {
-            return true;
+            return WorkspaceScope::Outside;
         }
     }
-
     // Remote fetchers and piped interpreters: code from an unreviewed
     // producer, never bounded by the workspace.
     if remote_regex().is_match(command) || piped_shell_regex().is_match(command) {
-        return true;
+        return WorkspaceScope::Outside;
     }
-
     let text = url_mask_regex().replace_all(command, " ");
+    let mut answer = WorkspaceScope::Workspace;
     for pattern in path_patterns() {
         for captures in pattern.captures_iter(&text) {
             let Some(candidate) = captures.get(1) else {
@@ -248,23 +279,41 @@ fn command_may_access_outside_workspace(
             } else {
                 cwd.join(candidate)
             };
-            if classify_trusted_path(&expanded, roots, data_dir) != WorkspaceScope::Workspace {
-                return true;
+            match classify_trusted_path(&expanded, roots, data_dir) {
+                WorkspaceScope::State => return WorkspaceScope::State,
+                WorkspaceScope::Workspace => {}
+                _ => answer = WorkspaceScope::Outside,
             }
         }
     }
-
     // The regex layers see absolute shapes and fixed prefixes; the
     // token pass sees everything else a shell would expand — an
     // embedded `..`, a variable prefix, a bare parent reference.
     for token in path_tokens(command) {
-        if token_is_outside(&token, cwd, roots, data_dir) {
-            return true;
+        let initial = classify_token(&token, cwd, roots, data_dir);
+        let scope = if effective != cwd {
+            let moved = classify_token(&token, effective, roots, data_dir);
+            // State wins from either vantage point; otherwise the
+            // directory the shell is actually in decides, with the
+            // initial answer kept when it already proved a claim.
+            if initial == WorkspaceScope::State || moved == WorkspaceScope::State {
+                WorkspaceScope::State
+            } else if initial != WorkspaceScope::Workspace {
+                initial
+            } else {
+                moved
+            }
+        } else {
+            initial
+        };
+        match scope {
+            WorkspaceScope::State => return WorkspaceScope::State,
+            WorkspaceScope::Workspace => {}
+            _ => answer = WorkspaceScope::Outside,
         }
     }
-    false
+    answer
 }
-
 /// The command as a shell groups it: whitespace and metacharacters
 /// separate, quotes keep words together and never survive into the
 /// token, and a backslash is an ordinary character — a path separator
@@ -301,8 +350,6 @@ fn path_tokens(command: &str) -> Vec<String> {
     tokens
 }
 
-/// Whether one token names a path that lands outside every root. The
-/// answer expands what a shell would expand first: `~` is the home,
 /// What one path token claims about a root: `Outside`/`Unknown` for the
 /// shapes that cannot prove insideness, `State` when it lands in the
 /// application's own data, and the classifier's answer otherwise.
@@ -327,6 +374,18 @@ fn classify_token(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -
             None => cwd.to_path_buf(),
             Some(rest) => cwd.join(rest),
         }
+    } else if let Some(rest) = strip_variable(token, "$OPENBUTLER_DATA_DIR") {
+        // The daemon's own data directory: knowable, so it classifies
+        // as state instead of an unknown variable.
+        match rest {
+            None => data_dir.to_path_buf(),
+            Some(rest) => data_dir.join(rest),
+        }
+    } else if let Some(rest) = strip_variable(token, "%OPENBUTLER_DATA_DIR%") {
+        match rest {
+            None => data_dir.to_path_buf(),
+            Some(rest) => data_dir.join(rest),
+        }
     } else if token.starts_with('$') || token.starts_with('%') {
         return WorkspaceScope::Outside;
     } else if token.contains(['/', '\\']) || token == ".." {
@@ -345,11 +404,6 @@ fn classify_token(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -
     classify_trusted_path(&collapse(&joined), roots, data_dir)
 }
 
-/// The gate's boolean reading of one token: everything except a proven
-/// inside path counts as outside.
-fn token_is_outside(token: &str, cwd: &Path, roots: &[PathBuf], data_dir: &Path) -> bool {
-    classify_token(token, cwd, roots, data_dir) != WorkspaceScope::Workspace
-}
 /// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`
 /// followed by a path separator; `None` when the token only starts
 /// with the letters (`$PWDfoo` is a different variable).
@@ -662,6 +716,10 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
     command_builder
         .args(&arguments)
         .current_dir(cwd)
+        // The daemon's own configuration never reaches a child shell:
+        // `$OPENBUTLER_DATA_DIR` must not become an expansion channel
+        // the classifier cannot see.
+        .env_remove("OPENBUTLER_DATA_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());

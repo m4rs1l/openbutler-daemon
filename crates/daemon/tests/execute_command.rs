@@ -315,3 +315,94 @@ fn a_state_token_is_refused() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&env.data_dir);
 }
+
+#[test]
+fn state_shapes_in_a_command_are_state_not_outside() {
+    // The review's shapes: every one of these must read `State` - the
+    // non-approvable answer - never `Outside`, which would present the
+    // state set as an approval prompt.
+    let dir = temp_data_dir("exec-state-scope");
+    let env = environment(&dir);
+    let data = env.data_dir.display().to_string();
+    let name = env
+        .data_dir
+        .file_name()
+        .expect("data name")
+        .to_string_lossy()
+        .into_owned();
+
+    // A cd into the state set.
+    assert_eq!(
+        command_scope(&format!("cd {data}"), &env.workspace_root, &env),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::State,
+        "cd into state must be State, not an approval prompt"
+    );
+
+    // An absolute state token.
+    assert_eq!(
+        command_scope(
+            &format!("cat {data}/openbutler.db"),
+            &env.workspace_root,
+            &env
+        ),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::State,
+        "a state token must be State"
+    );
+
+    // The known data-dir variable.
+    assert_eq!(
+        command_scope(
+            "cat $OPENBUTLER_DATA_DIR/openbutler.db",
+            &env.workspace_root,
+            &env
+        ),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::State,
+        "the known data-dir variable must be State"
+    );
+
+    // A post-cd relative path: classified against the effective
+    // directory, not the initial cwd.
+    let sub = env.workspace_root.join("sub");
+    std::fs::create_dir_all(&sub).unwrap();
+    assert_eq!(
+        command_scope(
+            &format!("cd sub && cat ../../{name}/openbutler.db"),
+            &env.workspace_root,
+            &env
+        ),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::State,
+        "the effective directory decides"
+    );
+
+    // A benign workspace command stays inside.
+    assert_eq!(
+        command_scope("cat notes.md", &env.workspace_root, &env),
+        openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope::Workspace,
+        "benign commands stay inside"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
+
+#[test]
+fn the_data_dir_variable_is_refused_at_execution_too() {
+    let dir = temp_data_dir("exec-state-var");
+    let env = environment(&dir);
+    let value = execute_command(
+        &serde_json::json!({
+            "command": "cat $OPENBUTLER_DATA_DIR/openbutler.db"
+        }),
+        &env,
+        None,
+        None,
+    );
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
