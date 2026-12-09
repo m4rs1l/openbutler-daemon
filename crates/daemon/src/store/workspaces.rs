@@ -254,8 +254,14 @@ impl WorkspaceStore {
     ) -> Result<WorkspaceRecord, AuthError> {
         let now = i64::try_from(now_ms)
             .map_err(|_| corrupt("workspace timestamp is outside the database range"))?;
-        let connection = self.open()?;
-        connection
+        let mut connection = self.open()?;
+        // One transaction: the insert and its read-back are a single
+        // unit, the write discipline every store here follows, so a
+        // future update or delete can never split the pair.
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        transaction
             .execute(
                 "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6)
@@ -270,13 +276,16 @@ impl WorkspaceStore {
                 ],
             )
             .map_err(|error| database_error(&self.data_dir, error))?;
-        let record = connection
+        let record = transaction
             .query_row(
                 "SELECT id, owner, host, kind, root, created_at_ms
                  FROM workspaces WHERE owner = ?1 AND root = ?2",
                 params![owner, root],
                 read_row,
             )
+            .map_err(|error| database_error(&self.data_dir, error))?;
+        transaction
+            .commit()
             .map_err(|error| database_error(&self.data_dir, error))?;
         Ok(record)
     }
