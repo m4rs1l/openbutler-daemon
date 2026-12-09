@@ -116,6 +116,12 @@ is one frame; the socket door delimits frames with a newline.
 | `GET /ws` upgrade on the listen address | First frame `login`, then `auth` with the session token | Clients that need live frames (`attach`), including the CLI over the network |
 | `POST /api/{action}` on the listen address | `Authorization: Bearer <token>` | Anything that speaks HTTP: `curl`, a script, an Electron or TV client |
 
+Every `attach` success carries the session's workspace view beside the
+snapshot (`workspace: {id, host, kind, root}`), and every tool call
+accepts an optional `host` parameter (`client` or `container`) whose
+default comes from that workspace — the override direction is only
+toward `container`.
+
 The listen address also answers:
 
 | Route | Answer |

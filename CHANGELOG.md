@@ -23,6 +23,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   itself, and the keys that connection holds - the host composes the
   line, the client renders it. Pre-attach and behind the `self` key.
 
+- The `attach` answer carries the session's workspace view (`workspace:
+  {id, host, kind, root}`) and stamps `meta.workspaceId` on the
+  snapshot: one record per (owner, root), created on first attachment,
+  with the fallback root labelled `scratch` and existing owned sessions
+  backfilled once behind the `workspaces_migrated` guard. Every tool
+  call takes an optional `host` parameter (`client` or `container`)
+  defaulting to that workspace's host; the only override direction is
+  toward `container`, and a container host without a backend refuses
+  before running.
+
 ### Removed
 
 - `admin.create` is gone: account creation is one surface. `user.add`
