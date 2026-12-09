@@ -5,6 +5,22 @@
 
 use std::path::Path;
 
+/// The spec's sentence, byte-for-byte: what the client shows once for
+/// a root that shares the whole drive or the user's folder.
+pub const ROOT_WARNING_SENTENCE: &str = "You are sharing your whole drive (or your user folder) with the agent. Everything in it can be read and changed. Share anyway?";
+
+/// The one rule for an attach answer: the sentence rides along when the
+/// root warns and the owner has not acknowledged it yet. The answer
+/// itself never changes - the warning informs, it never blocks.
+pub fn root_warning_for(view: &serde_json::Value) -> Option<&'static str> {
+    let acked = view.get("rootWarningAck").is_some();
+    if acked {
+        return None;
+    }
+    let root = view.get("root").and_then(serde_json::Value::as_str)?;
+    needs_root_warning(std::path::Path::new(root)).then_some(ROOT_WARNING_SENTENCE)
+}
+
 /// True for the two shapes the spec names - the whole drive/filesystem
 /// root and the current user's home folder - and false for every
 /// ordinary project choice.

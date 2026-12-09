@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -65,6 +65,14 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
         "device_sessions",
         "user_id",
         "TEXT NOT NULL DEFAULT ''",
+    )?;
+    // Phase 6: the informed root warning's ack lives on the workspace
+    // record itself (one ack per root, never a side channel).
+    ensure_column(
+        connection,
+        "workspaces",
+        "root_warning_acknowledged_at",
+        "INTEGER",
     )?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())

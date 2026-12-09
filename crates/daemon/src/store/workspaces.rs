@@ -32,6 +32,10 @@ pub struct WorkspaceRecord {
     pub root: String,
     /// Creation stamp in epoch milliseconds.
     pub created_at_ms: i64,
+    /// When the owner acknowledged the informed root warning for this
+    /// root; `None` = not yet (the attach answer rides the sentence
+    /// along until then).
+    pub root_warning_acknowledged_at: Option<i64>,
 }
 
 /// The store. Every method is safe on a fresh data directory.
@@ -104,6 +108,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
         })?,
         root: row.get(4)?,
         created_at_ms: row.get(5)?,
+        root_warning_acknowledged_at: row.get(6)?,
     })
 }
 
@@ -206,8 +211,8 @@ impl WorkspaceStore {
             };
             created += transaction
                 .execute(
-                    "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                    "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                      ON CONFLICT(owner, root) DO NOTHING",
                     params![
                         id::WORKSPACE.mint(),
@@ -215,7 +220,8 @@ impl WorkspaceStore {
                         host_str(ExecutionHost::Client),
                         kind_str(kind),
                         root,
-                        ledger::now_ms()
+                        ledger::now_ms(),
+                        None::<i64>
                     ],
                 )
                 .map_err(|error| database_error(&self.data_dir, error))?;
@@ -270,8 +276,8 @@ impl WorkspaceStore {
             .map_err(|error| database_error(&self.data_dir, error))?;
         transaction
             .execute(
-                "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
                  ON CONFLICT(owner, root) DO NOTHING",
                 params![
                     id::WORKSPACE.mint(),
@@ -279,13 +285,14 @@ impl WorkspaceStore {
                     host_str(host),
                     kind_str(kind),
                     root,
-                    now
+                    now,
+                    None::<i64>
                 ],
             )
             .map_err(|error| database_error(&self.data_dir, error))?;
         let record = transaction
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
                  FROM workspaces WHERE owner = ?1 AND root = ?2",
                 params![owner, root],
                 read_row,
@@ -304,7 +311,7 @@ impl WorkspaceStore {
         };
         let record = connection
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
                  FROM workspaces WHERE id = ?1",
                 [id],
                 read_row,
@@ -322,7 +329,7 @@ impl WorkspaceStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT id, owner, host, kind, root, created_at_ms
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
                  FROM workspaces WHERE owner = ?1
                  ORDER BY created_at_ms DESC, id",
             )

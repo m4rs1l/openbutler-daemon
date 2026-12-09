@@ -181,6 +181,7 @@ fn stamp_workspace(
         host: record.host,
         kind: record.kind,
         root: record.root,
+        root_warning_ack: record.root_warning_acknowledged_at,
     })
 }
 
@@ -260,7 +261,16 @@ fn attach_session(
         ));
     }
     super::session_write::queue_attach_event(state, snapshot, runtime);
-    serde_json::to_value(result).map_err(|_| "The attach response could not be serialized.".into())
+    let mut value = serde_json::to_value(result)
+        .map_err(|_| "The attach response could not be serialized.".to_owned())?;
+    // The informed root warning rides along on the answer (spec: it
+    // never blocks, the client shows it once and acks it).
+    if let Some(view) = value.get("workspace").cloned()
+        && let Some(sentence) = crate::workspace_warning::root_warning_for(&view)
+    {
+        value["rootWarning"] = serde_json::json!(sentence);
+    }
+    Ok(value)
 }
 
 /// The non-chat ladder (daemon-host.ts L3365-3440): every attachment

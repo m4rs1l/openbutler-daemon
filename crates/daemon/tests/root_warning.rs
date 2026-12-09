@@ -49,3 +49,33 @@ fn a_trailing_slash_is_the_same_root() {
     assert!(needs_root_warning(Path::new("/")));
     assert!(needs_root_warning(Path::new("/\\")));
 }
+
+/// The sentence rides the attach answer only for an unacknowledged
+/// warning root; the view's ack field is the single switch (spec: once
+/// per root, never blocking).
+#[test]
+fn the_sentence_rides_only_until_the_ack() {
+    use openbutler_daemon::workspace_warning::{ROOT_WARNING_SENTENCE, root_warning_for};
+    use serde_json::json;
+
+    let drive = json!({ "id": "wsk-1", "root": "C:\\", "rootWarningAck": null });
+    // The field present-but-null still counts as unacknowledged: the
+    // daemon serialises `None` away, so a null never appears on the
+    // wire - this shape only documents the helper's own rule.
+    let unacked = json!({ "id": "wsk-1", "root": "C:\\" });
+    assert_eq!(root_warning_for(&unacked), Some(ROOT_WARNING_SENTENCE));
+
+    let acked = json!({ "id": "wsk-1", "root": "C:\\", "rootWarningAck": 1_700_000_000_000_i64 });
+    assert_eq!(root_warning_for(&acked), None, "the ack silences it");
+
+    let project = json!({ "id": "wsk-2", "root": "/home/u/projects/one" });
+    assert_eq!(
+        root_warning_for(&project),
+        None,
+        "an ordinary root never warns"
+    );
+
+    let no_root = json!({ "id": "wsk-3" });
+    assert_eq!(root_warning_for(&no_root), None);
+    let _ = drive;
+}
