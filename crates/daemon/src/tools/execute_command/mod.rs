@@ -636,6 +636,12 @@ fn spawn_reader<R: Read + Send + 'static>(
 }
 
 fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Duration) -> Value {
+    // Defence in depth (spec: self-protected enforcement point 6): the
+    // spawn itself refuses a state cwd, so a future caller that skips
+    // the resolver still cannot land a process in the state set.
+    if let Err(message) = crate::self_protected::refuse_state_path_in(&env.data_dir, cwd) {
+        return json!({ "status": "error", "error": message });
+    }
     let shell: ResolvedShell = match shell::resolve_shell(env.command_shell.as_deref()) {
         Ok(shell) => shell,
         Err(error) => {
@@ -803,4 +809,44 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
         );
     }
     Value::Object(result)
+}
+
+#[cfg(test)]
+mod spawn_guard_tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+    use super::*;
+
+    #[test]
+    fn the_spawn_refuses_a_state_cwd_even_if_the_resolver_lagged() {
+        let dir = std::env::temp_dir().join(format!(
+            "ob-test-spawn-state-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let env = ExecuteEnvironment {
+            workspace_root: dir.clone(),
+            scratch_root: dir.join("scratch"),
+            command_shell: None,
+            session_id: None,
+            data_dir: dir.clone(),
+            stop: None,
+        };
+        // Bypass every resolver: the spawn gets the state directory
+        // itself as its cwd (defence in depth, enforcement point 6).
+        let value = run_shell("echo should-not-run", &dir, &env, Duration::from_secs(5));
+        assert_eq!(value["status"], "error", "{value}");
+        assert_eq!(value["error"], crate::self_protected::REFUSAL, "{value}");
+        assert!(
+            !value["stdout"]
+                .as_str()
+                .unwrap_or_default()
+                .contains("should-not-run"),
+            "no process ever started"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
