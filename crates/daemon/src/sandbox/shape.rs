@@ -68,7 +68,7 @@ impl InstallShape {
     /// The auto choice: docker when the engine answers, else this
     /// platform's native sandbox, else the approval gate.
     pub fn detect() -> Self {
-        if docker_engine_answers() {
+        if engine_answers() {
             return Self::Docker;
         }
         #[cfg(target_os = "linux")]
@@ -112,7 +112,7 @@ fn marker_path(data_dir: &Path) -> PathBuf {
 /// Whether the docker engine answers `docker info` right now (the
 /// installer's own probe, ported): a missing binary or a dead daemon
 /// reads as "no".
-fn docker_engine_answers() -> bool {
+fn engine_answers() -> bool {
     let Ok(output) = std::process::Command::new("docker").arg("info").output() else {
         return false;
     };

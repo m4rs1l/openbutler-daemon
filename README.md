@@ -41,6 +41,20 @@ payloads are validated (no privileged mode, mounts confined to the account''s
 `sandbox/<account>/` tree, the state directory never mounted, network off
 unless a domain allowlist is configured).
 
+Per-platform boundary for the plain `install.sh` (auto-detected once at
+install, recorded in `<data-dir>/install-shape`, never re-probed):
+
+| Platform | Boundary |
+|---|---|
+| Linux | bubblewrap (`bwrap`) when installed |
+| macOS | Seatbelt (`sandbox-exec`, built in) |
+| Windows 11 24H2+ | MXC Execution Containers |
+| anything else | approval gate - the label says `approval required`, never `sandboxed` |
+
+`--native` / `-Shape` override the choice at install time; at runtime every
+decision reads the marker, and a native or approval install never offers the
+`container` host at all.
+
 | Flag | Effect |
 |---|---|
 | `--version <x.y.z>` | install a specific release instead of the latest |

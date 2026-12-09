@@ -35,6 +35,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- The plain install now runs its tools inside a real boundary: bwrap on
+  Linux, Seatbelt on macOS, MXC Execution Containers on Windows 11 24H2+
+  (verified on this machine: processcontainer). The installers detect the
+  shape once (`--native` / `-Shape` only override), record it in
+  `install-shape`, and every runtime decision reads that marker - a
+  native or approval install never offers the `container` host and never
+  probes docker at call time. Without any backend the install stays
+  approval-gated and says so in its label.
+
 - The docker install shape and the account''s agent container: one
   container per account mounting only that account''s
   `sandbox/<account>/` tree, built through a `sandbox` action the

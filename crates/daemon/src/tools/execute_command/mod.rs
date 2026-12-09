@@ -728,7 +728,14 @@ fn run_shell_mxc(
         denied_paths: Vec::new(),
         clear_policy_on_exit: None,
     });
-    request.working_directory = Some(cwd.display().to_string());
+    // MXC refuses Win32-prefixed paths (\\?\): hand it the plain form.
+    let working_directory = cwd.display().to_string();
+    let working_directory = working_directory
+        .strip_prefix(r"\\?\")
+        .or_else(|| working_directory.strip_prefix(r"\\.\"))
+        .unwrap_or(&working_directory)
+        .to_owned();
+    request.working_directory = Some(working_directory);
     // MXC requires these two; TEMP/TMP keep per-user files inside the
     // granted scratch tree.
     request.environment = Some(vec![
@@ -805,7 +812,14 @@ fn wrap_spawn(
     cwd: &std::path::Path,
     workspace_root: &std::path::Path,
     scratch_root: &std::path::Path,
+    data_dir: &std::path::Path,
 ) -> (String, Vec<String>, std::path::PathBuf) {
+    // Only a native install carries the native wrap: a docker install
+    // runs its sandboxes as containers, an approval install has no
+    // boundary, and a marker-less test tree gets neither.
+    if crate::sandbox::InstallShape::read(data_dir) != Some(crate::sandbox::InstallShape::Native) {
+        return (executable.to_owned(), arguments, cwd.to_path_buf());
+    }
     use crate::sandbox::native::NativeSandbox;
     let backend = NativeSandbox::detect();
 
@@ -873,11 +887,14 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
         cwd,
         &env.workspace_root,
         &env.scratch_root,
+        &env.data_dir,
     );
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = {
         use crate::sandbox::native::NativeSandbox;
-        if NativeSandbox::detect() == NativeSandbox::Mxc {
+        let native_install = crate::sandbox::InstallShape::read(&env.data_dir)
+            == Some(crate::sandbox::InstallShape::Native);
+        if native_install && NativeSandbox::detect() == NativeSandbox::Mxc {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.
             return run_shell_mxc(command, cwd, env, timeout, &shell);

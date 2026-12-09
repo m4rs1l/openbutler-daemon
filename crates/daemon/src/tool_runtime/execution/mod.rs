@@ -137,11 +137,20 @@ pub fn resolve_for(
     host: ExecutionHost,
     account_id: &str,
 ) -> Result<Box<dyn ToolBackend>, ExecutionError> {
+    resolve_for_in(host, account_id, &crate::config::data_dir())
+}
+
+/// [`resolve_for`] over an explicit data directory (the tests drive the
+/// shape marker without touching the machine's own).
+pub fn resolve_for_in(
+    host: ExecutionHost,
+    account_id: &str,
+    data_dir: &std::path::Path,
+) -> Result<Box<dyn ToolBackend>, ExecutionError> {
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
         ExecutionHost::Container => {
-            let shape =
-                InstallShape::read(&crate::config::data_dir()).unwrap_or(InstallShape::Approval);
+            let shape = InstallShape::read(data_dir).unwrap_or(InstallShape::Approval);
             if !shape.has_container() || account_id.is_empty() {
                 return Err(ExecutionError::BackendUnavailable(host));
             }
@@ -193,8 +202,26 @@ mod tests {
 
     #[test]
     fn resolve_for_with_an_account_hands_out_the_container_backend() {
-        let backend = resolve_for(ExecutionHost::Container, "alice").expect("account resolves");
+        // The shape marker drives the decision: a docker shape in a
+        // throwaway data dir hands out the backend; any other shape
+        // refuses (pinned below).
+        let dir = std::env::temp_dir().join(format!("ob-shape-resolve-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::sandbox::InstallShape::Docker.write(&dir).unwrap();
+        let backend =
+            resolve_for_in(ExecutionHost::Container, "alice", &dir).expect("docker shape resolves");
         assert_eq!(backend.host(), ExecutionHost::Container);
+
+        crate::sandbox::InstallShape::Native.write(&dir).unwrap();
+        let error = resolve_for_in(ExecutionHost::Container, "alice", &dir)
+            .err()
+            .expect("a native shape refuses");
+        assert_eq!(
+            error.to_string(),
+            "The container execution backend is not available on this host yet."
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// The recorded shape of one exec that reached the fake transport.
