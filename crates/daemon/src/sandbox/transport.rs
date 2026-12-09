@@ -1,0 +1,259 @@
+//! The docker transport: the control plane's only door to the socket.
+//!
+//! Every request that reaches here has already passed
+//! [`super::validate_create`] (or the container-name check) in the
+//! action handler; this module translates an accepted request into the
+//! docker API call and maps a missing engine onto the fixed
+//! unavailable sentence, never a panic.
+
+use super::{CreateRequest, SandboxTransport, UNAVAILABLE_TEXT};
+
+/// The transport over the platform's docker endpoint: the unix socket
+/// on Linux/macOS; on Windows the engine's own pipe and Docker
+/// Desktop's pipe (the active context differs per install), with
+/// `DOCKER_HOST` overriding both. The client is lazy, so each call
+/// walks the endpoints until one answers.
+pub struct DockerTransport {
+    #[cfg(unix)]
+    docker: bollard::Docker,
+    #[cfg(windows)]
+    candidates: Vec<bollard::Docker>,
+}
+
+/// The sentence a host without docker (or without access to its
+/// endpoint) answers with — the same fixed copy the seam ships.
+pub const UNAVAILABLE: &str = UNAVAILABLE_TEXT;
+
+/// A refused connection (endpoint missing, access denied, dead port)
+/// is the honest unavailable sentence; anything else keeps its text.
+fn unavailable(error: bollard::errors::Error) -> String {
+    let text = error.to_string();
+    if text.contains("No such file")
+        || text.contains("not found")
+        || text.contains("Cannot connect")
+        || text.contains("Access is denied")
+        || text.contains("The system cannot find the file")
+        || text.contains("client error (Connect)")
+        || text.contains("Connection refused")
+    {
+        UNAVAILABLE_TEXT.to_owned()
+    } else {
+        format!("Sandbox transport refused: {text}")
+    }
+}
+
+fn is_unavailable(message: &str) -> bool {
+    message == UNAVAILABLE_TEXT
+}
+
+#[cfg(windows)]
+fn pipe_hosts() -> Vec<String> {
+    if let Some(host) = std::env::var("DOCKER_HOST")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        return vec![host];
+    }
+    vec![
+        "npipe:////./pipe/docker_engine".to_owned(),
+        "npipe:////./pipe/dockerDesktopLinuxEngine".to_owned(),
+    ]
+}
+
+impl DockerTransport {
+    /// Connects to the platform's docker endpoint(s). The client is
+    /// lazy: the socket is dialled on the first call, so a missing
+    /// engine surfaces there and maps to [`UNAVAILABLE`].
+    pub fn connect() -> Result<Self, String> {
+        #[cfg(unix)]
+        {
+            bollard::Docker::connect_with_unix_defaults()
+                .map(|docker| Self { docker })
+                .map_err(|error| {
+                    let text = error.to_string();
+                    if text.contains("No such file") || text.contains("cannot find") {
+                        UNAVAILABLE_TEXT.to_owned()
+                    } else {
+                        format!("Sandbox transport refused: {text}")
+                    }
+                })
+        }
+        #[cfg(windows)]
+        {
+            let mut candidates = Vec::new();
+            let mut last = None;
+            for host in pipe_hosts() {
+                match bollard::Docker::connect_with_named_pipe(
+                    host.as_str(),
+                    // The engine's own default request timeout (bollard
+                    // keeps its constant private).
+                    120,
+                    bollard::API_DEFAULT_VERSION,
+                ) {
+                    Ok(docker) => candidates.push(docker),
+                    Err(error) => last = Some(error),
+                }
+            }
+            if candidates.is_empty() {
+                return Err(match last {
+                    Some(error) => {
+                        let text = error.to_string();
+                        if text.contains("cannot find") || text.contains("No such file") {
+                            UNAVAILABLE_TEXT.to_owned()
+                        } else {
+                            format!("Sandbox transport refused: {text}")
+                        }
+                    }
+                    None => UNAVAILABLE_TEXT.to_owned(),
+                });
+            }
+            Ok(Self { candidates })
+        }
+    }
+
+    fn binds(request: &CreateRequest) -> Vec<String> {
+        request
+            .mounts
+            .iter()
+            .map(|mount| {
+                let flag = if mount.readonly { ":ro" } else { "" };
+                format!("{}:{}{}", mount.source.display(), mount.target, flag)
+            })
+            .collect()
+    }
+
+    /// Runs one docker operation across the endpoints until one of
+    /// them answers with something other than "unavailable". A real
+    /// refusal (validation passed, engine said no) stops the walk.
+    #[cfg(windows)]
+    async fn first_answer<'a, F, Fut, T>(&'a self, mut call: F) -> Result<T, String>
+    where
+        F: FnMut(&'a bollard::Docker) -> Fut,
+        Fut: std::future::Future<Output = Result<T, bollard::errors::Error>> + 'a,
+    {
+        let mut last = None;
+        for docker in &self.candidates {
+            match call(docker).await {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    let message = unavailable(error);
+                    if !is_unavailable(&message) {
+                        return Err(message);
+                    }
+                    last = Some(message);
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| UNAVAILABLE_TEXT.to_owned()))
+    }
+
+    /// The single-endpoint walk (unix): identity, kept so both
+    /// platforms share one call shape in the trait impl.
+    #[cfg(unix)]
+    async fn first_answer<'a, F, Fut, T>(&'a self, mut call: F) -> Result<T, String>
+    where
+        F: FnMut(&'a bollard::Docker) -> Fut,
+        Fut: std::future::Future<Output = Result<T, bollard::errors::Error>> + 'a,
+    {
+        call(&self.docker).await.map_err(unavailable)
+    }
+}
+
+impl SandboxTransport for DockerTransport {
+    fn create<'a>(
+        &'a self,
+        request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let host_config = bollard::models::HostConfig {
+                binds: Some(Self::binds(request)),
+                privileged: Some(false),
+                ..Default::default()
+            };
+
+            let config = bollard::models::ContainerCreateBody {
+                image: Some("debian:stable-slim".to_owned()),
+                labels: Some(
+                    request
+                        .labels
+                        .iter()
+                        .map(|(key, value)| (key.clone(), value.clone()))
+                        .collect(),
+                ),
+                network_disabled: Some(matches!(request.network, super::NetworkPolicy::Disabled)),
+                host_config: Some(host_config),
+                tty: Some(false),
+                ..Default::default()
+            };
+
+            let options = bollard::query_parameters::CreateContainerOptionsBuilder::new()
+                .name(request.name.as_str())
+                .build();
+
+            self.first_answer(|docker| {
+                let options = options.clone();
+                let config = config.clone();
+                async move { docker.create_container(Some(options), config).await }
+            })
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn start<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.first_answer(|docker| async move {
+                docker
+                    .start_container(
+                        name,
+                        None::<bollard::query_parameters::StartContainerOptions>,
+                    )
+                    .await
+            })
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn stop<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.first_answer(|docker| async move {
+                docker
+                    .stop_container(
+                        name,
+                        None::<bollard::query_parameters::StopContainerOptions>,
+                    )
+                    .await
+            })
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn inspect<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let value = self
+                .first_answer(|docker| async move {
+                    docker
+                        .inspect_container(
+                            name,
+                            None::<bollard::query_parameters::InspectContainerOptions>,
+                        )
+                        .await
+                })
+                .await?;
+            serde_json::to_string(&value)
+                .map_err(|error| format!("Sandbox inspect refused: {error}"))
+        })
+    }
+}

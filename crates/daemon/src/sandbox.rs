@@ -7,6 +7,9 @@
 //! and refuses on the first violated rule; the daemon never imports a
 //! socket path, it only builds requests from these constructors.
 
+pub mod transport;
+pub use transport::{DockerTransport, UNAVAILABLE};
+
 use std::path::{Path, PathBuf};
 
 /// The container path every account's workspace is mounted at.
@@ -113,12 +116,25 @@ fn lexical_inside(path: &Path, root: &Path) -> bool {
 
 /// The transport the control plane drives after validation. Task 3 ships
 /// the docker implementation; the seam exists so validation and the
-/// action's framing are testable without a socket.
+/// action's framing are testable without a socket. Futures are boxed so
+/// the trait stays object-safe behind `&dyn`.
 pub trait SandboxTransport: Send + Sync {
-    fn create(&self, request: &CreateRequest) -> Result<(), String>;
-    fn start(&self, name: &str) -> Result<(), String>;
-    fn stop(&self, name: &str) -> Result<(), String>;
-    fn inspect(&self, name: &str) -> Result<String, String>;
+    fn create<'a>(
+        &'a self,
+        request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn start<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn stop<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn inspect<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
 }
 
 /// A transport that always answers the fixed unavailable sentence: the
@@ -127,19 +143,35 @@ pub trait SandboxTransport: Send + Sync {
 pub struct UnavailableTransport;
 
 impl SandboxTransport for UnavailableTransport {
-    fn create(&self, _request: &CreateRequest) -> Result<(), String> {
-        Err("The container execution backend is not available on this host yet.".to_owned())
+    fn create<'a>(
+        &'a self,
+        _request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }
-    fn start(&self, _name: &str) -> Result<(), String> {
-        Err("The container execution backend is not available on this host yet.".to_owned())
+    fn start<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }
-    fn stop(&self, _name: &str) -> Result<(), String> {
-        Err("The container execution backend is not available on this host yet.".to_owned())
+    fn stop<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }
-    fn inspect(&self, _name: &str) -> Result<String, String> {
-        Err("The container execution backend is not available on this host yet.".to_owned())
+    fn inspect<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }
 }
+
+/// The fixed copy every unavailable answer carries.
+const UNAVAILABLE_TEXT: &str = "The container execution backend is not available on this host yet.";
 
 /// The container name a lifecycle op may name: exactly the shape
 /// `container_name` produces, so an op can never address a foreign

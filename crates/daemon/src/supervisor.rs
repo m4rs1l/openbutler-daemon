@@ -299,13 +299,21 @@ async fn lifecycle(
     data_dir: &Path,
     request: &DaemonRequest,
 ) -> Result<Value, String> {
-    lifecycle_with(
-        state,
-        data_dir,
-        request,
-        &crate::sandbox::UnavailableTransport,
-    )
-    .await
+    // The docker client is lazy: a host without an engine falls back
+    // to the unavailable placeholder, and every answer stays the fixed
+    // sentence instead of a half-run.
+    match crate::sandbox::DockerTransport::connect() {
+        Ok(transport) => lifecycle_with(state, data_dir, request, &transport).await,
+        Err(_) => {
+            lifecycle_with(
+                state,
+                data_dir,
+                request,
+                &crate::sandbox::UnavailableTransport,
+            )
+            .await
+        }
+    }
 }
 
 /// The action body with the sandbox transport injected: production
@@ -404,7 +412,7 @@ async fn lifecycle_with(
                 }
             }
         }
-        "sandbox" => handle_sandbox(state, data_dir, request, transport),
+        "sandbox" => handle_sandbox(state, data_dir, request, transport).await,
         _ => unreachable!("the action set is closed"),
     }
 }
@@ -412,7 +420,7 @@ async fn lifecycle_with(
 /// The container lifecycle op: decode, validate by the pure spec, then
 /// hand the validated request to the transport. Nothing reaches the
 /// transport before `validate_create` (or the name check) accepts it.
-fn handle_sandbox(
+async fn handle_sandbox(
     state: &DispatchState,
     data_dir: &Path,
     request: &DaemonRequest,
@@ -434,7 +442,7 @@ fn handle_sandbox(
                 .map_err(|error| format!("Sandbox create refused: {error}"))?;
             validate_create(&create, data_dir)?;
             let name = create.name.clone();
-            transport.create(&create)?;
+            transport.create(&create).await?;
             (json!({ "op": "create", "name": name.clone() }), name)
         }
         "start" | "stop" | "inspect" => {
@@ -445,10 +453,10 @@ fn handle_sandbox(
                 .to_owned();
             validate_container_name(&name)?;
             match op.as_str() {
-                "start" => transport.start(&name)?,
-                "stop" => transport.stop(&name)?,
+                "start" => transport.start(&name).await?,
+                "stop" => transport.stop(&name).await?,
                 _ => {
-                    let info = transport.inspect(&name)?;
+                    let info = transport.inspect(&name).await?;
                     let value = json!({ "op": "inspect", "name": name.clone(), "info": info });
                     sandbox_audit(data_dir, state, &op, &name, "ok");
                     return Ok(value);
@@ -1100,20 +1108,36 @@ mod tests {
     }
 
     impl crate::sandbox::SandboxTransport for RecordingTransport {
-        fn create(&self, request: &crate::sandbox::CreateRequest) -> Result<(), String> {
+        fn create<'a>(
+            &'a self,
+            request: &'a crate::sandbox::CreateRequest,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
             self.created.lock().unwrap().push(request.name.clone());
-            Ok(())
+            Box::pin(std::future::ready(Ok(())))
         }
-        fn start(&self, name: &str) -> Result<(), String> {
+        fn start<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
             self.started.lock().unwrap().push(name.to_owned());
-            Ok(())
+            Box::pin(std::future::ready(Ok(())))
         }
-        fn stop(&self, name: &str) -> Result<(), String> {
+        fn stop<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
+        {
             self.stopped.lock().unwrap().push(name.to_owned());
-            Ok(())
+            Box::pin(std::future::ready(Ok(())))
         }
-        fn inspect(&self, name: &str) -> Result<String, String> {
-            Ok(format!("{{\"name\":\"{name}\"}}"))
+        fn inspect<'a>(
+            &'a self,
+            name: &'a str,
+        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+        {
+            Box::pin(std::future::ready(Ok(format!("{{\"name\":\"{name}\"}}"))))
         }
     }
 
