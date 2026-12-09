@@ -150,6 +150,14 @@ impl DispatchState {
         }
     }
 
+    /// Whether admission minted a session for this connection: the raw
+    /// actor field, before [`Self::actor`] reads an empty one back as
+    /// `local`. The pipe without a `login` has none; a `login` on any
+    /// door does.
+    pub fn has_session(&self) -> bool {
+        !self.actor.is_empty()
+    }
+
     /// Records the authenticated identity for audit evidence.
     pub fn set_actor(&mut self, actor: impl Into<String>) {
         self.actor = actor.into();

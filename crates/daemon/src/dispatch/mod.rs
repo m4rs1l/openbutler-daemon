@@ -1023,9 +1023,10 @@ fn route(
         // The account directory: one read that records nothing, four
         // mutations whose ok/failed line names the account that asked.
         "auth.logout" => {
-            // A session exists only on a remote connection (admission mints
-            // it); the pipe signs in nowhere, so there is nothing to revoke.
-            if !state.remote {
+            // A session exists wherever admission minted one: the remote
+            // socket and, since the pipe admits a `login` opening frame,
+            // this door too. Without a sign-in there is nothing to revoke.
+            if !state.has_session() {
                 failure(
                     request,
                     "This connection has no session to sign out.".to_owned(),

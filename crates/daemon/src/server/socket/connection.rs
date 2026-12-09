@@ -286,7 +286,7 @@ where
                 &mut pending,
             )
             .await?;
-            admit(&auth, &frame, &outbound, &data_dir).await
+            admit(&auth, &frame, &outbound, &data_dir, "tcp").await
         };
         remote_identity = tokio::time::timeout(auth_timeout, admission)
             .await
@@ -331,9 +331,45 @@ where
         // The host pipe carries the machine's own identity: every key,
         // the same set the status screen shows for an admin session.
         dispatch_state.trust_machine_identity();
-        // The pipe states no user or device: the screen shows the machine
-        // identity for it.
-        host.clients().identify(roster_id, Some(""), Some(""), None);
+        // ...and a `login` opening frame is the same admission the
+        // remote socket and the control plane run: the account is
+        // verified, a session is minted, and this connection then
+        // speaks for that account. Any other opening frame is the
+        // pipe's historical first request - it waits in the queue the
+        // main loop below already drains.
+        let opening = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await;
+        if let Some(frame) = opening {
+            if opens_with_login(&frame) {
+                let Some(identity) = admit(&auth, &frame, &outbound, &data_dir, "pipe").await
+                else {
+                    // The refusal is already on the wire; the door
+                    // closes the way the remote one does.
+                    drop(dispatch_state);
+                    drop(roster);
+                    drop_connection(outbound, writer_task).await;
+                    return;
+                };
+                dispatch_state.set_actor(identity.session.id.clone());
+                dispatch_state.set_user(identity.session.user_id.clone());
+                remote_identity = Some(identity);
+            } else {
+                pending.push_front(frame);
+            }
+        }
+        if let Some(identity) = &remote_identity {
+            // Admission resolved who this connection is: the roster keeps
+            // it for the status screen's `session` row.
+            host.clients().identify(
+                roster_id,
+                Some(&identity.username),
+                Some(&identity.device),
+                None,
+            );
+        } else {
+            // The pipe states no user or device: the screen shows the machine
+            // identity for it.
+            host.clients().identify(roster_id, Some(""), Some(""), None);
+        }
     }
 
     loop {
@@ -453,13 +489,23 @@ where
     }
 }
 
-/// The admission verdict for one remote opening frame: answer with the fixed
+/// Whether an opening frame is the `login` admission - the same
+/// classification the remote socket and the control plane run on
+/// their first frame.
+fn opens_with_login(frame: &[u8]) -> bool {
+    auth_plane::parse_admission_frame(frame)
+        .is_some_and(|parsed| matches!(parsed.classify(), FirstFrame::Login { .. }))
+}
+
+/// The admission verdict for one opening frame: answer with the fixed
 /// wording and retain the verified identity for per-request revalidation.
+/// `source` names the door in the audit chain (`tcp` / `pipe`).
 async fn admit(
     auth: &AuthService,
     frame: &[u8],
     outbound: &Outbound,
     data_dir: &std::path::Path,
+    source: &str,
 ) -> Option<RemoteIdentity> {
     if check_json_budget(frame).is_err() {
         return None;
@@ -506,7 +552,7 @@ async fn admit(
                             target: &device,
                             result: "ok",
                             code: "",
-                            source: "tcp",
+                            source,
                         },
                     );
                     Some(RemoteIdentity {
@@ -527,7 +573,7 @@ async fn admit(
                             target: &device,
                             result: "denied",
                             code: error.message(),
-                            source: "tcp",
+                            source,
                         },
                     );
                     None
@@ -550,7 +596,7 @@ async fn admit(
                         target: "",
                         result: "denied",
                         code: auth_plane::SESSION_REFUSED,
-                        source: "tcp",
+                        source,
                     },
                 );
                 return None;

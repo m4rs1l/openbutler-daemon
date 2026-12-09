@@ -162,6 +162,131 @@ async fn status_reports_this_process_over_the_wire() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
+// --- Local admission --------------------------------------------------------
+
+/// The pipe signs in: a `login` opening frame is the same admission the
+/// remote socket and the control plane run - the account is verified, a
+/// session is minted, and the connection then speaks for that account
+/// (the roster's `session` row, `auth.logout` on the same door). Before
+/// this, the pipe routed `login` to dispatch, where the catalog refused
+/// it with "Unknown IPC action: login".
+#[tokio::test]
+async fn the_pipe_admits_a_login_opening_frame() {
+    let data_dir = temp_data_dir("ipc-local-login");
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+
+    let mut client = client::connect(&endpoint).await;
+    let response: Value = request(
+        &mut client,
+        &format!(
+            r#"{{"version":{},"id":"t-login","action":"login","username":"owner","password":"correct horse battery","device":"local"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    let typed: DaemonResponse = serde_json::from_value(response).unwrap();
+    validate_response(&typed, DAEMON_PROTOCOL_VERSION).expect("envelope must validate");
+    let DaemonResponse::Success { result, .. } = typed else {
+        panic!("the pipe must admit the sign-in");
+    };
+    assert!(
+        result.get("deviceId").is_some_and(Value::is_string),
+        "a session is issued: {result}"
+    );
+    assert!(
+        result.get("token").is_some_and(Value::is_string),
+        "the session token travels back: {result}"
+    );
+    assert!(
+        result.get("expiresAt").is_some_and(Value::is_string),
+        "the expiry travels back: {result}"
+    );
+
+    // The connection continues after admission: the next frame dispatches.
+    let after: Value = request(
+        &mut client,
+        r#"{"version":2,"id":"t-after","action":"status"}"#,
+    )
+    .await;
+    assert_eq!(
+        after["ok"],
+        Value::Bool(true),
+        "status after login: {after}"
+    );
+
+    // The session the pipe minted is this connection's own: signing out
+    // revokes it, the same sentence the remote door answers with.
+    let out: Value = request(
+        &mut client,
+        r#"{"version":2,"id":"t-out","action":"auth.logout"}"#,
+    )
+    .await;
+    assert_eq!(out["ok"], Value::Bool(true), "sign-out: {out}");
+    assert_eq!(out["result"]["revoked"], Value::Bool(true), "{out}");
+    assert_eq!(
+        out["result"]["lines"][0]["text"], "Signed out; this device's session is revoked.",
+        "the host's own sentence"
+    );
+
+    host.request_shutdown();
+    served
+        .await
+        .expect("server must stop")
+        .expect("server must stop cleanly");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+/// A wrong password on the pipe answers with the same fixed sentence
+/// every other door uses - never a store detail, never "Unknown IPC
+/// action".
+#[tokio::test]
+async fn the_pipe_refuses_a_bad_password_with_the_fixed_sentence() {
+    let data_dir = temp_data_dir("ipc-local-login-bad");
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+
+    let mut client = client::connect(&endpoint).await;
+    let response: Value = request(
+        &mut client,
+        &format!(
+            r#"{{"version":{},"id":"t-bad","action":"login","username":"owner","password":"wrong password","device":"local"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    let typed: DaemonResponse = serde_json::from_value(response).unwrap();
+    let DaemonResponse::Failure { error, .. } = typed else {
+        panic!("a wrong password must be refused");
+    };
+    assert_eq!(error, openbutler_protocol::auth::LOGIN_FAILED);
+
+    host.request_shutdown();
+    served
+        .await
+        .expect("server must stop")
+        .expect("server must stop cleanly");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 // --- Endpoint exclusivity ---------------------------------------------------
 
 /// The first pipe instance claims the name exclusively: a held name must
