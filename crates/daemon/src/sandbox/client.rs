@@ -127,22 +127,30 @@ impl SandboxClient {
 /// marker must be non-empty - the admission classifier only reads an
 /// `auth` frame whose token has at least one character, and the
 /// loopback arm never verifies the value (the same marker
-/// `connect_local_plane` presents). Pinned byte-for-byte by the
-/// client tests.
+/// `connect_local_plane` presents). Newline-terminated: the plane's
+/// decoder completes frames the way every other door does, and an
+/// unterminated knock waits for admission until it times out.
+/// Pinned byte-for-byte by the client tests.
 pub fn knock_frame() -> String {
-    serde_json::json!({
+    let mut frame = serde_json::json!({
         "version": DAEMON_PROTOCOL_VERSION,
         "id": "sandbox-knock",
         "action": "auth",
         "token": "local",
     })
-    .to_string()
+    .to_string();
+    frame.push('\n');
+    frame
 }
 
 /// One action frame: the protocol envelope, serialized once here so the
-/// wire shape has a single producer.
+/// wire shape has a single producer - newline-terminated like every
+/// other door's frames (the plane's decoder never completes a frame
+/// that is not).
 pub fn request_frame(request: &DaemonRequest) -> Result<String, serde_json::Error> {
-    serde_json::to_string(request)
+    let mut frame = serde_json::to_string(request)?;
+    frame.push('\n');
+    Ok(frame)
 }
 
 /// Reads one JSON answer off the socket (the plane sends one frame

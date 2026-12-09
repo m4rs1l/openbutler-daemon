@@ -42,7 +42,9 @@ async fn the_sync_wrapper_survives_a_runtime_thread() {
 }
 
 /// The knock and the request frame, byte-for-byte: the plane's own
-/// admission parser and envelope decoder read exactly this JSON.
+/// admission parser and envelope decoder read exactly this JSON -
+/// newline-terminated, the way every door frames its wire (an
+/// unterminated frame never completes in the decoder).
 #[test]
 fn the_frames_are_pinned() {
     use openbutler_daemon::sandbox::client::{knock_frame, request_frame};
@@ -51,10 +53,14 @@ fn the_frames_are_pinned() {
     assert_eq!(
         knock_frame(),
         format!(
-            r#"{{"version":{},"id":"sandbox-knock","action":"auth","token":"local"}}"#,
+            "{{\"version\":{},\"id\":\"sandbox-knock\",\"action\":\"auth\",\"token\":\"local\"}}\n",
             openbutler_protocol::DAEMON_PROTOCOL_VERSION
         ),
         "the knock shape is the admission contract"
+    );
+    assert!(
+        knock_frame().ends_with('\n'),
+        "the decoder only completes newline-terminated frames"
     );
 
     let mut payload = serde_json::Map::new();

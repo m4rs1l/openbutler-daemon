@@ -857,6 +857,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// The real client crosses the real admission: a knock over a
+    /// real WebSocket reaches the handler instead of the first-frame
+    /// refusal. The knock once carried no trailing newline, so the
+    /// decoder never completed the frame, the admission timed out,
+    /// and every account lifecycle op died at the plane with "must
+    /// authenticate first".
+    #[tokio::test]
+    async fn the_clients_knock_reaches_the_handler_over_a_real_socket() {
+        let dir = temp_data_dir("knock-e2e");
+        let (listener, bound) = bind_plane(0).await.expect("the plane binds");
+        let served = tokio::spawn(serve_listener(listener, dir.clone()));
+        let client =
+            crate::sandbox::client::SandboxClient::with_url(format!("ws://127.0.0.1:{bound}"));
+        let mut payload = serde_json::Map::new();
+        payload.insert("op".to_owned(), serde_json::json!("inspect"));
+        payload.insert(
+            "name".to_owned(),
+            serde_json::json!("openbutler-sandbox-usr-nonexistent"),
+        );
+        let outcome = client.sandbox_op(payload).await;
+        let text = match outcome {
+            Ok(value) => format!("{value:?}"),
+            Err(error) => error,
+        };
+        assert!(
+            !text.contains("must authenticate first"),
+            "the knock reached the handler: {text}"
+        );
+        served.abort();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// The machine's own door: loopback admits without a session - the
     /// peer address is the identity, the same trust the host pipe carries.
     /// A remote peer with the same marker is refused unchanged. The
