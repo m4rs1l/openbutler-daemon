@@ -109,6 +109,7 @@ fn the_ack_is_owner_scoped_and_idempotent() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "C:\\work\\project",
+            openbutler_daemon::config::machine_id(&dir),
             1_700_000_000_000,
         )
         .expect("record");

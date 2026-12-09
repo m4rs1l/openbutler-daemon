@@ -14,6 +14,13 @@ fn now() -> u64 {
     1_700_000_000_000
 }
 
+/// The origin every synthetic record carries: this temp dir's own
+/// machine id. These tests never assert on it — the origin pins live
+/// in their own tests — they only need a stable, non-empty value.
+fn origin(dir: &Path) -> String {
+    openbutler_daemon::config::machine_id(dir)
+}
+
 /// The schema without the workspace migration: the guard lives in
 /// `openbutler_state` and is stamped by the store, so opening through the
 /// ledger first lets a test seed rows and then reconstruct the
@@ -54,6 +61,7 @@ fn upsert_then_get_roundtrips_the_record() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/work/a",
+            origin(&dir),
             now(),
         )
         .expect("upsert");
@@ -78,6 +86,7 @@ fn upsert_is_idempotent_for_the_same_owner_and_root() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/work/a",
+            origin(&dir),
             now(),
         )
         .expect("first");
@@ -87,6 +96,7 @@ fn upsert_is_idempotent_for_the_same_owner_and_root() {
             ExecutionHost::Client,
             WorkspaceKind::Scratch,
             "/work/a",
+            origin(&dir),
             now() + 1,
         )
         .expect("second");
@@ -110,6 +120,7 @@ fn the_same_root_for_two_accounts_stays_two_records() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/shared",
+            origin(&dir),
             now(),
         )
         .expect("a");
@@ -119,6 +130,7 @@ fn the_same_root_for_two_accounts_stays_two_records() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/shared",
+            origin(&dir),
             now(),
         )
         .expect("b");
@@ -141,6 +153,7 @@ fn list_for_owner_orders_newest_first() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/older",
+            origin(&dir),
             now(),
         )
         .expect("older");
@@ -150,6 +163,7 @@ fn list_for_owner_orders_newest_first() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/newer",
+            origin(&dir),
             now() + 1_000,
         )
         .expect("newer");
@@ -299,6 +313,7 @@ fn a_timestamp_outside_the_range_reports_the_database_path() {
             ExecutionHost::Client,
             WorkspaceKind::Selected,
             "/x",
+            origin(&dir),
             u64::MAX,
         )
         .expect_err("a timestamp beyond i64 must fail");
@@ -312,6 +327,138 @@ fn a_timestamp_outside_the_range_reports_the_database_path() {
         }
         other => panic!("a store database error was expected: {other:?}"),
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+// --- the origin machine ------------------------------------------------------
+
+#[test]
+fn upsert_carries_the_origin_and_never_retargets_it() {
+    let dir = temp_data_dir("ws-origin");
+    let store = WorkspaceStore::new(&dir);
+    let first = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/a",
+            "/home/u/machine-a",
+            now(),
+        )
+        .expect("first");
+    assert_eq!(
+        first.origin, "/home/u/machine-a",
+        "the declared origin rides the record"
+    );
+
+    // Same pair, a different origin input: the stored origin wins - the
+    // selection-lock rule made observable (a record never retargets).
+    let again = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/a",
+            "/home/u/machine-b",
+            now() + 1,
+        )
+        .expect("again");
+    assert_eq!(
+        again.origin, "/home/u/machine-a",
+        "a stored origin is never rewritten"
+    );
+
+    // A second root leaves the first record's origin alone.
+    let second = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/b",
+            "/home/u/machine-b",
+            now() + 2,
+        )
+        .expect("second");
+    assert_eq!(
+        second.origin, "/home/u/machine-b",
+        "a fresh selection stamps its own origin"
+    );
+    let loaded = store.get(&first.id).expect("get").expect("row");
+    assert_eq!(
+        loaded.origin, "/home/u/machine-a",
+        "the first record kept its origin across the second selection"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn migration_backfills_the_origin_with_the_install_machine_id() {
+    let dir = temp_data_dir("ws-origin-migrate");
+    // The old shape: no `origin` column, one row, version left at zero -
+    // exactly the file an install carried before this schema.
+    {
+        let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("create");
+        connection
+            .execute_batch(
+                "CREATE TABLE workspaces (
+                    id TEXT PRIMARY KEY,
+                    owner TEXT NOT NULL,
+                    host TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    root TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL,
+                    UNIQUE(owner, root)
+                );
+                INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms)
+                VALUES ('wsk-000000001', 'usr-A', 'client', 'selected', '/legacy', 1700000000000);",
+            )
+            .expect("old shape");
+    }
+    let _ = openbutler_daemon::ledger::open_writable(&dir).expect("migrate runs");
+    let connection = rusqlite::Connection::open(dir.join("openbutler.db")).expect("reopen");
+    let origin: String = connection
+        .query_row("SELECT origin FROM workspaces", [], |row| row.get(0))
+        .expect("the origin column exists after the migration");
+    assert_eq!(
+        origin,
+        openbutler_daemon::config::machine_id(&dir),
+        "an upgraded row is routable the moment it lands: backfilled with this install's id"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn machine_id_is_stable_and_a_corrupt_file_is_preserved_as_backup() {
+    let dir = temp_data_dir("machine-id");
+    let first = openbutler_daemon::config::machine_id(&dir);
+    assert_eq!(first.len(), 32, "32 hex characters: {first}");
+    assert!(
+        first.bytes().all(|byte| byte.is_ascii_hexdigit()),
+        "hex only: {first}"
+    );
+    assert_eq!(
+        openbutler_daemon::config::machine_id(&dir),
+        first,
+        "stable for the life of the install"
+    );
+    let text = std::fs::read_to_string(dir.join("machine.json")).expect("file");
+    assert!(text.contains(&first), "the file carries the id: {text}");
+
+    // A corrupt file earns a fresh id, but the old bytes survive as
+    // `.bak` - never a silent rewrite of the install's identity.
+    std::fs::write(dir.join("machine.json"), "not json at all").expect("corrupt");
+    let regenerated = openbutler_daemon::config::machine_id(&dir);
+    assert_ne!(regenerated, first, "a corrupt file regenerates");
+    let backup = std::fs::read_to_string(dir.join("machine.json.bak")).expect(".bak");
+    assert_eq!(backup, "not json at all", "the old file survives as .bak");
+    assert_eq!(
+        openbutler_daemon::config::machine_id(&dir),
+        regenerated,
+        "the fresh id is now stable"
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

@@ -1657,3 +1657,122 @@ fn a_root_that_contains_the_data_dir_is_refused() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+// --- the origin machine on the selection --------------------------------------
+
+#[test]
+fn a_selection_stamps_the_declared_origin_or_the_daemons_own() {
+    let dir = temp_data_dir("attach-origin");
+    let workspace = temp_data_dir("attach-origin-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let other = temp_data_dir("attach-origin-workspace-other");
+    std::fs::create_dir_all(&other).unwrap();
+    let host = Host::new();
+    let mut state = common::signed_in_state();
+
+    // With originId: the client's own machine lands on the record.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "o1",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(workspace.display().to_string())),
+                ("originId", json!("/home/u/machine-b")),
+            ],
+        ),
+    );
+    let result = success_result(response);
+    let id = result["workspace"]["id"].as_str().expect("id");
+    let record = WorkspaceStore::new(&dir)
+        .get(id)
+        .expect("get")
+        .expect("the record exists");
+    assert_eq!(
+        record.origin, "/home/u/machine-b",
+        "the declared origin rides the record"
+    );
+
+    // Without originId: the daemon stamps its own machine id - the
+    // client never becomes the source of truth by omission.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "o2",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(other.display().to_string())),
+            ],
+        ),
+    );
+    let result = success_result(response);
+    let id = result["workspace"]["id"].as_str().expect("id");
+    let record = WorkspaceStore::new(&dir)
+        .get(id)
+        .expect("get")
+        .expect("the record exists");
+    assert_eq!(
+        record.origin,
+        openbutler_daemon::config::machine_id(&dir),
+        "an absent originId falls back to this install's machine id"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn origin_id_gates_the_same_way_every_payload_string_does() {
+    let dir = temp_data_dir("attach-origin-gate");
+    let workspace = temp_data_dir("attach-origin-gate-workspace");
+    std::fs::create_dir_all(&workspace).unwrap();
+    let host = Host::new();
+    let mut state = common::signed_in_state();
+
+    // Non-string origin: the payload string gate, with its own name.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "g1",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(workspace.display().to_string())),
+                ("originId", json!(42)),
+            ],
+        ),
+    );
+    assert!(
+        failure_text(response).contains("originId"),
+        "the gate names the field it refused"
+    );
+
+    // Over the64-byte cap: refused before anything is stamped.
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "g2",
+            &[
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(workspace.display().to_string())),
+                ("originId", json!("m".repeat(65))),
+            ],
+        ),
+    );
+    assert!(
+        failure_text(response).contains("originId"),
+        "a too-long origin is refused by name"
+    );
+    let records = WorkspaceStore::new(&dir)
+        .list_for_owner("usr-TEST000001")
+        .expect("records");
+    assert!(records.is_empty(), "nothing was stamped: {records:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -36,6 +36,12 @@ pub struct WorkspaceRecord {
     /// root; `None` = not yet (the attach answer rides the sentence
     /// along until then).
     pub root_warning_acknowledged_at: Option<i64>,
+    /// The machine this root's files live on — stamped once at selection
+    /// (the payload's `originId`, else this install's `machine_id`) and
+    /// never rewritten; the routing key a job offer follows to the
+    /// origin's executor (spec: remote client executor). Never empty
+    /// after migration.
+    pub origin: String,
 }
 
 /// The store. Every method is safe on a fresh data directory.
@@ -109,6 +115,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
         root: row.get(4)?,
         created_at_ms: row.get(5)?,
         root_warning_acknowledged_at: row.get(6)?,
+        origin: row.get(7)?,
     })
 }
 
@@ -258,8 +265,8 @@ impl WorkspaceStore {
             }
             created += transaction
                 .execute(
-                    "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                    "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                      ON CONFLICT(owner, root) DO NOTHING",
                     params![
                         id::WORKSPACE.mint(),
@@ -267,6 +274,7 @@ impl WorkspaceStore {
                         host_str(ExecutionHost::Client),
                         kind_str(WorkspaceKind::Selected),
                         root,
+                        crate::config::machine_id(&self.data_dir),
                         ledger::now_ms(),
                         None::<i64>
                     ],
@@ -306,8 +314,10 @@ impl WorkspaceStore {
         host: ExecutionHost,
         kind: WorkspaceKind,
         root: &str,
+        origin: impl Into<String>,
         now_ms: u64,
     ) -> Result<WorkspaceRecord, AuthError> {
+        let origin = origin.into();
         let now = i64::try_from(now_ms).map_err(|_| {
             database_error(
                 &self.data_dir,
@@ -323,8 +333,8 @@ impl WorkspaceStore {
             .map_err(|error| database_error(&self.data_dir, error))?;
         transaction
             .execute(
-                "INSERT INTO workspaces (id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+                "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
                  ON CONFLICT(owner, root) DO NOTHING",
                 params![
                     id::WORKSPACE.mint(),
@@ -332,6 +342,7 @@ impl WorkspaceStore {
                     host_str(host),
                     kind_str(kind),
                     root,
+                    &origin,
                     now,
                     None::<i64>
                 ],
@@ -339,7 +350,7 @@ impl WorkspaceStore {
             .map_err(|error| database_error(&self.data_dir, error))?;
         let record = transaction
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
                  FROM workspaces WHERE owner = ?1 AND root = ?2",
                 params![owner, root],
                 read_row,
@@ -358,7 +369,7 @@ impl WorkspaceStore {
         };
         let record = connection
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
                  FROM workspaces WHERE id = ?1",
                 [id],
                 read_row,
@@ -376,7 +387,7 @@ impl WorkspaceStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
                  FROM workspaces WHERE owner = ?1
                  ORDER BY created_at_ms DESC, id",
             )

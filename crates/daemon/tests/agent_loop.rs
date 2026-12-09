@@ -68,6 +68,7 @@ fn seed_session(root: &Path) {
             openbutler_protocol::session::ExecutionHost::Client,
             openbutler_protocol::session::WorkspaceKind::Selected,
             "/seed/workspace",
+            openbutler_daemon::config::machine_id(root),
             1_700_000_000_000,
         )
         .expect("seed workspace");

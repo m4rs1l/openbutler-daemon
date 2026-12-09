@@ -55,6 +55,20 @@ pub fn attach_chat(
             ));
         }
     }
+    // The origin machine rides the selection (spec: remote client
+    // executor, faz8a task2): at most 64 ASCII bytes, and absent means
+    // this daemon stamps its own machine id — the client never becomes
+    // the source of truth by omission.
+    let origin_id = match request.payload.get("originId") {
+        None => None,
+        Some(value) => {
+            let origin = super::require(Some(value), "originId", 64)?;
+            if !origin.is_ascii() {
+                return Err("originId must be ASCII.".to_owned());
+            }
+            Some(origin)
+        }
+    };
     // isolatedSession: any boolean or absent (L3327).
     if let Some(value) = request.payload.get("isolatedSession")
         && !value.is_boolean()
@@ -120,6 +134,14 @@ pub fn attach_chat(
         if let Some(root) = request.payload.get("workspaceRoot").and_then(Value::as_str) {
             draft.meta.workspace_root = Some(state::canonical_scope_root(root, data_dir)?);
         }
+        // Stamp the record before the draft lands on disk: the one-shot
+        // backfill imports legacy pairs with the machine id and stamps
+        // the guard, so it must never claim the pair this selection is
+        // about to create — the declared originId would lose to it
+        // (faz8a task2: the origin is written once, at selection).
+        if let Some(root) = draft.meta.workspace_root.clone() {
+            stamp_workspace(data_dir, state, &root, origin_id.as_deref())?;
+        }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
         id
@@ -145,6 +167,7 @@ pub fn attach_chat(
         chat_session_id,
         client_kind,
         entries_window,
+        origin_id.as_deref(),
     )
 }
 
@@ -155,18 +178,23 @@ fn stamp_workspace(
     data_dir: &std::path::Path,
     state: &DispatchState,
     root: &str,
+    origin_id: Option<&str>,
 ) -> Result<WorkspaceView, String> {
     // One rule everywhere: a chosen directory is a selection. Scratch
     // is no longer a workspace kind (the owner's model: the junk
     // drawer never becomes the work surface), so every attach stamps
     // a selected record.
     let kind = WorkspaceKind::Selected;
+    let origin = origin_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| crate::config::machine_id(data_dir));
     let record = crate::WorkspaceStore::new(data_dir)
         .upsert(
             state.user(),
             ExecutionHost::Client,
             kind,
             root,
+            &origin,
             crate::auth::now_ms(),
         )
         .map_err(|error| error.to_string())?;
@@ -191,6 +219,7 @@ fn attach_session(
     session_id: String,
     client_kind: LocalClientKind,
     entries_window: Option<i64>,
+    origin_id: Option<&str>,
 ) -> Result<Value, String> {
     let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
@@ -205,7 +234,7 @@ fn attach_session(
     let effective_root = super::session_write::chat_workspace_root(host, &view);
     let workspace = match effective_root.as_deref() {
         Some(root) => {
-            let workspace = stamp_workspace(data_dir, state, root)?;
+            let workspace = stamp_workspace(data_dir, state, root, origin_id)?;
             view.meta.workspace_id = Some(workspace.id.clone());
             crate::state::update_session(data_dir, &session_id, true, |record| {
                 if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
@@ -353,7 +382,7 @@ fn attach_non_chat(
         draft.meta.workspace_root = scope_root.clone();
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
-        return attach_session(host, data_dir, state, id, client_kind, entries_window);
+        return attach_session(host, data_dir, state, id, client_kind, entries_window, None);
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
     // then the workspace compare — a passing lookup opens the schedule's
@@ -404,6 +433,7 @@ fn attach_non_chat(
             session_id,
             client_kind,
             entries_window,
+            None,
         );
     }
     // The selection gate guarantees one of the four names — this is the

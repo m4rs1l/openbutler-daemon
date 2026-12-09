@@ -1742,6 +1742,7 @@ mod workspace_host_tests {
                 ExecutionHost::Container,
                 WorkspaceKind::Selected,
                 "C:/work/ws",
+                crate::config::machine_id(&dir),
                 1_700_000_000_000,
             )
             .expect("upsert");
@@ -1763,6 +1764,7 @@ mod workspace_host_tests {
                 ExecutionHost::Container,
                 WorkspaceKind::Selected,
                 "C:/work/ws",
+                crate::config::machine_id(&dir),
                 1_700_000_000_000,
             )
             .expect("upsert");
@@ -1852,6 +1854,7 @@ mod workspace_host_tests {
                 ExecutionHost::Client,
                 WorkspaceKind::Scratch,
                 "/tmp/opb/legacy",
+                crate::config::machine_id(&dir),
                 1_700_000_000_000,
             )
             .expect("upsert");

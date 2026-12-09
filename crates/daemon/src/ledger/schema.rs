@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 12;
+pub const SCHEMA_VERSION: i64 = 13;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -47,14 +47,14 @@ pub fn open_writable(data_dir: &Path) -> Result<Connection, LedgerError> {
         connection.pragma_update(None, "journal_mode", "WAL")?;
     }
     connection.pragma_update(None, "synchronous", "FULL")?;
-    migrate(&connection)?;
+    migrate(&connection, data_dir)?;
     Ok(connection)
 }
 
 /// Applies every migration the file has not seen and stamps the version.
 /// The DDL is idempotent, so a file that already carries some tables is
 /// completed rather than rejected.
-fn migrate(connection: &Connection) -> Result<(), LedgerError> {
+fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), LedgerError> {
     let version: i64 = connection.query_row("PRAGMA user_version", [], |row| row.get(0))?;
     if version >= SCHEMA_VERSION {
         return Ok(());
@@ -73,6 +73,21 @@ fn migrate(connection: &Connection) -> Result<(), LedgerError> {
         "workspaces",
         "root_warning_acknowledged_at",
         "INTEGER",
+    )?;
+    // v13: a workspace record carries the machine its files live on
+    // (spec: remote client executor, faz8a task2). The column lands
+    // empty on an upgraded file; the backfill stamps this install's
+    // machine id, so every existing row is routable the moment it
+    // exists — never an empty origin, never another machine's id.
+    ensure_column(
+        connection,
+        "workspaces",
+        "origin",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    connection.execute(
+        "UPDATE workspaces SET origin = ?1 WHERE origin = ''",
+        [crate::config::machine_id(data_dir)],
     )?;
     // v12: the approval timeout earned its own state. SQLite cannot
     // ALTER a CHECK constraint, so a table still carrying the old list

@@ -29,6 +29,36 @@ fn absolute_path(path: PathBuf) -> PathBuf {
         .unwrap_or(path)
 }
 
+/// The install's machine identity:32 hex characters recorded in
+/// `machine.json`, created on first use and stable for the life of the
+/// install — the key a workspace record carries as its origin (spec:
+/// remote client executor, faz8a task2). A corrupt file is regenerated
+/// and the old bytes survive as `machine.json.bak`: the identity is
+/// never silently rewritten, and two installs never share an id.
+pub fn machine_id(data_dir: &Path) -> String {
+    let path = data_dir.join("machine.json");
+    if let Ok(text) = std::fs::read_to_string(&path) {
+        let valid = serde_json::from_str::<serde_json::Value>(&text)
+            .ok()
+            .and_then(|value| {
+                value
+                    .get("id")
+                    .and_then(|id| id.as_str())
+                    .map(str::to_owned)
+            })
+            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
+        if let Some(id) = valid {
+            return id;
+        }
+        // Corrupt: keep the evidence, then regenerate.
+        let _ = std::fs::rename(&path, data_dir.join("machine.json.bak"));
+    }
+    let id = uuid::Uuid::new_v4().simple().to_string();
+    let _ = std::fs::create_dir_all(data_dir);
+    let _ = std::fs::write(&path, serde_json::json!({ "id": id }).to_string());
+    id
+}
+
 /// The stable scratch area (`<tmpdir>/openbutler-daemon`). The dated
 /// directory below it changes daily and is disposable; code that must tell
 /// a fallback root from a chosen one matches against this prefix.
