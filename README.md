@@ -190,6 +190,13 @@ replace the data directory with the snapshot's contents.
 - **The wire is a contract, not a convenience.** Types live in
   `openbutler-protocol` with conformance vectors; a wire change updates the
   vectors, the pinned revision and both consumers together.
+- **The application's own data is closed to tools.** The self-protected
+  state set is computed at runtime from the data directory — never
+  hardcoded — and refused on every file path, shell argument and cwd;
+  no root, whitelist entry or approval mode contains it. The check is
+  canonicalize-then-compare: a transitional layer, not a boundary, and
+  handle-based verification (open first, verify the handle) is its
+  closure criterion.
 - **Secrets stay in the secret document.** `settings.yaml` never carries a
   key; provider keys live in `config.yaml` and are written through the secrets
   path. Account creation, host logs, listen changes, session pruning, process

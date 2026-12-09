@@ -33,6 +33,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   toward `container`, and a container host without a backend refuses
   before running.
 
+- The application's own data is closed to tools: the self-protected
+  state set, computed at runtime from the data directory, is refused
+  on every file path, shell argument and cwd. No root may overlap it
+  (choosing it as a workspace answers the refusal), the classifier
+  answers it ahead of every root and no approval mode can reach it,
+  listings and search drop its sessions, and the shell spawn refuses
+  its working directory. Canonicalize-then-compare is the
+  transitional baseline, not a boundary; handle-based verification is
+  the closure criterion.
+
 ### Removed
 
 - `admin.create` is gone: account creation is one surface. `user.add`
