@@ -91,6 +91,10 @@ pub struct ToolCallContext {
     /// the account's own sandbox from it. Empty for local calls with no
     /// signed-in owner (the machine's own sessions).
     pub account_id: String,
+    /// The outside whitelist (settings `trustedPaths`): paths an
+    /// outside command may touch without asking. The exception list
+    /// only - it never turns a refusal into a run.
+    pub trusted_paths: Vec<String>,
     pub command_shell: Option<String>,
     /// The question channel when a runner drives this call; `None` for
     /// callers with no interactive owner (the source's `ask ===
@@ -163,10 +167,17 @@ impl ToolCallContext {
             data_dir,
             session_id,
             account_id: String::new(),
+            trusted_paths: Vec::new(),
             command_shell,
             ask,
             stop: None,
         })
+    }
+
+    /// The outside whitelist for this call (the turn's settings copy).
+    pub fn with_trusted_paths(mut self, trusted_paths: Vec<String>) -> Self {
+        self.trusted_paths = trusted_paths;
+        self
     }
 
     /// The signed-in owner's account for this call: the container
@@ -315,9 +326,43 @@ pub fn assess(definition: &ToolDefinition, context: &ToolCallContext) -> GateDec
 fn scope_gate(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
     match (definition.scope)(context) {
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
-        WorkspaceScope::Outside => GateDecision::NeedsApproval {
-            gate_reason: GateReason::OutsideWorkspace,
-        },
+        WorkspaceScope::Outside => {
+            // The outside whitelist skips only this prompt, and only
+            // when every path the command would touch sits on it
+            // (spec: the exception list never carries the boundary -
+            // State and Unknown never reach this arm).
+            if definition.name == "execute_command" && !context.trusted_paths.is_empty() {
+                let command = context
+                    .input
+                    .get("command")
+                    .and_then(|value| value.as_str())
+                    .unwrap_or("");
+                let env = crate::tools::execute_command::ExecuteEnvironment {
+                    workspace_root: context.workspace_root.clone(),
+                    scratch_root: context.scratch_root.clone(),
+                    command_shell: context.command_shell.clone(),
+                    session_id: Some(context.session_id.clone()),
+                    data_dir: context.data_dir.clone(),
+                    stop: context.stop.clone(),
+                };
+                let cwd = crate::tools::execute_command::resolve_command_directory(
+                    context.input.get("cwd"),
+                    &context.workspace_root,
+                );
+                let candidates =
+                    crate::tools::execute_command::outside_candidates(command, &cwd, &env);
+                if !candidates.is_empty()
+                    && candidates.iter().all(|path| {
+                        crate::outside_whitelist::is_whitelisted(path, &context.trusted_paths)
+                    })
+                {
+                    return GateDecision::AutoApproved;
+                }
+            }
+            GateDecision::NeedsApproval {
+                gate_reason: GateReason::OutsideWorkspace,
+            }
+        }
         WorkspaceScope::Unknown => GateDecision::NeedsApproval {
             gate_reason: GateReason::UnknownScope,
         },

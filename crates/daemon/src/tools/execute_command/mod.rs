@@ -142,6 +142,39 @@ pub fn command_scope(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> Wor
     classify_command_access(command, cwd, &effective, &roots, &env.data_dir)
 }
 
+/// The paths one command would touch, for the outside whitelist only
+/// (spec: the exception list for the outside layer). The same walk the
+/// scope uses: the effective `cd` target plus every path-shaped token,
+/// resolved against it. The gate consults this only when the scope
+/// already said `Outside` - a refusal never reaches it.
+pub fn outside_candidates(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> Vec<PathBuf> {
+    let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
+    let (_, effective) = classify_cd(command, cwd, &roots, &env.data_dir);
+    // The cwd itself is the scope layer's own first check (it decides
+    // Workspace/Outside before any prompt); the whitelist covers only
+    // the targets the command text reaches for.
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    for token in path_tokens(command) {
+        let token = token.trim();
+        if token.is_empty() {
+            continue;
+        }
+        let path = if token.starts_with('~') {
+            // `~` resolves to home in the classifier; candidates only
+            // need a shape the matcher can compare, so keep it literal.
+            PathBuf::from(token)
+        } else if Path::new(token).is_absolute() || Path::new(token).has_root() {
+            PathBuf::from(token)
+        } else if token.contains(['/', '\\']) || token.starts_with("..") {
+            effective.join(token)
+        } else {
+            continue;
+        };
+        candidates.push(path);
+    }
+    candidates
+}
+
 fn is_within_directory(root: &Path, target: &Path) -> bool {
     let root = normalize(root);
     let target = normalize(target);

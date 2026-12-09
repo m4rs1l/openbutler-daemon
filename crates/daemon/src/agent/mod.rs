@@ -644,6 +644,22 @@ impl TurnRunner {
                                 // A stop pressed during the run reaches the tool:
                                 // a blocking command reads this flag and unwinds.
                                 let context = context.with_stop(Some(Arc::clone(&self.stop)));
+                                // The outside whitelist rides the call from the
+                                // turn's settings copy (the exception list for
+                                // the outside layer - it never carries the
+                                // boundary, the scope still decides first).
+                                let context = {
+                                    let host = self.host.upgrade();
+                                    let guard = host.as_ref().map(|host| host.settings());
+                                    let paths = guard
+                                        .as_ref()
+                                        .and_then(|guard| guard.as_ref())
+                                        .and_then(|loaded| loaded.store.trusted_paths.clone());
+                                    match paths {
+                                        Some(paths) => context.with_trusted_paths(paths),
+                                        None => context,
+                                    }
+                                };
                                 // The state set is never approvable: refuse
                                 // before the proposal, the same
                                 // fail-before-the-pair shape as invalid host

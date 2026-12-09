@@ -49,3 +49,109 @@ fn an_empty_list_matches_nothing() {
     assert!(!is_whitelisted(Path::new("/home/u/project"), &entries));
     assert!(!is_whitelisted(Path::new("/"), &entries));
 }
+
+/// The gate reads the whitelist only for an outside shell call, and
+/// only to skip the prompt: a refusal (State) and a foreign path still
+/// ask, and an empty list is today's behaviour byte-for-byte.
+#[test]
+fn the_whitelist_skips_only_the_outside_prompt() {
+    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_daemon::tool_runtime::execution::ExecutionHost;
+    use openbutler_daemon::tool_runtime::pipeline::{
+        GateDecision, ToolCallContext, ToolDefinition, assess,
+    };
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+
+    let workspace = std::env::temp_dir().join("wl-gate-ws");
+    let scratch = std::env::temp_dir().join("wl-gate-scratch");
+    let data = std::env::temp_dir().join("wl-gate-state");
+    std::fs::create_dir_all(&workspace).unwrap();
+    std::fs::create_dir_all(&scratch).unwrap();
+    std::fs::create_dir_all(&data).unwrap();
+
+    // The exception list covers the outside tree this test touches.
+    let trusted = vec!["/etc".to_owned()];
+    let command_context = |command: &str, trusted: Vec<String>| {
+        let mut context = ToolCallContext::new(
+            serde_json::json!({ "command": command }),
+            ApprovalMode::Workspace,
+            workspace.clone(),
+            ExecutionHost::Client,
+            scratch.clone(),
+            data.clone(),
+            "ses-wl".to_owned(),
+            None,
+        )
+        .expect("valid context");
+        context = context.with_trusted_paths(trusted);
+        context
+    };
+
+    // The real shell scope hook, the way the catalog wires it.
+    let definition = ToolDefinition {
+        provider_id: "test",
+        name: "execute_command",
+        description: String::new(),
+        parameters: serde_json::json!({}),
+        effect_json: "{}",
+        max_result_chars: 4096,
+        scope: |ctx| {
+            let env = openbutler_daemon::tools::execute_command::ExecuteEnvironment {
+                workspace_root: ctx.workspace_root.clone(),
+                scratch_root: ctx.scratch_root.clone(),
+                command_shell: ctx.command_shell.clone(),
+                session_id: Some(ctx.session_id.clone()),
+                data_dir: ctx.data_dir.clone(),
+                stop: ctx
+                    .stop
+                    .clone()
+                    .or_else(|| Some(Arc::new(AtomicBool::new(false)))),
+            };
+            let command = ctx
+                .input
+                .get("command")
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = openbutler_daemon::tools::execute_command::resolve_command_directory(
+                ctx.input.get("cwd"),
+                &ctx.workspace_root,
+            );
+            openbutler_daemon::tools::execute_command::command_scope(command, &cwd, &env)
+        },
+        execute: |_| Box::pin(async { serde_json::json!({ "status": "completed" }) }),
+    };
+
+    // Outside + every touched path whitelisted: no prompt.
+    let outside = "cat /etc/hosts";
+    let decision = assess(&definition, &command_context(outside, trusted.clone()));
+    assert!(
+        matches!(decision, GateDecision::AutoApproved),
+        "a whitelisted outside call skips the prompt: {decision:?}"
+    );
+
+    // Outside + a foreign path: still asks (the whitelist never
+    // covers what is not on it).
+    let decision = assess(&definition, &command_context(outside, Vec::new()));
+    assert!(
+        matches!(decision, GateDecision::NeedsApproval { .. }),
+        "an unlisted outside call still asks: {decision:?}"
+    );
+
+    // State: the whitelist never converts a refusal into a run.
+    let decision = assess(
+        &definition,
+        &command_context(
+            &format!("cat {}/secret.txt", data.display()),
+            vec![data.display().to_string()],
+        ),
+    );
+    assert!(
+        matches!(decision, GateDecision::Refused { .. }),
+        "state refuses even when whitelisted: {decision:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&workspace);
+    let _ = std::fs::remove_dir_all(&scratch);
+    let _ = std::fs::remove_dir_all(&data);
+}
