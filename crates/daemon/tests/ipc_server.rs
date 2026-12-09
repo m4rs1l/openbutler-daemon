@@ -246,6 +246,84 @@ async fn the_pipe_admits_a_login_opening_frame() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
+/// The stored-session loop on the pipe: a sign-in on one connection
+/// mints the token, and the next connection presents it as its
+/// opening frame - admitted the same way the remote door admits it,
+/// so the account rides every later request. Before this, only
+/// `login` classified as admission and a stored session reached
+/// dispatch as an unknown action.
+#[tokio::test]
+async fn the_pipe_admits_a_stored_session_on_the_next_connection() {
+    let data_dir = temp_data_dir("ipc-local-auth");
+    openbutler_daemon::auth::UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .expect("the bootstrap admin row");
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let host = Arc::new(Host::new());
+    let shutdown = host.subscribe_shutdown();
+    let served = tokio::spawn(server::socket::serve(
+        endpoint.clone(),
+        host.clone(),
+        shutdown,
+    ));
+
+    // Connection one signs in and hands the token back.
+    let mut first = client::connect(&endpoint).await;
+    let signed_in: Value = request(
+        &mut first,
+        &format!(
+            r#"{{"version":{},"id":"t-login","action":"login","username":"owner","password":"correct horse battery","device":"laptop"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    let token = signed_in["result"]["token"]
+        .as_str()
+        .expect("the session token")
+        .to_owned();
+
+    // Connection two opens with the stored session instead.
+    let mut second = client::connect(&endpoint).await;
+    let admitted: Value = request(
+        &mut second,
+        &format!(
+            r#"{{"version":{},"id":"t-auth","action":"auth","token":"{token}"}}"#,
+            DAEMON_PROTOCOL_VERSION
+        ),
+    )
+    .await;
+    assert_eq!(admitted["ok"], Value::Bool(true), "admitted: {admitted}");
+    assert_eq!(
+        admitted["result"]["authenticated"],
+        Value::Bool(true),
+        "{admitted}"
+    );
+
+    // And whoami on that connection hears the account, not the machine.
+    let who: Value = request(
+        &mut second,
+        r#"{"version":2,"id":"t-who","action":"whoami"}"#,
+    )
+    .await;
+    assert_eq!(who["ok"], Value::Bool(true), "{who}");
+    assert_eq!(who["result"]["door"], "pipe", "{who}");
+    // The roster carries the sign-in the way the remote door reports
+    // it: username and device on the line, role behind it.
+    assert_eq!(
+        who["result"]["line"], "owner (laptop) — admin — via pipe",
+        "{who}"
+    );
+    assert_eq!(who["result"]["user"], "owner", "{who}");
+    assert_eq!(who["result"]["role"], "admin", "{who}");
+
+    host.request_shutdown();
+    served
+        .await
+        .expect("server must stop")
+        .expect("server must stop cleanly");
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 /// A wrong password on the pipe answers with the same fixed sentence
 /// every other door uses - never a store detail, never "Unknown IPC
 /// action".

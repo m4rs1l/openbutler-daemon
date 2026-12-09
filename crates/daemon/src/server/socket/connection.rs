@@ -339,7 +339,7 @@ where
         // main loop below already drains.
         let opening = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await;
         if let Some(frame) = opening {
-            if opens_with_login(&frame) {
+            if opens_with_admission(&frame) {
                 let Some(identity) = admit(&auth, &frame, &outbound, &data_dir, "pipe").await
                 else {
                     // The refusal is already on the wire; the door
@@ -498,12 +498,18 @@ where
     }
 }
 
-/// Whether an opening frame is the `login` admission - the same
-/// classification the remote socket and the control plane run on
-/// their first frame.
-fn opens_with_login(frame: &[u8]) -> bool {
-    auth_plane::parse_admission_frame(frame)
-        .is_some_and(|parsed| matches!(parsed.classify(), FirstFrame::Login { .. }))
+/// Whether an opening frame is an admission frame - `login` (sign in
+/// now) or `auth` (present the session an earlier sign-in issued) -
+/// the same classification the remote socket and the control plane
+/// run on their first frame. The pipe admits both: a sign-in binds
+/// the connection, a stored session carries it back on the next one.
+fn opens_with_admission(frame: &[u8]) -> bool {
+    auth_plane::parse_admission_frame(frame).is_some_and(|parsed| {
+        matches!(
+            parsed.classify(),
+            FirstFrame::Login { .. } | FirstFrame::Auth { .. }
+        )
+    })
 }
 
 /// The admission verdict for one opening frame: answer with the fixed
