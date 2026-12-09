@@ -23,6 +23,24 @@ async fn an_unreachable_plane_answers_a_named_error() {
     assert!(error.contains("control plane"), "{error}");
 }
 
+/// The synchronous wrapper runs inside dispatch, which lives on a
+/// runtime worker: `block_on` there used to panic ("Cannot block the
+/// current thread from within a runtime") and take the whole
+/// connection with it - account creation answered "daemon closed the
+/// connection", the audit row was already written, and no container
+/// was ever created. The sync path must return an error, never
+/// panic, on whatever thread it is called.
+#[tokio::test]
+async fn the_sync_wrapper_survives_a_runtime_thread() {
+    let client = SandboxClient::with_url("ws://127.0.0.1:1");
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!("create"));
+    let error = client
+        .sandbox_op_sync(payload)
+        .expect_err("nothing listens on port 1");
+    assert!(error.contains("control plane"), "{error}");
+}
+
 /// The knock and the request frame, byte-for-byte: the plane's own
 /// admission parser and envelope decoder read exactly this JSON.
 #[test]

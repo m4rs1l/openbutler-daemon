@@ -89,15 +89,31 @@ impl SandboxClient {
     }
 
     /// The same op from a synchronous caller (the account lifecycle
-    /// runs inside the dispatch handler): one short-lived
-    /// current-thread runtime drives the frame - account events are
-    /// rare, so the cost never meets the hot path.
+    /// runs inside the dispatch handler): dispatch itself lives on a
+    /// runtime worker, where `block_on` panics ("Cannot block the
+    /// current thread from within a runtime") and takes the connection
+    /// with it - so the frame gets its own thread, whose runtime is
+    /// the only one in that stack. Account events are rare, so the
+    /// join never meets the hot path.
     pub fn sandbox_op_sync(&self, payload: Map<String, Value>) -> Result<Value, String> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()
-            .map_err(|error| format!("the sandbox client runtime: {error}"))?;
-        runtime.block_on(self.sandbox_op(payload))
+        let client = SandboxClient {
+            url: self.url.clone(),
+        };
+        let handle = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("the sandbox client runtime: {error}"))?;
+            runtime.block_on(client.sandbox_op(payload))
+        });
+        handle.join().map_err(|panic| {
+            let text = panic
+                .downcast_ref::<String>()
+                .cloned()
+                .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
+                .unwrap_or_else(|| "unknown panic".to_owned());
+            format!("the sandbox operation thread panicked: {text}")
+        })?
     }
 
     /// The sandbox lifecycle op: one action, one payload.
