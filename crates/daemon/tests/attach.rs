@@ -1865,6 +1865,17 @@ fn a_remote_attach_cannot_stamp_a_daemon_local_workspace() {
         .join(format!("ob-attach-locality-{}-{stamp}", std::process::id()))
         .join("ws-root");
     std::fs::create_dir_all(&root).unwrap();
+    // Declare the canonical spelling in every attach: the daemon
+    // canonicalizes machine-local selections itself, so a declared
+    // path that differs only by \.?\ / short-name spelling would
+    // stamp a second row instead of meeting the first (CI temp dirs
+    // differ from local ones here).
+    let root = std::fs::canonicalize(&root).unwrap();
+    #[cfg(windows)]
+    let root = {
+        let text = root.to_string_lossy().into_owned();
+        std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned())
+    };
     let host = Host::new();
     let owner = "usr-TEST000001";
     let record_for = |dir: &Path| {

@@ -23,11 +23,15 @@ const SENTINEL: &str = "ship-e2e-42";
 
 /// The lifecycle harness: the real binary in its serve mode.
 fn spawn_serve(dir: &Path) -> Child {
+    // The serve's stderr lands in a file the test can quote when the
+    // exchange dies (a null sink once hid a whole CI failure class).
+    let log = std::fs::File::create(dir.join("serve-stderr.log")).expect("serve log");
+    let log_clone = log.try_clone().expect("serve log clone");
     Command::new(env!("CARGO_BIN_EXE_openbutlerd"))
         .arg("executor")
         .env("OPENBUTLER_DATA_DIR", dir)
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stdout(Stdio::from(log))
+        .stderr(Stdio::from(log_clone))
         .spawn()
         .expect("spawn the serve")
 }
@@ -309,7 +313,10 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
 
     // The fake ran the whole exchange and closed the door: the shipped
     // serve exits cleanly and the status reads the truth again.
-    fake.join().expect("the fake ran the exchange");
+    if let Err(error) = fake.join() {
+        let log = std::fs::read_to_string(dir.join("serve-stderr.log")).unwrap_or_default();
+        panic!("the fake ran the exchange: {error:?}\n--- serve stderr ---\n{log}");
+    }
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {
         if let Some(exit) = serve.try_wait().expect("poll the serve") {
