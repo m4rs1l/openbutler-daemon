@@ -204,3 +204,77 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     let _ = std::fs::remove_dir_all(&scratch);
     let _ = std::fs::remove_dir_all(&data);
 }
+
+/// The whitelist is the outside layer's exception list for every tool,
+/// not only the shell: a file tool whose one touched path sits on the
+/// list skips the prompt too (found in live testing - a whitelisted
+/// `file_read` still asked, because the skip was execute_command-only).
+/// A foreign path still asks; state still refuses.
+#[test]
+fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
+    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_daemon::tool_runtime::execution::ExecutionHost;
+    use openbutler_daemon::tool_runtime::pipeline::{
+        GateDecision, ToolCallContext, ToolDefinition, assess,
+    };
+
+    let workspace = std::env::temp_dir().join("wl-file-ws");
+    let scratch = std::env::temp_dir().join("wl-file-scratch");
+    let data = std::env::temp_dir().join("wl-file-state");
+    let trusted_dir = std::env::temp_dir().join("wl-file-trusted");
+    for dir in [&workspace, &scratch, &data, &trusted_dir] {
+        std::fs::create_dir_all(dir).unwrap();
+    }
+    openbutler_daemon::sandbox::InstallShape::NATIVE
+        .write(&data)
+        .expect("native shape marker");
+    let trusted_file = trusted_dir.join("hello.txt");
+    std::fs::write(&trusted_file, "trusted").unwrap();
+
+    let definition = ToolDefinition {
+        provider_id: "test",
+        name: "file_read",
+        description: String::new(),
+        parameters: serde_json::json!({}),
+        effect_json: "{}",
+        max_result_chars: 4096,
+        scope: openbutler_daemon::tools::file_text::target_scope,
+        execute: |_| Box::pin(async { serde_json::json!({ "status": "ok" }) }),
+    };
+    let context = |path: &std::path::Path, trusted: Vec<String>| {
+        let mut context = ToolCallContext::new(
+            serde_json::json!({ "path": path.display().to_string() }),
+            ApprovalMode::Workspace,
+            workspace.clone(),
+            ExecutionHost::Client,
+            scratch.clone(),
+            data.clone(),
+            "ses-wl-file".to_owned(),
+            None,
+        )
+        .expect("valid context");
+        context = context.with_trusted_paths(trusted);
+        context
+    };
+
+    // Outside + whitelisted: no prompt.
+    let decision = assess(
+        &definition,
+        &context(&trusted_file, vec![trusted_dir.display().to_string()]),
+    );
+    assert!(
+        matches!(decision, GateDecision::AutoApproved),
+        "a whitelisted file read skips the prompt: {decision:?}"
+    );
+
+    // Outside + not whitelisted: still asks.
+    let decision = assess(&definition, &context(&trusted_file, Vec::new()));
+    assert!(
+        matches!(decision, GateDecision::NeedsApproval { .. }),
+        "an unlisted outside read still asks: {decision:?}"
+    );
+
+    for dir in [&workspace, &scratch, &data, &trusted_dir] {
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}

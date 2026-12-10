@@ -460,34 +460,48 @@ fn scope_gate_scoped(
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
         WorkspaceScope::Outside => {
             // The outside whitelist skips only this prompt, and only
-            // when every path the command would touch sits on it
-            // (spec: the exception list never carries the boundary -
-            // State and Unknown never reach this arm), and only inside
-            // a real boundary: an unbounded shell could reach past the
+            // when every path the call would touch sits on it (spec:
+            // the exception list never carries the boundary - State
+            // and Unknown never reach this arm), and only inside a
+            // real boundary: an unbounded shell could reach past the
             // listed paths through code the token walk cannot see.
-            if definition.name == "execute_command"
-                && !context.trusted_paths.is_empty()
+            // Candidates: the shell's outside path tokens, or a file
+            // tool's one `path` argument resolved the way the tool
+            // resolves it - any other shape yields no candidates and
+            // the prompt stands (fail closed, never a guess).
+            if !context.trusted_paths.is_empty()
                 && (!local_execution || execution_is_bounded(context))
             {
-                let command = context
-                    .input
-                    .get("command")
-                    .and_then(|value| value.as_str())
-                    .unwrap_or("");
-                let env = crate::tools::execute_command::ExecuteEnvironment {
-                    workspace_root: context.workspace_root.clone(),
-                    scratch_root: context.scratch_root.clone(),
-                    command_shell: context.command_shell.clone(),
-                    session_id: Some(context.session_id.clone()),
-                    data_dir: context.data_dir.clone(),
-                    stop: context.stop.clone(),
+                let candidates: Vec<std::path::PathBuf> = if definition.name == "execute_command" {
+                    let command = context
+                        .input
+                        .get("command")
+                        .and_then(|value| value.as_str())
+                        .unwrap_or("");
+                    let env = crate::tools::execute_command::ExecuteEnvironment {
+                        workspace_root: context.workspace_root.clone(),
+                        scratch_root: context.scratch_root.clone(),
+                        command_shell: context.command_shell.clone(),
+                        session_id: Some(context.session_id.clone()),
+                        data_dir: context.data_dir.clone(),
+                        stop: context.stop.clone(),
+                    };
+                    let cwd = crate::tools::execute_command::resolve_command_directory(
+                        context.input.get("cwd"),
+                        &context.workspace_root,
+                    );
+                    crate::tools::execute_command::outside_candidates(command, &cwd, &env)
+                } else {
+                    match context.input.get("path").and_then(|value| value.as_str()) {
+                        Some(source) if !source.trim().is_empty() => {
+                            vec![crate::tools::file_text::resolve_file_path(
+                                source,
+                                &context.workspace_root,
+                            )]
+                        }
+                        _ => Vec::new(),
+                    }
                 };
-                let cwd = crate::tools::execute_command::resolve_command_directory(
-                    context.input.get("cwd"),
-                    &context.workspace_root,
-                );
-                let candidates =
-                    crate::tools::execute_command::outside_candidates(command, &cwd, &env);
                 if !candidates.is_empty()
                     && candidates.iter().all(|path| {
                         crate::outside_whitelist::is_whitelisted(path, &context.trusted_paths)
