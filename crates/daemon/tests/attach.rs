@@ -99,6 +99,76 @@ fn seed_chat(data_dir: &Path) -> String {
     id
 }
 
+/// The acknowledgement travels as the FRAME id: the envelope consumes
+/// `id`, so a payload copy can never arrive on the wire (found by live
+/// testing - the payload parse always read "" and every ack failed
+/// with "no such workspace"). Same target-in-frame-id pattern as
+/// `job.cancel`.
+#[test]
+fn the_root_acknowledgement_travels_as_the_frame_id() {
+    let dir = temp_data_dir("attach-ack");
+    let host = Arc::new(Host::new());
+    host.reload_settings(&dir).expect("settings load");
+    let mut state = common::signed_in_state();
+    let sink = Arc::new(RecordingSink::default());
+    state.set_sink(sink.clone());
+
+    // The root must exist (canonicalize requires it) and must not
+    // overlap the state set: a sibling temp directory, like the
+    // folders a real client picks.
+    let root_dir =
+        std::env::temp_dir().join(format!("ob-test-attach-ack-ws-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root_dir);
+    std::fs::create_dir_all(&root_dir).expect("the workspace root");
+    let root = root_dir.to_string_lossy().into_owned();
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "a1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("workspaceRoot", json!(root)),
+                ("isolatedSession", json!(true)),
+            ],
+        ),
+    );
+    for frame in state.take_pending_events() {
+        assert!(sink.try_send(frame));
+    }
+    let result = success_result(response);
+    let workspace_id = result["workspace"]["id"]
+        .as_str()
+        .expect("the workspace id")
+        .to_owned();
+    let binding = result["bindingKey"]
+        .as_str()
+        .expect("the binding key")
+        .to_owned();
+
+    // The ack: frame id = the workspace id, the binding echoed - the
+    // wire's only possible form (the payload cannot carry `id`).
+    let ack =
+        DaemonRequest::new(&workspace_id, "workspace.acknowledge-root").with("bindingKey", binding);
+    let acked = call(&host, &dir, &mut state, ack);
+    success_result(acked);
+
+    // The record carries the acknowledgement now.
+    let record = openbutler_daemon::WorkspaceStore::new(&dir)
+        .get(&workspace_id)
+        .expect("the store answers")
+        .expect("the record exists");
+    assert!(
+        record.root_warning_acknowledged_at.is_some(),
+        "the frame id reached the store: {:?}",
+        record.root_warning_acknowledged_at
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&root_dir);
+}
+
 #[test]
 fn an_attach_answers_with_the_chat_snapshot_and_subscribes_the_sink() {
     let dir = temp_data_dir("attach-chat");
