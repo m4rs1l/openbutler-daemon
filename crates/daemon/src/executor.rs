@@ -9,16 +9,26 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use openbutler_protocol::job::{ClassifyAnswer, JobOutput, JobResult};
+use openbutler_protocol::job::{
+    ClassifyAnswer, JOB_CANCEL, JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobOffer, JobOutput, JobResult,
+};
+use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+
+use crate::tools::execute_command::{ExecuteEnvironment, execute_command};
 
 /// The pinned failure for a workspace whose origin never answers
 /// (spec: remote client executor, faz8a task 5) — produced at route
 /// time and reused verbatim when a classify probe dies mid-flight.
 pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace is offline: start its executor with openbutler executor start.";
+
+/// The output frame cap: chunks never grow past this many bytes
+/// (char-boundary safe - see `bounded_chunks`).
+const OUTPUT_CHUNK_CHARS: usize = 4096;
 
 /// What a subscribed origin's connection carries: the outbound lane the
 /// daemon writes commands on, and the three waiter maps the pump
@@ -439,6 +449,122 @@ async fn read_newline_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> 
     }
 }
 
+/// The WebSocket stream the door carries (alias keeps the split
+/// halves readable).
+type WsStream =
+    tokio_tungstenite::WebSocketStream<tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>>;
+
+/// The read half of a split door: the pump's inbound frames arrive
+/// here while jobs write on the other half - one socket, two tasks,
+/// no lock held across an await (faz8b task3).
+enum DoorReader {
+    #[cfg(windows)]
+    Pipe(tokio::io::ReadHalf<Box<tokio::net::windows::named_pipe::NamedPipeClient>>),
+    #[cfg(unix)]
+    Pipe(tokio::io::ReadHalf<tokio::net::unix::stream::UnixStream>),
+    Ws(futures_util::stream::SplitStream<WsStream>),
+}
+
+/// The write half: a spawned writer task drains the job frames from an
+/// mpsc channel onto the door.
+enum DoorWriter {
+    #[cfg(windows)]
+    Pipe(tokio::io::WriteHalf<Box<tokio::net::windows::named_pipe::NamedPipeClient>>),
+    #[cfg(unix)]
+    Pipe(tokio::io::WriteHalf<tokio::net::unix::stream::UnixStream>),
+    Ws(futures_util::stream::SplitSink<WsStream, tokio_tungstenite::tungstenite::Message>),
+}
+
+impl Door {
+    /// One door into its independent halves.
+    fn split(self) -> (DoorReader, DoorWriter) {
+        use futures_util::StreamExt;
+        match self {
+            #[cfg(windows)]
+            Door::Pipe(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                (DoorReader::Pipe(reader), DoorWriter::Pipe(writer))
+            }
+            #[cfg(unix)]
+            Door::Pipe(stream) => {
+                let (reader, writer) = tokio::io::split(stream);
+                (DoorReader::Pipe(reader), DoorWriter::Pipe(writer))
+            }
+            Door::Ws(ws) => {
+                let (sink, stream) = (*ws).split();
+                (DoorReader::Ws(stream), DoorWriter::Ws(sink))
+            }
+        }
+    }
+}
+
+impl DoorReader {
+    /// One newline frame, or `None` at EOF (the door closed).
+    async fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        match self {
+            #[cfg(windows)]
+            DoorReader::Pipe(half) => read_newline_frame(half).await,
+            #[cfg(unix)]
+            DoorReader::Pipe(half) => read_newline_frame(half).await,
+            DoorReader::Ws(stream) => {
+                use futures_util::StreamExt;
+                let mut buffer = Vec::new();
+                loop {
+                    if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+                        return Some(buffer[..newline].to_vec());
+                    }
+                    match stream.next().await {
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                            buffer.extend_from_slice(text.as_bytes());
+                        }
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                            buffer.extend_from_slice(&bytes);
+                        }
+                        Some(Ok(_)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl DoorWriter {
+    /// One newline frame on the wire.
+    async fn send_frame(&mut self, frame: &[u8]) -> Result<(), String> {
+        match self {
+            #[cfg(windows)]
+            DoorWriter::Pipe(half) => {
+                use tokio::io::AsyncWriteExt;
+                half.write_all(frame)
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))?;
+                half.flush()
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))
+            }
+            #[cfg(unix)]
+            DoorWriter::Pipe(half) => {
+                use tokio::io::AsyncWriteExt;
+                half.write_all(frame)
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))?;
+                half.flush()
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))
+            }
+            DoorWriter::Ws(sink) => {
+                use futures_util::SinkExt;
+                sink.send(tokio_tungstenite::tungstenite::Message::Text(
+                    String::from_utf8_lossy(frame).into_owned().into(),
+                ))
+                .await
+                .map_err(|error| format!("the executor door: {error}"))
+            }
+        }
+    }
+}
+
 /// The stored session token — read before any byte leaves this machine.
 /// A missing or malformed file is the fixed no-sign-in refusal.
 fn read_credential_token(data_dir: &Path) -> Option<String> {
@@ -561,11 +687,182 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
         }
     }
 
-    // The pump: frames arrive for Task3's routing; until then a closed
-    // door is the clean end of the serve.
+    // The pump (faz8b task3): the door splits into halves so jobs
+    // write while this loop keeps receiving - offers spawn runners,
+    // cancels flip their stop flags, and a closed reader is the clean
+    // end of the serve.
+    let (mut reader, writer) = door.split();
+    let (out_tx, mut out_rx) = mpsc::channel::<Vec<u8>>(64);
+    let writer_task = tokio::spawn(async move {
+        let mut writer = writer;
+        while let Some(frame) = out_rx.recv().await {
+            if writer.send_frame(&frame).await.is_err() {
+                break;
+            }
+        }
+    });
+    let registry: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+        Arc::new(Mutex::new(HashMap::new()));
     loop {
-        if door.recv_frame().await.is_none() {
-            return Ok(());
+        let Some(bytes) = reader.recv_frame().await else {
+            break;
+        };
+        let Ok(request) =
+            serde_json::from_slice::<openbutler_protocol::envelope::DaemonRequest>(&bytes)
+        else {
+            continue;
+        };
+        match request.action.as_str() {
+            JOB_OFFER => {
+                let Ok(offer) = serde_json::from_value::<JobOffer>(Value::Object(request.payload))
+                else {
+                    continue;
+                };
+                let stop = Arc::new(AtomicBool::new(false));
+                registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .insert(offer.job_id.clone(), stop.clone());
+                let data_dir = data_dir.to_owned();
+                let out_tx = out_tx.clone();
+                let registry = Arc::clone(&registry);
+                tokio::task::spawn_blocking(move || {
+                    run_offered_job(offer, &data_dir, &out_tx, stop, &registry);
+                });
+            }
+            JOB_CANCEL => {
+                // The sender names the job in the frame id (the daemon's
+                // own builder); a cancel for an unknown or already
+                // finished job changes nothing - the terminal result is
+                // the job task's alone.
+                if let Some(stop) = registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .get(&request.id)
+                {
+                    stop.store(true, Ordering::SeqCst);
+                }
+            }
+            // job.classify and friends arrive in faz8b task4; anything
+            // else must not kill the loop.
+            _ => {}
         }
     }
+    drop(out_tx);
+    let _ = writer_task.await;
+    Ok(())
+}
+
+/// One offered job on the origin: the local tool path runs the call
+/// (its shell, its wrap, its process group, its self-protected
+/// refusals), the captured output travels as bounded chunks, and this
+/// task alone sends the one terminal result - then deregisters, so a
+/// late cancel finds nothing to flip.
+fn run_offered_job(
+    offer: JobOffer,
+    data_dir: &Path,
+    out_tx: &mpsc::Sender<Vec<u8>>,
+    stop: Arc<AtomicBool>,
+    registry: &Mutex<HashMap<String, Arc<AtomicBool>>>,
+) {
+    let env = ExecuteEnvironment {
+        workspace_root: PathBuf::from(&offer.workspace_root),
+        scratch_root: crate::config::session_scratch_root(&offer.account, &offer.session_id),
+        command_shell: None,
+        session_id: Some(offer.session_id.clone()),
+        data_dir: data_dir.to_path_buf(),
+        stop: Some(stop),
+    };
+    let target = offer.cwd.as_deref().map(PathBuf::from);
+    let value = execute_command(
+        &offer.input,
+        &env,
+        target.as_deref(),
+        Some(offer.timeout_seconds),
+    );
+
+    let mut seq: u64 = 0;
+    for stream in ["stdout", "stderr"] {
+        let text = value.get(stream).and_then(Value::as_str).unwrap_or("");
+        for chunk in bounded_chunks(text, OUTPUT_CHUNK_CHARS) {
+            let output = JobOutput {
+                job_id: offer.job_id.clone(),
+                seq,
+                stream: stream.to_owned(),
+                chunk,
+            };
+            let Some(frame) = job_frame(JOB_OUTPUT, &output) else {
+                break;
+            };
+            if out_tx.blocking_send(frame).is_err() {
+                registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .remove(&offer.job_id);
+                return;
+            }
+            seq += 1;
+        }
+    }
+    let state = match value.get("status").and_then(Value::as_str).unwrap_or("") {
+        "completed" => "finished",
+        "stopped" => "cancelled",
+        "timed_out" => "timed_out",
+        _ => "failed",
+    };
+    let result = JobResult {
+        job_id: offer.job_id.clone(),
+        state: state.to_owned(),
+        exit_code: value
+            .get("exitCode")
+            .and_then(Value::as_i64)
+            .map(|code| code as i32),
+        error: value
+            .get("error")
+            .and_then(Value::as_str)
+            .map(str::to_owned),
+    };
+    if let Some(frame) = job_frame(JOB_RESULT, &result) {
+        let _ = out_tx.blocking_send(frame);
+    }
+    registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .remove(&offer.job_id);
+}
+
+/// One job frame as the wire spells it: camelCase payload flattened
+/// into the envelope, newline-delimited - byte-matching how the
+/// daemon's pump parses `job.output` and `job.result`.
+fn job_frame<T: Serialize>(action: &str, payload: &T) -> Option<Vec<u8>> {
+    let value = serde_json::to_value(payload).ok()?;
+    let object = value.as_object()?.clone();
+    let mut frame = openbutler_protocol::envelope::DaemonRequest::new(
+        uuid::Uuid::new_v4().simple().to_string(),
+        action,
+    );
+    frame.payload = object;
+    let mut bytes = serde_json::to_vec(&frame).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+/// Output split into wire-sized pieces on char boundaries: a frame
+/// never cuts a multi-byte character, and no frame grows past the cap.
+fn bounded_chunks(text: &str, max_bytes: usize) -> Vec<String> {
+    if text.is_empty() {
+        return Vec::new();
+    }
+    let mut chunks = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(max_bytes);
+        while end > 0 && !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        let (head, tail) = rest.split_at(end);
+        chunks.push(head.to_owned());
+        rest = tail;
+    }
+    chunks
 }
