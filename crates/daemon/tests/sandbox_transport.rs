@@ -45,7 +45,18 @@ async fn a_dead_endpoint_answers_the_fixed_sentence() {
         .arg("a_dead_endpoint_answers_the_fixed_sentence")
         .arg("--exact")
         .arg("--nocapture")
-        .env("DOCKER_HOST", "tcp://127.0.0.1:1")
+        // The dead endpoint per platform: tcp on Windows (the pipe
+        // hosts fall through to the dead DOCKER_HOST pipe), a socket
+        // path that does not exist on unix ( bollard's unix defaults
+        // resolve DOCKER_HOST only when it names a unix socket).
+        .env(
+            "DOCKER_HOST",
+            if cfg!(windows) {
+                "tcp://127.0.0.1:1"
+            } else {
+                "unix:///nonexistent/openbutler-dead.sock"
+            },
+        )
         .env("OB_DEAD_ENDPOINT_CHILD", "1")
         .status()
         .expect("spawn the child");
