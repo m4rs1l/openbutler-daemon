@@ -13,6 +13,7 @@ use super::{CreateRequest, ExecOutput, SandboxTransport, UNAVAILABLE_TEXT};
 /// Desktop's pipe (the active context differs per install), with
 /// `DOCKER_HOST` overriding both. The client is lazy, so each call
 /// walks the endpoints until one answers.
+#[derive(Clone)]
 pub struct DockerTransport {
     #[cfg(unix)]
     docker: bollard::Docker,
@@ -75,7 +76,11 @@ impl DockerTransport {
         // the runtime, so it runs on its own thread with its own
         // runtime - the same rule as the plane op. An engine that
         // cannot answer /version keeps the client as built: the op
-        // itself reports the outage in the fixed words.
+        // itself reports the outage in the fixed words. A panicked
+        // negotiation (a dead unix socket can panic inside the
+        // connector) degrades the same way - the unnegotiated client
+        // answers unavailable on first use, never here.
+        let fallback = transport.clone();
         let handle = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
                 .enable_all()
@@ -83,14 +88,11 @@ impl DockerTransport {
                 .map_err(|error| format!("the docker negotiation runtime: {error}"))?;
             runtime.block_on(async move { Ok(transport.negotiate().await) })
         });
-        handle.join().map_err(|panic| {
-            let text = panic
-                .downcast_ref::<String>()
-                .cloned()
-                .or_else(|| panic.downcast_ref::<&str>().map(|text| (*text).to_owned()))
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            format!("the docker negotiation thread panicked: {text}")
-        })?
+        match handle.join() {
+            Ok(Ok(transport)) => Ok(transport),
+            Ok(Err(error)) => Err(error),
+            Err(_panic) => Ok(fallback),
+        }
     }
 
     /// The body of [`Self::connect`] before the version exchange.
