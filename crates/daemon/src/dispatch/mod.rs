@@ -336,7 +336,12 @@ fn route(
             if let Some(object) = payload.as_object_mut() {
                 object.insert(
                     "notifications".to_owned(),
-                    json!({ "unread": crate::notifications::unread_count(data_dir) }),
+                    json!({
+                        "unread": crate::notifications::unread_count(
+                            data_dir,
+                            notification_scope(state).as_deref(),
+                        )
+                    }),
                 );
                 // The acting account's keys travel in the host's own
                 // answer: a client renders what it may see from here,
@@ -351,7 +356,12 @@ fn route(
                 // roster carries what admission recorded and each request
                 // restated, so both the rows and the array below state
                 // only facts each side owns.
-                let attachments = host.clients().attached();
+                let mut attachments = host.clients().attached();
+                // The roster is other accounts' presence facts: a
+                // scoped caller sees only its own connections.
+                if let SessionScope::OwnedBy(user) = state.session_scope() {
+                    attachments.retain(|entry| entry.account == user);
+                }
                 let clients: Vec<Value> = attachments
                     .iter()
                     .map(|entry| {
@@ -816,6 +826,7 @@ fn route(
                     "The owner requested a shutdown."
                 },
                 requester.as_ref(),
+                None,
             );
             eprintln!(
                 "OpenButler host {} requested over IPC.",
@@ -1432,7 +1443,7 @@ fn route(
         },
         // The usage screen's whole state: host-wide, needs no binding, and
         // safe on a view-only attachment (counts, never key material).
-        "usage.report" => match usage_report::report(data_dir, request) {
+        "usage.report" => match usage_report::report(data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
@@ -1488,11 +1499,11 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "notifications.list" => match list_notifications(data_dir, request) {
+        "notifications.list" => match list_notifications(data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "notifications.mark-read" => match mark_notifications_read(data_dir, request) {
+        "notifications.mark-read" => match mark_notifications_read(data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
@@ -2006,11 +2017,20 @@ fn session_list_lines(sessions: &[SessionSummary]) -> Vec<ScreenLine> {
         .collect()
 }
 
+/// The caller's inbox scope, from the one identity predicate:
+/// `None` (unrestricted) or `Some(user)` for its own rows only.
+fn notification_scope(state: &DispatchState) -> Option<String> {
+    match state.session_scope() {
+        SessionScope::Unrestricted => None,
+        SessionScope::OwnedBy(user) => Some(user),
+    }
+}
+
 /// `notifications.emit`: parse the payload the contract documents, let
-/// the service validate, redact and store it, then push the live frame
-/// to every connection except the requester. The record is the truth;
-/// the push is best effort — a dropped frame still leaves the inbox
-/// correct.
+/// the service validate, redact and store it under the caller's
+/// account, then push the live frame to that account's other
+/// connections. The record is the truth; the push is best effort —
+/// a dropped frame still leaves the inbox correct.
 fn emit_notification(
     host: &Host,
     data_dir: &Path,
@@ -2035,12 +2055,17 @@ fn emit_notification(
         dedupe_key,
         extra,
         source: state.actor().to_owned(),
+        user_id: state.user().to_owned(),
     };
+    let recipient = state.user().to_owned();
     let (view, deduped) = crate::notifications::emit(data_dir, emit)?;
     let requester = state.sink.clone();
-    let delivered =
-        host.clients()
-            .broadcast_notification(&view.title, &view.body, requester.as_ref());
+    let delivered = host.clients().broadcast_notification(
+        &view.title,
+        &view.body,
+        requester.as_ref(),
+        Some(recipient.as_str()),
+    );
     Ok(serde_json::json!({
         "id": view.id,
         "deduped": deduped,
@@ -2054,6 +2079,7 @@ fn emit_notification(
 /// what a row says.
 fn list_notifications(
     data_dir: &Path,
+    state: &DispatchState,
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
     let payload: openbutler_protocol::payloads::integrations::NotificationsListPayload =
@@ -2061,8 +2087,13 @@ fn list_notifications(
     let limit = payload.limit;
     let unread_only = payload.unread_only;
     let kind = payload.kind;
-    let (rows, unread) =
-        crate::notifications::list(data_dir, limit as usize, unread_only, kind.as_deref());
+    let (rows, unread) = crate::notifications::list(
+        data_dir,
+        limit as usize,
+        unread_only,
+        kind.as_deref(),
+        notification_scope(state).as_deref(),
+    );
     Ok(serde_json::json!({
         "notifications": rows,
         "unread": unread,
@@ -2074,13 +2105,18 @@ fn list_notifications(
 /// rows that actually changed comes back.
 fn mark_notifications_read(
     data_dir: &Path,
+    state: &DispatchState,
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
     let payload: openbutler_protocol::payloads::integrations::NotificationsMarkReadPayload =
         request.parse().map_err(|error| error.to_string())?;
     let all = payload.all;
     let id = payload.notification_id;
-    let marked = crate::notifications::mark_read(data_dir, if all { None } else { id.as_deref() })?;
+    let marked = crate::notifications::mark_read(
+        data_dir,
+        if all { None } else { id.as_deref() },
+        notification_scope(state).as_deref(),
+    )?;
     Ok(serde_json::json!({ "marked": marked }))
 }
 

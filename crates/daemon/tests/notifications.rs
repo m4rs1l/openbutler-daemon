@@ -218,7 +218,7 @@ fn a_view_only_session_reads_but_never_produces() {
 
 /// The service's count, called directly — the store check behind the gate.
 fn crate_notifications_unread(data_dir: &std::path::Path) -> usize {
-    openbutler_daemon::notifications::unread_count(data_dir)
+    openbutler_daemon::notifications::unread_count(data_dir, None)
 }
 
 #[test]
@@ -355,6 +355,101 @@ fn invalid_payloads_answer_the_host_sentences() {
 
     // Refusals write nothing.
     assert_eq!(crate_notifications_unread(&data_dir), 0);
+
+    std::fs::remove_dir_all(&data_dir).unwrap();
+}
+
+/// Account scope: a member's inbox holds only its own rows —
+/// another member neither lists nor marks them, dedupe is per
+/// account, and the status count is the caller's own.
+#[test]
+fn a_members_inbox_holds_only_its_own_rows() {
+    use openbutler_daemon::auth::UserStore;
+    use openbutler_daemon::dispatch::DispatchState;
+
+    let data_dir = temp_data_dir("notif-scope");
+    let host = Host::new();
+    UserStore::new(&data_dir)
+        .create("owner", "correct horse battery")
+        .unwrap();
+    let connection = rusqlite::Connection::open(data_dir.join("openbutler.db")).unwrap();
+    for (id, name) in [("usr-MEMBER-A01", "alice"), ("usr-MEMBER-B01", "bob")] {
+        connection
+            .execute(
+                "INSERT INTO users
+                 (id, username, password_hash, role, enabled, created_at, updated_at)
+                 VALUES (?1, ?2, 'placeholder-not-a-verifier', 'member', 1,
+                         '2026-12-02T00:00:00.000Z', '2026-12-02T00:00:00.000Z')",
+                rusqlite::params![id, name],
+            )
+            .unwrap();
+    }
+    drop(connection);
+
+    let member = |user_id: &str| {
+        let mut state = DispatchState::new();
+        state.set_remote(true);
+        state.set_user(user_id);
+        let (role, capabilities) = UserStore::new(&data_dir)
+            .role_and_capabilities(user_id)
+            .unwrap();
+        state.set_role(&role);
+        state.set_capabilities(capabilities);
+        state
+    };
+    let emit = |state: &mut DispatchState, title: &str| {
+        answer(dispatch::handle(
+            &host,
+            &data_dir,
+            state,
+            &request("notifications.emit")
+                .with("kind", "schedule.done")
+                .with("title", title)
+                .with("dedupeKey", "shared-key"),
+        ))
+    };
+
+    let mut a = member("usr-MEMBER-A01");
+    let a_row = emit(&mut a, "alice row");
+    assert_eq!(a_row["deduped"], false);
+
+    let mut b = member("usr-MEMBER-B01");
+    let listed = answer(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut b,
+        &request("notifications.list"),
+    ));
+    assert_eq!(listed["unread"], 0, "B's inbox starts empty: {listed}");
+    assert_eq!(listed["notifications"].as_array().unwrap().len(), 0);
+
+    // The same dedupe key under B is B's own row, not a squat.
+    let b_row = emit(&mut b, "bob row");
+    assert_eq!(b_row["deduped"], false);
+
+    // Mark-all by B touches only B's row.
+    let marked = answer(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut b,
+        &request("notifications.mark-read").with("all", true),
+    ));
+    assert_eq!(marked["marked"], 1);
+    assert_eq!(
+        openbutler_daemon::notifications::unread_count(&data_dir, Some("usr-MEMBER-A01")),
+        1,
+        "A's row is untouched"
+    );
+
+    // The admin (unrestricted) still sees the whole inbox.
+    let mut admin = common::signed_in_state();
+    let listed = answer(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut admin,
+        &request("notifications.list"),
+    ));
+    assert_eq!(listed["notifications"].as_array().unwrap().len(), 2);
 
     std::fs::remove_dir_all(&data_dir).unwrap();
 }

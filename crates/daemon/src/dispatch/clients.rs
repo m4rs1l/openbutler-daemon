@@ -52,6 +52,9 @@ pub struct Attachment {
     pub id: u64,
     /// The account's display name; empty until admission states one.
     pub user: String,
+    /// The account id admission resolved (`usr-…`); empty for the
+    /// machine identity. The scope the roster filters and pushes by.
+    pub account: String,
     /// The device label the connection stated; may be empty.
     pub device: String,
     /// The client program name the connection restates per request;
@@ -69,6 +72,7 @@ pub struct Attachment {
 struct Entry {
     sink: SharedSink,
     user: String,
+    account: String,
     device: String,
     client: String,
     version: String,
@@ -81,6 +85,7 @@ impl Entry {
         Attachment {
             id,
             user: self.user.clone(),
+            account: self.account.clone(),
             device: self.device.clone(),
             client: self.client.clone(),
             version: self.version.clone(),
@@ -119,6 +124,7 @@ impl Clients {
                 Entry {
                     sink,
                     user: String::new(),
+                    account: String::new(),
                     device: String::new(),
                     client: String::new(),
                     version: String::new(),
@@ -167,6 +173,19 @@ impl Clients {
         }
     }
 
+    /// Records the account id admission resolved for this connection
+    /// (empty stays the machine identity): the key roster filtering
+    /// and notification pushes scope by.
+    pub fn identify_account(&self, id: u64, account: &str) {
+        let mut entries = self
+            .entries
+            .write()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(entry) = entries.get_mut(&id) {
+            entry.account = account.to_owned();
+        }
+    }
+
     /// One connection's own entry — the identity the status screen's
     /// `session` row states for the asking connection.
     pub fn attachment(&self, id: u64) -> Option<Attachment> {
@@ -193,13 +212,17 @@ impl Clients {
     }
 
     /// Queues one `notification` frame to every connection except the
-    /// requester, answering how many sinks took it. A refusing sink is
-    /// dropped from the roster on the spot.
+    /// requester, answering how many sinks took it. `recipient`
+    /// scopes the push to one account's connections (`Some("")` is
+    /// the machine identity's); `None` reaches the whole roster —
+    /// the host-stop broadcast. A refusing sink is dropped from the
+    /// roster on the spot.
     pub fn broadcast_notification(
         &self,
         title: &str,
         message: &str,
         except: Option<&SharedSink>,
+        recipient: Option<&str>,
     ) -> usize {
         let event = DaemonEvent::Notification {
             version: DAEMON_PROTOCOL_VERSION,
@@ -221,6 +244,11 @@ impl Clients {
             for (id, entry) in entries.iter() {
                 if let Some(skip) = except
                     && std::sync::Arc::ptr_eq(&entry.sink, skip)
+                {
+                    continue;
+                }
+                if let Some(account) = recipient
+                    && entry.account != account
                 {
                     continue;
                 }

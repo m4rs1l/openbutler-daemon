@@ -323,6 +323,8 @@ where
                 Some(&identity.device),
                 None,
             );
+            host.clients()
+                .identify_account(roster_id, &identity.session.user_id);
         }
         let tail = admission_decoder.pending().to_vec();
         if !tail.is_empty() && decoder.append(&tail).is_err() {
@@ -378,6 +380,8 @@ where
                 Some(&identity.device),
                 None,
             );
+            host.clients()
+                .identify_account(roster_id, &identity.session.user_id);
         } else {
             // The pipe states no user or device: the screen shows the machine
             // identity for it.

@@ -177,7 +177,7 @@ async fn a_patch_release_is_downloaded_verified_and_staged() {
     );
     // The inbox heard it exactly once, through the producer API.
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         1,
         "one announcement"
     );
@@ -185,7 +185,7 @@ async fn a_patch_release_is_downloaded_verified_and_staged() {
     let again = check_once(&dir, "0.0.12", &base).await;
     assert!(matches!(again, Outcome::Staged { .. }));
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         1,
         "deduped per version"
     );
@@ -261,7 +261,10 @@ async fn a_minor_release_only_notifies() {
         !dir.join("updates").exists(),
         "an incompatible release is never fetched"
     );
-    assert_eq!(openbutler_daemon::notifications::unread_count(&dir), 1);
+    assert_eq!(
+        openbutler_daemon::notifications::unread_count(&dir, None),
+        1
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -273,7 +276,7 @@ async fn the_running_version_is_up_to_date() {
     let outcome = check_once(&dir, "0.0.12", &base).await;
     assert_eq!(outcome, Outcome::UpToDate);
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         0,
         "no news is no notification"
     );
@@ -298,7 +301,7 @@ async fn a_checksum_mismatch_stages_nothing() {
         "nothing verified ever sits where `daemon update` reads"
     );
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         0,
         "a bad download is not news"
     );
@@ -325,7 +328,7 @@ async fn a_bundle_without_a_binary_stages_nothing() {
         "the staging directory is rolled back"
     );
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         0,
         "a broken bundle is not news"
     );
@@ -348,7 +351,7 @@ async fn the_switch_off_never_touches_the_network() {
         "the switch off answers without dialing"
     );
     assert_eq!(
-        openbutler_daemon::notifications::unread_count(&dir),
+        openbutler_daemon::notifications::unread_count(&dir, None),
         0,
         "a disabled retrieval is not news"
     );

@@ -22,6 +22,9 @@ pub(crate) struct NewRow {
     pub(crate) dedupe_key: Option<String>,
     pub(crate) extra_json: Option<String>,
     pub(crate) created_at: String,
+    /// The account whose inbox this row belongs to; empty for the
+    /// machine/daemon rows only an unrestricted caller sees.
+    pub(crate) user_id: String,
 }
 
 /// Inserts one notification, deduplicating on `dedupe_key`: a second
@@ -34,9 +37,9 @@ pub(crate) fn upsert(data_dir: &Path, row: NewRow) -> Result<(NotificationView, 
             .execute(
                 "INSERT INTO openbutler_notifications (
                     notification_id, kind, level, title, body, session,
-                    source_client, dedupe_key, extra_json, created_at, read_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL)
-                 ON CONFLICT(dedupe_key) DO NOTHING",
+                    source_client, dedupe_key, extra_json, created_at, read_at, user_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)
+                 ON CONFLICT(user_id, dedupe_key) DO NOTHING",
                 rusqlite::params![
                     row.id,
                     row.kind,
@@ -48,6 +51,7 @@ pub(crate) fn upsert(data_dir: &Path, row: NewRow) -> Result<(NotificationView, 
                     key,
                     row.extra_json,
                     row.created_at,
+                    row.user_id,
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -55,8 +59,8 @@ pub(crate) fn upsert(data_dir: &Path, row: NewRow) -> Result<(NotificationView, 
             let existing: String = connection
                 .query_row(
                     "SELECT notification_id FROM openbutler_notifications
-                     WHERE dedupe_key = ?1",
-                    [key],
+                     WHERE dedupe_key = ?1 AND user_id = ?2",
+                    rusqlite::params![key, row.user_id],
                     |row| row.get(0),
                 )
                 .map_err(|error| error.to_string())?;
@@ -69,8 +73,8 @@ pub(crate) fn upsert(data_dir: &Path, row: NewRow) -> Result<(NotificationView, 
             .execute(
                 "INSERT INTO openbutler_notifications (
                     notification_id, kind, level, title, body, session,
-                    source_client, dedupe_key, extra_json, created_at, read_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, NULL)",
+                    source_client, dedupe_key, extra_json, created_at, read_at, user_id
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, ?8, ?9, NULL, ?10)",
                 rusqlite::params![
                     row.id,
                     row.kind,
@@ -81,6 +85,7 @@ pub(crate) fn upsert(data_dir: &Path, row: NewRow) -> Result<(NotificationView, 
                     row.source,
                     row.extra_json,
                     row.created_at,
+                    row.user_id,
                 ],
             )
             .map_err(|error| error.to_string())?;
@@ -149,46 +154,47 @@ fn read_connection(data_dir: &Path) -> Option<Connection> {
     (table > 0).then_some(connection)
 }
 
-/// The inbox answer: newest first, filtered, plus the live unread count
-/// (computed in the same read so the two can never disagree).
+/// The inbox answer: newest first, filtered, plus the live unread
+/// count (computed in the same read so the two can never disagree).
+/// `account` scopes the inbox when given (`None` is the
+/// unrestricted view): a scoped caller reads and counts only its
+/// own rows.
 pub(crate) fn list(
     data_dir: &Path,
     limit: usize,
     unread_only: bool,
     kind: Option<&str>,
+    account: Option<&str>,
 ) -> (Vec<NotificationView>, usize) {
     let Some(connection) = read_connection(data_dir) else {
         return (Vec::new(), 0);
     };
-    let unread = unread_count_with(&connection);
+    let unread = unread_count_with(&connection, account);
     let mut sql = String::from(
         "SELECT notification_id, kind, level, title, body, session,
                 source_client, created_at, read_at
          FROM openbutler_notifications WHERE 1 = 1",
     );
+    let mut params: Vec<&dyn rusqlite::ToSql> = Vec::new();
+    let user_owned = account.map(str::to_owned);
+    if let Some(user) = &user_owned {
+        sql.push_str(&format!(" AND user_id = ?{}", params.len() + 1));
+        params.push(user);
+    }
     if unread_only {
         sql.push_str(" AND read_at IS NULL");
     }
-    if kind.is_some() {
-        sql.push_str(" AND kind = ?1");
+    let kind_owned = kind.map(str::to_owned);
+    if let Some(kind) = &kind_owned {
+        sql.push_str(&format!(" AND kind = ?{}", params.len() + 1));
+        params.push(kind);
     }
-    sql.push_str(" ORDER BY created_at DESC, notification_id DESC LIMIT ");
-    // Placeholder numbering follows binding order: ?2 when kind holds ?1,
-    // ?1 when it does not, so both paths bind positionally.
+    sql.push_str(&format!(
+        " ORDER BY created_at DESC, notification_id DESC LIMIT ?{}",
+        params.len() + 1
+    ));
     let bounded = limit.clamp(1, 200) as i64;
-    let (sql, params) = match kind {
-        Some(_) => {
-            sql.push_str("?2");
-            // Borrow the outer parameter, not the arm binding: params must
-            // outlive the match, and in this arm the Option is Some, so
-            // Option's ToSql binds the inner str unchanged.
-            (sql, vec![&kind as &dyn rusqlite::ToSql, &bounded])
-        }
-        None => {
-            sql.push_str("?1");
-            (sql, vec![&bounded as &dyn rusqlite::ToSql])
-        }
-    };
+    params.push(&bounded);
     let collected: Vec<NotificationView> = connection
         .prepare(&sql)
         .and_then(|mut statement| {
@@ -200,43 +206,68 @@ pub(crate) fn list(
     (collected, unread)
 }
 
-fn unread_count_with(connection: &Connection) -> usize {
-    connection
-        .query_row(
+fn unread_count_with(connection: &Connection, account: Option<&str>) -> usize {
+    let outcome = match account {
+        None => connection.query_row(
             "SELECT COUNT(*) FROM openbutler_notifications WHERE read_at IS NULL",
             [],
             |row| row.get::<_, i64>(0),
-        )
-        .map(|count| count.max(0) as usize)
-        .unwrap_or(0)
+        ),
+        Some(user) => connection.query_row(
+            "SELECT COUNT(*) FROM openbutler_notifications
+             WHERE read_at IS NULL AND user_id = ?1",
+            [user],
+            |row| row.get::<_, i64>(0),
+        ),
+    };
+    outcome.map(|count| count.max(0) as usize).unwrap_or(0)
 }
 
-/// The unread count alone — what `status` reports. A missing inbox is
-/// zero, never an error.
-pub(crate) fn unread_count(data_dir: &Path) -> usize {
+/// The unread count alone — what `status` reports, scoped the same
+/// way the inbox is. A missing inbox is zero, never an error.
+pub(crate) fn unread_count(data_dir: &Path, account: Option<&str>) -> usize {
     read_connection(data_dir)
-        .map(|connection| unread_count_with(&connection))
+        .map(|connection| unread_count_with(&connection, account))
         .unwrap_or(0)
 }
 
-/// Marks one notification read (`Some(id)`) or the whole inbox
-/// (`None`). Returns how many rows actually changed: already-read rows
-/// and unknown ids count as nothing.
-pub(crate) fn mark_read(data_dir: &Path, id: Option<&str>) -> Result<usize, String> {
+/// Marks one notification read (`Some(id)`) or the whole scoped
+/// inbox (`None`), within `account` when given. Returns how many
+/// rows actually changed: already-read rows, unknown ids and other
+/// accounts' rows count as nothing.
+pub(crate) fn mark_read(
+    data_dir: &Path,
+    id: Option<&str>,
+    account: Option<&str>,
+) -> Result<usize, String> {
     let connection = crate::ledger::open_writable(data_dir).map_err(|error| error.to_string())?;
     let now = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
-    let changed = match id {
-        Some(id) => connection
+    let changed = match (id, account) {
+        (Some(id), None) => connection
             .execute(
                 "UPDATE openbutler_notifications SET read_at = ?1
                  WHERE notification_id = ?2 AND read_at IS NULL",
                 rusqlite::params![now, id],
             )
             .map_err(|error| error.to_string())?,
-        None => connection
+        (Some(id), Some(user)) => connection
+            .execute(
+                "UPDATE openbutler_notifications SET read_at = ?1
+                 WHERE notification_id = ?2 AND read_at IS NULL AND user_id = ?3",
+                rusqlite::params![now, id, user],
+            )
+            .map_err(|error| error.to_string())?,
+        (None, None) => connection
             .execute(
                 "UPDATE openbutler_notifications SET read_at = ?1 WHERE read_at IS NULL",
                 [&now],
+            )
+            .map_err(|error| error.to_string())?,
+        (None, Some(user)) => connection
+            .execute(
+                "UPDATE openbutler_notifications SET read_at = ?1
+                 WHERE read_at IS NULL AND user_id = ?2",
+                rusqlite::params![now, user],
             )
             .map_err(|error| error.to_string())?,
     };

@@ -465,3 +465,59 @@ fn session_and_model_must_be_strings() {
     };
     assert_eq!(error, "session must be a non-empty string under 512 bytes.");
 }
+
+/// Account scope: a named member aggregates only its own sessions'
+/// usage — another account's rows and unowned sessions never enter
+/// its totals, even when named directly in the session filter.
+#[test]
+fn a_member_report_counts_only_its_own_sessions() {
+    let dir = temp_data_dir("usage-report-scope");
+    let at = utc_midnight_today_ms() + 3_600_000;
+    let mut a_row = plain("usage-a", at, "provider-inline");
+    a_row.session = "sess-alice";
+    let mut b_row = plain("usage-b", at, "provider-inline");
+    b_row.session = "sess-bob";
+    seed(&dir, &[a_row, b_row]);
+    let connection =
+        rusqlite::Connection::open(dir.join("openbutler.db")).expect("open openbutler.db");
+    for (session, user) in [
+        ("sess-alice", "usr-MEMBER-A01"),
+        ("sess-bob", "usr-MEMBER-B01"),
+    ] {
+        connection
+            .execute(
+                "INSERT INTO session_owners (session_id, user_id, created_at_ms)
+                 VALUES (?1, ?2, 0)",
+                rusqlite::params![session, user],
+            )
+            .unwrap();
+    }
+    drop(connection);
+
+    let mut member = DispatchState::new();
+    member.set_remote(true);
+    member.set_user("usr-MEMBER-A01");
+    member.set_role("member");
+    member.set_capabilities(["status.read".to_owned()]);
+    let host = Host::new();
+    let report = report_of(handle(
+        &host,
+        &dir,
+        &mut member,
+        &request(json!({ "days": 30 })),
+    ));
+    assert_eq!(report["summary"]["requests"], 1, "{report}");
+
+    // Naming Bob's session directly still answers empty for Alice.
+    let report = report_of(handle(
+        &host,
+        &dir,
+        &mut member,
+        &request(json!({ "days": 30, "session": "sess-bob" })),
+    ));
+    assert_eq!(report["summary"]["requests"], 0, "{report}");
+
+    // The machine identity keeps the whole-machine totals.
+    let report = report_of(call(&dir, json!({ "days": 30 })));
+    assert_eq!(report["summary"]["requests"], 2, "{report}");
+}

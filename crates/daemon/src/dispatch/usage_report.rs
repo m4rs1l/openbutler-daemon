@@ -82,9 +82,12 @@ struct Summary {
     unpriced_rows: i64,
 }
 
-/// Builds the report. `Err` carries a client-visible sentence.
+/// Builds the report for the caller's scope: an unrestricted
+/// caller aggregates the whole machine; a named account only its
+/// own sessions' rows. `Err` carries a client-visible sentence.
 pub fn report(
     data_dir: &Path,
+    state: &super::DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::observability::UsageReportPayload =
@@ -102,12 +105,17 @@ pub fn report(
         None => (None, None),
     };
     let since_ms = ledger::now_ms() - days * DAY_MS;
+    let account = match state.session_scope() {
+        super::SessionScope::Unrestricted => None,
+        super::SessionScope::OwnedBy(user) => Some(user),
+    };
     let rows = ledger::usage_report_rows(
         data_dir,
         since_ms,
         session.as_deref(),
         provider.as_deref(),
         model_id.as_deref(),
+        account.as_deref(),
     )
     .map_err(|error| format!("Could not read usage rows: {error}"))?;
 

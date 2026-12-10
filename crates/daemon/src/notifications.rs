@@ -40,6 +40,9 @@ pub struct Emit {
     pub extra: Option<serde_json::Map<String, serde_json::Value>>,
     /// Who produced it.
     pub source: String,
+    /// The account whose inbox this belongs to; empty only for
+    /// daemon/machine rows an unrestricted caller reads.
+    pub user_id: String,
 }
 
 /// Validates every field against the protocol's contract. The sentences
@@ -116,30 +119,38 @@ pub fn emit(data_dir: &Path, emit: Emit) -> Result<(NotificationView, bool), Str
         dedupe_key: emit.dedupe_key,
         extra_json,
         created_at,
+        user_id: emit.user_id,
     };
     crate::store::notifications::upsert(data_dir, row)
 }
 
-/// The inbox answer: newest first, filtered, plus the live unread count
-/// (computed in the same read so the two can never disagree).
+/// The inbox answer: newest first, filtered, plus the live unread
+/// count (computed in the same read so the two can never disagree).
+/// `account` scopes the inbox when given.
 pub fn list(
     data_dir: &Path,
     limit: usize,
     unread_only: bool,
     kind: Option<&str>,
+    account: Option<&str>,
 ) -> (Vec<NotificationView>, usize) {
-    crate::store::notifications::list(data_dir, limit, unread_only, kind)
+    crate::store::notifications::list(data_dir, limit, unread_only, kind, account)
 }
 
-/// The unread count alone — what `status` reports. A missing inbox is
-/// zero, never an error.
-pub fn unread_count(data_dir: &Path) -> usize {
-    crate::store::notifications::unread_count(data_dir)
+/// The unread count alone — what `status` reports, scoped the same
+/// way. A missing inbox is zero, never an error.
+pub fn unread_count(data_dir: &Path, account: Option<&str>) -> usize {
+    crate::store::notifications::unread_count(data_dir, account)
 }
 
-/// Marks one notification read (`Some(id)`) or the whole inbox
-/// (`None`). Returns how many rows actually changed: already-read rows
-/// and unknown ids count as nothing.
-pub fn mark_read(data_dir: &Path, id: Option<&str>) -> Result<usize, String> {
-    crate::store::notifications::mark_read(data_dir, id)
+/// Marks one notification read (`Some(id)`) or the whole scoped
+/// inbox (`None`). Returns how many rows actually changed:
+/// already-read rows, unknown ids and other accounts' rows count
+/// as nothing.
+pub fn mark_read(
+    data_dir: &Path,
+    id: Option<&str>,
+    account: Option<&str>,
+) -> Result<usize, String> {
+    crate::store::notifications::mark_read(data_dir, id, account)
 }

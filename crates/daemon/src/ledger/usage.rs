@@ -366,6 +366,7 @@ pub fn usage_report_rows(
     session: Option<&str>,
     provider: Option<&str>,
     model_id: Option<&str>,
+    account: Option<&str>,
 ) -> Result<Vec<UsageReportRow>, LedgerError> {
     let Some(connection) = super::feed::open_readonly(data_dir)? else {
         return Ok(Vec::new());
@@ -380,6 +381,15 @@ pub fn usage_report_rows(
          FROM openbutler_usage WHERE at_ms >= ?1",
     );
     let mut filters: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(since_ms)];
+    // Account scope: a named caller aggregates only its own
+    // sessions' usage (rows whose session `session_owners` stamps
+    // for it); unowned sessions belong to nobody.
+    if let Some(account) = account {
+        sql.push_str(
+            " AND session_id IN (SELECT session_id FROM session_owners WHERE user_id = ?)",
+        );
+        filters.push(Box::new(account.to_owned()));
+    }
     if let Some(session) = session {
         sql.push_str(" AND session_id = ?");
         filters.push(Box::new(session.to_owned()));

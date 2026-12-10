@@ -622,6 +622,7 @@ async fn announce(data_dir: &Path, version: &str, staged: Option<&Path>) {
         source: "daemon".to_owned(),
         dedupe_key: Some(dedupe_key),
         extra: Some(extra),
+        user_id: String::new(),
     };
     let _ = crate::notifications::emit(data_dir, emit);
 }

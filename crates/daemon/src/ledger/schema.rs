@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -138,6 +138,50 @@ fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), LedgerError> 
                 SELECT fingerprint, '' FROM openbutler_approvals;
             DROP TABLE openbutler_approvals;
             ALTER TABLE openbutler_approvals_v17 RENAME TO openbutler_approvals;",
+        )?;
+    }
+    // v18: notifications are account-scoped. Each row carries its
+    // owner's user_id ('' = the machine/daemon rows of the ownerless
+    // era) and dedupe is per account — UNIQUE(user_id, dedupe_key) —
+    // so one account cannot squat another's dedupe key or read and
+    // mark its inbox. Rebuild because SQLite cannot alter the
+    // constraint; legacy rows carry over ownerless.
+    let notification_columns: Vec<String> = {
+        let mut statement =
+            connection.prepare("SELECT name FROM pragma_table_info('openbutler_notifications')")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    if !notification_columns
+        .iter()
+        .any(|column| column == "user_id")
+    {
+        connection.execute_batch(
+            "CREATE TABLE openbutler_notifications_v18 (
+                notification_id TEXT PRIMARY KEY,
+                kind TEXT NOT NULL,
+                level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+                title TEXT NOT NULL,
+                body TEXT NOT NULL DEFAULT '',
+                session TEXT,
+                source_client TEXT NOT NULL,
+                dedupe_key TEXT,
+                extra_json TEXT,
+                created_at TEXT NOT NULL,
+                read_at TEXT,
+                user_id TEXT NOT NULL DEFAULT '',
+                UNIQUE (user_id, dedupe_key)
+            );
+            INSERT INTO openbutler_notifications_v18
+                (notification_id, kind, level, title, body, session,
+                 source_client, dedupe_key, extra_json, created_at, read_at, user_id)
+                SELECT notification_id, kind, level, title, body, session,
+                 source_client, dedupe_key, extra_json, created_at, read_at, ''
+                FROM openbutler_notifications;
+            DROP TABLE openbutler_notifications;
+            ALTER TABLE openbutler_notifications_v18 RENAME TO openbutler_notifications;
+            CREATE INDEX IF NOT EXISTS openbutler_notifications_created_idx
+                ON openbutler_notifications(created_at DESC);",
         )?;
     }
     // v12: the approval timeout earned its own state. SQLite cannot
@@ -284,10 +328,12 @@ pub fn schema_sql() -> String {
             body TEXT NOT NULL DEFAULT '',
             session TEXT,
             source_client TEXT NOT NULL,
-            dedupe_key TEXT UNIQUE,
+            dedupe_key TEXT,
             extra_json TEXT,
             created_at TEXT NOT NULL,
-            read_at TEXT
+            read_at TEXT,
+            user_id TEXT NOT NULL DEFAULT '',
+            UNIQUE (user_id, dedupe_key)
         );
         CREATE INDEX IF NOT EXISTS openbutler_notifications_created_idx
             ON openbutler_notifications(created_at DESC);

@@ -338,3 +338,66 @@ fn a_v16_database_gains_account_scoped_review_rows() {
         )
         .unwrap();
 }
+
+#[test]
+fn a_v17_database_gains_account_scoped_notifications() {
+    // v18: notifications gain user_id and per-account dedupe; legacy
+    // rows carry over ownerless (the machine inbox).
+    let root = temp_data_dir("schema-notifications-upgrade");
+    let path = root.join("openbutler.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE openbutler_notifications (
+                    notification_id TEXT PRIMARY KEY,
+                    kind TEXT NOT NULL,
+                    level TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL DEFAULT '',
+                    session TEXT,
+                    source_client TEXT NOT NULL,
+                    dedupe_key TEXT UNIQUE,
+                    extra_json TEXT,
+                    created_at TEXT NOT NULL,
+                    read_at TEXT
+                );
+                INSERT INTO openbutler_notifications
+                    (notification_id, kind, level, title, body, session,
+                     source_client, dedupe_key, extra_json, created_at, read_at)
+                VALUES ('notif-1', 'schedule.done', 'info', 'Old', '', NULL,
+                        'daemon', 'key-1', NULL, '2026-01-01T00:00:00.000Z', NULL);
+                PRAGMA user_version = 17;",
+            )
+            .unwrap();
+        assert!(!has_column(
+            &connection,
+            "openbutler_notifications",
+            "user_id"
+        ));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert!(
+        has_column(&connection, "openbutler_notifications", "user_id"),
+        "notifications gain the owner column"
+    );
+    let owner: String = connection
+        .query_row("SELECT user_id FROM openbutler_notifications", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(owner, "", "a legacy row is ownerless");
+    // The same dedupe key now admits one row per account.
+    connection
+        .execute(
+            "INSERT INTO openbutler_notifications
+                (notification_id, kind, level, title, body, source_client,
+                 dedupe_key, created_at, user_id)
+             VALUES ('notif-2', 'schedule.done', 'info', 'New', '', 'daemon',
+                     'key-1', '2026-01-02T00:00:00.000Z', 'usr-A')",
+            [],
+        )
+        .unwrap();
+}
