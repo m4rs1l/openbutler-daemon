@@ -230,6 +230,54 @@ fn the_requester_cannot_remove_its_own_account() {
 }
 
 #[test]
+fn remove_takes_the_account_tree_with_it() {
+    let dir = temp_data_dir("users-remove-tree");
+    let admin_id = bootstrap(&dir);
+    let host = Host::new();
+
+    let mut state = admin_state(&dir, &admin_id);
+    call(
+        &host,
+        &dir,
+        &mut state,
+        "user.add",
+        json!({
+            "username": "guest",
+            "password": "long enough secret",
+            "role": "member",
+        }),
+    );
+    let guest_id = UserStore::new(&dir).id_of("guest").unwrap();
+    // The account's tree as `ensure_account` would have made it.
+    let tree = openbutler_daemon::sandbox::lifecycle::account_tree(&dir).join(&guest_id);
+    std::fs::create_dir_all(&tree).expect("the tree");
+    std::fs::write(tree.join("keep.txt"), "workspace data").expect("a file in it");
+
+    // The remove goes through the handler, not the lifecycle function
+    // directly: the wiring is what silently lost the cleanup before
+    // (the account id was read after the delete, so it never arrived).
+    let mut state = admin_state(&dir, &admin_id);
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        "user.remove",
+        json!({ "username": "guest" }),
+    );
+    assert!(
+        matches!(response, DaemonResponse::Success { .. }),
+        "{response:?}"
+    );
+    assert!(!tree.exists(), "the account tree goes with the account");
+    assert!(
+        UserStore::new(&dir).id_of("guest").is_err(),
+        "and the account row is gone"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn an_unknown_account_answers_no_such_user() {
     let dir = temp_data_dir("users-unknown");
     let admin_id = bootstrap(&dir);
