@@ -162,7 +162,7 @@ try {
     # time: docker when the engine answers, else MXC's Windows build,
     # else the approval gate. -Shape only overrides.
     $dataDir = if ($env:OPENBUTLER_DATA_DIR) { $env:OPENBUTLER_DATA_DIR }
-               elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "openbutler-daemon" }
+               elseif ($env:LOCALAPPDATA) { Join-Path $env:LOCALAPPDATA "openbutlerd" }
                else { Join-Path $Root "data" }
     if (-not $Shape) {
         $dockerUp = $false

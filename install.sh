@@ -28,7 +28,7 @@ REPO="${OPENBUTLER_DAEMON_REPO:-m4rs1l/openbutler-daemon}"
 ROOT="${OPENBUTLER_INSTALL_DIR:-$HOME/.openbutler}"
 BIN="$ROOT/bin"
 MARKER="$ROOT/.installed-openbutlerd"
-DATA_DIR="${OPENBUTLER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/openbutler-daemon}"
+DATA_DIR="${OPENBUTLER_DATA_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/openbutlerd}"
 
 quiet=""
 modify_path="yes"

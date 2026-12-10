@@ -119,21 +119,21 @@ fn default_data_dir() -> PathBuf {
         let base = std::env::var_os("LOCALAPPDATA")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join("AppData").join("Local"));
-        base.join("openbutler-daemon")
+        base.join("openbutlerd")
     }
     #[cfg(target_os = "macos")]
     {
         home_dir()
             .join("Library")
             .join("Application Support")
-            .join("openbutler-daemon")
+            .join("openbutlerd")
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     {
         let base = std::env::var_os("XDG_DATA_HOME")
             .map(PathBuf::from)
             .unwrap_or_else(|| home_dir().join(".local").join("share"));
-        base.join("openbutler-daemon")
+        base.join("openbutlerd")
     }
 }
 
@@ -196,6 +196,17 @@ mod tests {
         assert_eq!(
             resolved.file_name(),
             Some(std::ffi::OsStr::new("relative-data"))
+        );
+    }
+
+    #[test]
+    fn the_default_data_directory_is_named_for_the_binary() {
+        // The legacy install keeps its registration files under a
+        // sibling directory; falling back to that name made a fresh
+        // modern install adopt the legacy backend record by accident.
+        assert_eq!(
+            super::default_data_dir().file_name(),
+            Some(std::ffi::OsStr::new("openbutlerd"))
         );
     }
 

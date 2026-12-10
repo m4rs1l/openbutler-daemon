@@ -21,6 +21,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- The default data directory is now named for the binary:
+  `%LOCALAPPDATA%\openbutlerd` on Windows (and the matching
+  `openbutlerd` directory on macOS and Linux), instead of
+  `openbutler-daemon`. `OPENBUTLER_DATA_DIR` still wins when set.
 - The license moves from MIT to the Apache License, Version 2.0: `LICENSE`
   carries the canonical text, `NOTICE` names the copyright, and the
   workspace, the sidecar package and the README now declare
