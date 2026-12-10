@@ -710,6 +710,63 @@ fn a_member_saves_only_its_own_approval_preference() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The account-less door is closed: a connection holding the action's
+/// capability but no account finds no row to write - the host mode
+/// moves only through the admin `permissions.set-mode` door. (Before
+/// the branch was dropped, this exact call wrote the host mode
+/// machine-wide and refreshed the live copy.)
+#[test]
+fn an_accountless_caller_cannot_move_the_host_mode() {
+    let dir = temp_data_dir("sw-mode-accountless");
+    std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
+    let host = Host::new();
+    host.reload_settings(&dir).unwrap();
+
+    // Remote door, the action's own key, a binding - everything but
+    // an account.
+    let mut state = DispatchState::new();
+    state.set_remote(true);
+    state.binding_key = Some(common::WORKSPACE_KEY.to_owned());
+    state.set_capabilities(["sessions.write".to_owned()]);
+
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "1",
+            "runtime.save-approval-mode",
+            &[
+                ("mode", json!("full-access")),
+                ("bindingKey", json!(common::WORKSPACE_KEY)),
+            ],
+        ),
+    );
+    assert_eq!(
+        failure_text(response),
+        "Could not save the approval mode: no such account."
+    );
+    let yaml = std::fs::read_to_string(dir.join("settings.yaml")).unwrap();
+    assert!(
+        yaml.contains("approvalMode: workspace") && !yaml.contains("full-access"),
+        "the host mode is untouched: {yaml}"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            host.settings()
+                .as_ref()
+                .expect("settings stay loaded")
+                .store
+                .approval_mode
+        ),
+        "Workspace",
+        "the live host copy is untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// The ceiling end to end: turn resolution reads the session owner's
 /// preference clamped under the host mode — inherit first, a
 /// full-access preference is inert while the host runs workspace,
