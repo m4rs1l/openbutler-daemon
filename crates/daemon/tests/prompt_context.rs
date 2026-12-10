@@ -96,7 +96,14 @@ fn the_agent_system_carries_every_live_value() {
     assert!(system.contains(&paths.index_file.display().to_string()));
     assert!(
         system.contains(&format!("{} (available)", paths.preferences_file.display())),
-        "preferences availability comes from the read"
+        "preferences availability mismatch: want {} (available) | root={} | excerpt:\n{}",
+        paths.preferences_file.display(),
+        paths.root.display(),
+        system
+            .lines()
+            .filter(|line| line.contains("preferences") || line.contains("available"))
+            .collect::<Vec<_>>()
+            .join("\n")
     );
     assert!(
         system.contains(&format!("{} (available)", paths.user_file.display())),
