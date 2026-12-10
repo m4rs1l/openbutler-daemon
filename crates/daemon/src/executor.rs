@@ -233,6 +233,20 @@ pub fn route_origin(
     }
 }
 
+/// Whether `account_id` may route work to `origin`: the use side of
+/// the subscribe binding. A workspace record may name another
+/// machine's origin at attach, but calls run only when the record's
+/// owner is the account that claimed that origin — a member cannot
+/// point its record at a victim's subscribed executor and have jobs
+/// run as the victim's OS user. An unbound slot (no recorded claim)
+/// keeps the historical route.
+pub fn binding_allows(origin: &str, account_id: &str, executors: &OriginRegistry) -> bool {
+    match executors.binding(origin) {
+        None => true,
+        Some(binding) => binding.account_id == account_id,
+    }
+}
+
 // --- the origin executor's local lifecycle (faz8b task1) ---------------
 //
 // The serve owns `executor.lock` for its whole life. The lock is an

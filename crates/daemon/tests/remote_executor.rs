@@ -69,6 +69,7 @@ fn context(dir: &Path, origin: &str) -> ToolCallContext {
         None,
     )
     .expect("plain input carries no timeout field")
+    .with_account("remote-test-account")
     .with_origin(origin)
 }
 
@@ -432,9 +433,11 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
 
     // The daemon side: the backend over the registered pump handle.
+    // The wire subscribe rode the machine pipe (empty account), so
+    // its records carry the empty owner the binding allows.
     let handle = registry().get(origin).expect("the pump registered");
     let dir = temp_data_dir("remote-pump-caller");
-    let ctx = context(&dir, origin);
+    let ctx = context(&dir, origin).with_account("");
 
     // The origin side, over the socket: classify echo, then output and
     // result for the offer it receives.
@@ -513,7 +516,9 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     );
 
     let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
-    let outcome = backend.execute(&echo_tool(), context(&dir, origin)).await;
+    let outcome = backend
+        .execute(&echo_tool(), context(&dir, origin).with_account(""))
+        .await;
     assert_eq!(outcome["status"], "completed", "{outcome}");
     assert_eq!(outcome["stdout"], "over the wire\n", "{outcome}");
 

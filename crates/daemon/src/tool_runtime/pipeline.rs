@@ -439,6 +439,9 @@ pub async fn assess_routed(
         RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Remote(handle) => {
+            if !crate::executor::binding_allows(&context.origin, &context.account_id, registry()) {
+                return Err(BackendFailure::OriginUnreachable);
+            }
             let backend = RemoteExecutorBackend::new(handle);
             match backend.classify(definition, context).await {
                 // The spawn runs on the origin, so the local boundary
@@ -705,7 +708,17 @@ fn resolve_backend(
                 resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
             }
             RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
-            RouteDecision::Remote(handle) => Ok(Box::new(RemoteExecutorBackend::new(handle))),
+            RouteDecision::Remote(handle) => {
+                if !crate::executor::binding_allows(
+                    &context.origin,
+                    &context.account_id,
+                    crate::executor::registry(),
+                ) {
+                    Err(BackendFailure::OriginUnreachable)
+                } else {
+                    Ok(Box::new(RemoteExecutorBackend::new(handle)))
+                }
+            }
             RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         }
     } else {
