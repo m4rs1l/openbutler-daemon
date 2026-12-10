@@ -97,16 +97,31 @@ impl DockerTransport {
     fn connect_raw() -> Result<Self, String> {
         #[cfg(unix)]
         {
-            bollard::Docker::connect_with_unix_defaults()
-                .map(|docker| Self { docker })
-                .map_err(|error| {
+            // Lazy like the Windows pipe constructor: a missing
+            // engine must surface on first use as the unavailable
+            // sentence, not here - `connect_with_unix_defaults`
+            //stats the socket eagerly and fails hosts without docker
+            // (CI runners, docker-less installs) at resolve time,
+            // which the shape gate already decided. Fall back to a
+            // directly-addressed client at the platform socket path;
+            // its first call reports the outage honestly.
+            match bollard::Docker::connect_with_unix_defaults() {
+                Ok(docker) => Ok(Self { docker }),
+                Err(error) => {
                     let text = error.to_string();
                     if text.contains("No such file") || text.contains("cannot find") {
-                        UNAVAILABLE_TEXT.to_owned()
+                        bollard::Docker::connect_with_unix(
+                            "/var/run/docker.sock",
+                            120,
+                            bollard::API_DEFAULT_VERSION,
+                        )
+                        .map(|docker| Self { docker })
+                        .map_err(|_| UNAVAILABLE_TEXT.to_owned())
                     } else {
-                        format!("Sandbox transport refused: {text}")
+                        Err(format!("Sandbox transport refused: {text}"))
                     }
-                })
+                }
+            }
         }
         #[cfg(windows)]
         {
