@@ -326,7 +326,9 @@ pub enum ApprovalOutcome {
 /// The gate. `full-access` runs everything without consulting scope at all
 /// (the source computed scope only for workspace/auto-review, L312);
 /// `workspace` auto-approves exactly the in-workspace calls (L341) and asks for
-/// the rest; `auto-review` adds the prover in `crate::auto_review` on top of the
+/// the rest — with one bound exception: `execute_command` auto-approves only
+/// where a real boundary confines the spawn (see `assess_scoped`);
+/// `auto-review` adds the prover in `crate::auto_review` on top of the
 /// same scope answer, so it can only ever be stricter than `workspace`.
 pub fn assess(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
     // Full-access never consults scope — the hook must not run for it
@@ -346,9 +348,38 @@ pub fn assess_scoped(
     context: &ToolCallContext,
     scope: WorkspaceScope,
 ) -> GateDecision {
+    assess_scoped_inner(definition, context, scope, true)
+}
+
+fn assess_scoped_inner(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    scope: WorkspaceScope,
+    local_execution: bool,
+) -> GateDecision {
+    // `execute_command` is the one tool whose effect text alone cannot
+    // prove: shell grammar and interpreter code can reach past any
+    // literal path the classifier saw. Its in-workspace auto-approval
+    // therefore stands only where a real boundary confines the spawn
+    // (a native layer on this host, or the container backend); without
+    // one the owner decides, in either scoped mode. Full-access is the
+    // owner's explicit opt-out and keeps its meaning. A routed call
+    // spawns on its origin machine, whose boundary is the origin's own
+    // fact — the daemon's marker describes this host only, so the
+    // requirement applies to local execution (`local_execution`).
+    if local_execution
+        && scope == WorkspaceScope::Workspace
+        && definition.name == "execute_command"
+        && context.approval_mode != ApprovalMode::FullAccess
+        && !execution_is_bounded(context)
+    {
+        return GateDecision::NeedsApproval {
+            gate_reason: GateReason::ManualReview,
+        };
+    }
     match context.approval_mode {
         ApprovalMode::FullAccess => GateDecision::AutoApproved,
-        ApprovalMode::Workspace => scope_gate_scoped(definition, context, scope),
+        ApprovalMode::Workspace => scope_gate_scoped(definition, context, scope, local_execution),
         ApprovalMode::AutoReview => crate::auto_review::gate_scoped(definition, context, scope),
     }
 }
@@ -377,11 +408,25 @@ pub async fn assess_routed(
         RouteDecision::Remote(handle) => {
             let backend = RemoteExecutorBackend::new(handle);
             match backend.classify(definition, context).await {
-                Some(scope) => Ok(assess_scoped(definition, context, scope)),
+                // The spawn runs on the origin, so the local boundary
+                // requirement does not apply (see `assess_scoped_inner`).
+                Some(scope) => Ok(assess_scoped_inner(definition, context, scope, false)),
                 None => Err(BackendFailure::OriginUnreachable),
             }
         }
     }
+}
+
+/// Whether this call executes inside a real boundary: the container
+/// backend confines by construction, and a native install shape is the
+/// installer's recorded fact that the OS layer wraps the spawn (the
+/// marker, never a per-call probe — see `sandbox::shape`). An absent,
+/// partial or unreadable marker is the approval-gated shape: no
+/// boundary stands, and the gate is the only layer.
+fn execution_is_bounded(context: &ToolCallContext) -> bool {
+    context.host == ExecutionHost::Container
+        || crate::sandbox::InstallShape::read(&context.data_dir)
+            .is_some_and(|shape| shape.has_boundary())
 }
 
 /// The scope-only answer both non-full modes share, over the scope
@@ -391,6 +436,7 @@ fn scope_gate_scoped(
     definition: &ToolDefinition,
     context: &ToolCallContext,
     scope: WorkspaceScope,
+    local_execution: bool,
 ) -> GateDecision {
     match scope {
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
@@ -398,8 +444,13 @@ fn scope_gate_scoped(
             // The outside whitelist skips only this prompt, and only
             // when every path the command would touch sits on it
             // (spec: the exception list never carries the boundary -
-            // State and Unknown never reach this arm).
-            if definition.name == "execute_command" && !context.trusted_paths.is_empty() {
+            // State and Unknown never reach this arm), and only inside
+            // a real boundary: an unbounded shell could reach past the
+            // listed paths through code the token walk cannot see.
+            if definition.name == "execute_command"
+                && !context.trusted_paths.is_empty()
+                && (!local_execution || execution_is_bounded(context))
+            {
                 let command = context
                     .input
                     .get("command")

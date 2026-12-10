@@ -88,7 +88,20 @@ fn big_result(_context: &ToolCallContext) -> ToolFuture {
     Box::pin(async move { result })
 }
 
+/// The gate's in-workspace auto-approval for `execute_command` stands
+/// only inside a real boundary, so the shared fixture writes the native
+/// install shape into the directory it also passes as the data dir.
+/// Tests for the approval-gated shape remove the marker again.
+fn write_native_shape(dir: &Path) {
+    let _ = openbutler_daemon::sandbox::InstallShape::NATIVE.write(dir);
+}
+
+fn remove_shape(dir: &Path) {
+    let _ = std::fs::remove_file(dir.join(openbutler_daemon::sandbox::InstallShape::FILE));
+}
+
 fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
+    write_native_shape(workspace);
     ToolCallContext::new(
         json!({ "command": "echo hello" }),
         mode,
@@ -238,6 +251,57 @@ fn gate_decisions_follow_the_source_rules() {
             "{mode:?}"
         );
     }
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The bound exception: an in-workspace `execute_command` auto-approves
+/// only where a real boundary confines the spawn. Without one (the
+/// approval-gated shape: no native marker) it asks in either scoped
+/// mode — even for a proven reader — the container host is bounded by
+/// construction, and other tools keep their scope-only answer.
+#[test]
+fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
+    let dir = temp_data_dir("pipeline-unbounded");
+
+    // Workspace mode, no boundary: asks.
+    let ctx = context(&dir, ApprovalMode::Workspace);
+    remove_shape(&dir);
+    assert_eq!(
+        assess(&echo_tool(), &ctx),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::ManualReview
+        }
+    );
+
+    // Auto-review mode, proven reader, no boundary: still asks.
+    let mut reader = context(&dir, ApprovalMode::AutoReview);
+    reader.input = json!({ "command": "ls -la" });
+    remove_shape(&dir);
+    assert_eq!(
+        assess(&echo_tool(), &reader),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::ManualReview
+        }
+    );
+
+    // The container backend is bounded by construction: no marker needed.
+    let mut container = context(&dir, ApprovalMode::Workspace);
+    container.host = ExecutionHost::Container;
+    remove_shape(&dir);
+    assert_eq!(assess(&echo_tool(), &container), GateDecision::AutoApproved);
+
+    // Other tools keep the scope-only answer without a boundary.
+    let mut other = echo_tool();
+    other.name = "file_read";
+    let ctx = context(&dir, ApprovalMode::Workspace);
+    remove_shape(&dir);
+    assert_eq!(assess(&other, &ctx), GateDecision::AutoApproved);
+
+    // Full-access is the owner's explicit opt-out: unchanged.
+    let ctx = context(&dir, ApprovalMode::FullAccess);
+    remove_shape(&dir);
+    assert_eq!(assess(&echo_tool(), &ctx), GateDecision::AutoApproved);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

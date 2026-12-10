@@ -101,6 +101,12 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     std::fs::create_dir_all(&workspace).unwrap();
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::create_dir_all(&data).unwrap();
+    // The whitelist may skip the prompt only inside a real boundary:
+    // this fixture simulates a native install, the marker written the
+    // way the installer writes it.
+    openbutler_daemon::sandbox::InstallShape::NATIVE
+        .write(&data)
+        .expect("native shape marker");
 
     // The exception list covers the outside tree this test touches.
     let trusted = vec!["/etc".to_owned()];
@@ -181,6 +187,17 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     assert!(
         matches!(decision, GateDecision::Refused { .. }),
         "state refuses even when whitelisted: {decision:?}"
+    );
+
+    // Without a boundary (approval-gated shape, marker removed) the
+    // whitelist no longer skips the prompt: an unbounded shell could
+    // reach past the listed paths through code the token walk —
+    // `outside_candidates` included — cannot see.
+    std::fs::remove_file(data.join(openbutler_daemon::sandbox::InstallShape::FILE)).unwrap();
+    let decision = assess(&definition, &command_context(outside, trusted));
+    assert!(
+        matches!(decision, GateDecision::NeedsApproval { .. }),
+        "a whitelisted outside call still asks without a boundary: {decision:?}"
     );
 
     let _ = std::fs::remove_dir_all(&workspace);
