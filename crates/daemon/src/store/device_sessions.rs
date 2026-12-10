@@ -75,6 +75,29 @@ impl SessionStore {
         Ok(active > 0)
     }
 
+    /// Revokes every live session one account holds on one device: a
+    /// repeat sign-in REPLACES them. The password just proved
+    /// ownership, and a client that lost its credential must not be
+    /// locked out by the session it cannot present (the orphan
+    /// deadlock found in live testing). Other devices are untouched.
+    pub fn revoke_active(&self, user_id: &str, device: &str, now_ms: u64) -> Result<(), AuthError> {
+        let mut connection = self.open()?;
+        let transaction = connection
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|error| self.database_error(error))?;
+        transaction
+            .execute(
+                "DELETE FROM device_sessions
+                 WHERE user_id = ?1 AND device = ?2 AND expires_at_ms > ?3",
+                rusqlite::params![user_id, device, self.db_timestamp(now_ms)?],
+            )
+            .map_err(|error| self.database_error(error))?;
+        transaction
+            .commit()
+            .map_err(|error| self.database_error(error))?;
+        Ok(())
+    }
+
     /// Mints a session, pruning expired records inside the same transaction.
     pub fn mint(
         &self,

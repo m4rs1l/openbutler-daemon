@@ -1212,49 +1212,57 @@ fn route(
                 failure(request, error)
             }
         },
-        "user.remove" => match users::remove(data_dir, request, state.user()) {
-            Ok(payload) => {
-                // The account is gone: its container and tree go with it.
-                let username = request
-                    .get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Ok(account_id) =
-                    crate::store::users::UserStore::new(data_dir).id_of(username)
-                    && let Err(error) =
-                        crate::sandbox::lifecycle::remove_account(data_dir, &account_id)
-                {
+        "user.remove" => {
+            // The account id must be read BEFORE the delete: `id_of`
+            // after the row is gone always misses, which silently
+            // skipped the container and tree cleanup (found in live
+            // testing - the account went, its sandbox stayed).
+            let account_id = request
+                .get("username")
+                .and_then(Value::as_str)
+                .and_then(|username| {
+                    crate::store::users::UserStore::new(data_dir)
+                        .id_of(username)
+                        .ok()
+                });
+            match users::remove(data_dir, request, state.user()) {
+                Ok(payload) => {
+                    if let Some(account_id) = account_id
+                        && let Err(error) =
+                            crate::sandbox::lifecycle::remove_account(data_dir, &account_id)
+                    {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.sandbox_lifecycle",
+                            &account_id,
+                            "failed",
+                            &error,
+                        );
+                    }
                     audit_event(
                         data_dir,
                         state,
-                        "audit.sandbox_lifecycle",
-                        &account_id,
+                        "audit.user_removed",
+                        username_target(request),
+                        "ok",
+                        "",
+                    );
+                    success(request, payload)
+                }
+                Err(error) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.user_removed",
+                        username_target(request),
                         "failed",
                         &error,
                     );
+                    failure(request, error)
                 }
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_removed",
-                    username_target(request),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
             }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_removed",
-                    username_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        }
         "user.disable" => match users::disable(data_dir, request) {
             Ok(payload) => {
                 // Disabled means stopped: the container must not keep

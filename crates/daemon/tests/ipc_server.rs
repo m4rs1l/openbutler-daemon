@@ -246,12 +246,15 @@ async fn the_pipe_admits_a_login_opening_frame() {
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
-/// A second sign-in from the same device is refused with the remedy
-/// instead of minting a duplicate session: the stored-session loop
-/// stays one session per device, a different device still signs in,
-/// and a sign-out frees the device again.
+/// A second sign-in from the same device REPLACES the live session:
+/// the password just proved ownership, so a client that lost its
+/// credential recovers instead of deadlocking against a session it
+/// cannot present. The old token dies with the replacement, one
+/// session per device stays, and other devices are untouched. (The
+/// "already signed in" UX lives client-side, where the credential
+/// actually is.)
 #[tokio::test]
-async fn a_repeat_sign_in_on_the_same_device_is_refused() {
+async fn a_repeat_sign_in_on_the_same_device_replaces_the_session() {
     let data_dir = temp_data_dir("ipc-repeat-login");
     openbutler_daemon::auth::UserStore::new(&data_dir)
         .create("owner", "correct horse battery")
@@ -288,14 +291,45 @@ async fn a_repeat_sign_in_on_the_same_device_is_refused() {
     };
     let token = result["token"].as_str().expect("the token").to_owned();
 
-    // The same device again: refused with the remedy, no second session.
+    // The same device again: the sign-in succeeds and REPLACES the
+    // session - no orphan can lock the device out.
     let again = login("local").await;
-    let DaemonResponse::Failure { error, .. } = again else {
-        panic!("a repeat sign-in must be refused, got: {again:?}");
+    let DaemonResponse::Success { result, .. } = again else {
+        panic!("a repeat sign-in replaces, got: {again:?}");
     };
+    let replaced = result["token"].as_str().expect("the token").to_owned();
+    assert_ne!(replaced, token, "a fresh session replaces the old one");
+
+    // The replaced token no longer authenticates anything.
+    let mut dead = client::connect(&endpoint).await;
+    let dead_auth: Value = request(
+        &mut dead,
+        &format!(
+            r#"{{"version":{},"id":"t-dead","action":"auth","token":"{}"}}"#,
+            DAEMON_PROTOCOL_VERSION, token
+        ),
+    )
+    .await;
     assert_eq!(
-        error,
-        "Already signed in on that device; sign out first (openbutler logout)."
+        dead_auth["ok"],
+        Value::Bool(false),
+        "the replaced token dies: {dead_auth}"
+    );
+
+    // The replacement authenticates.
+    let mut alive = client::connect(&endpoint).await;
+    let alive_auth: Value = request(
+        &mut alive,
+        &format!(
+            r#"{{"version":{},"id":"t-alive","action":"auth","token":"{}"}}"#,
+            DAEMON_PROTOCOL_VERSION, replaced
+        ),
+    )
+    .await;
+    assert_eq!(
+        alive_auth["ok"],
+        Value::Bool(true),
+        "the replacement works: {alive_auth}"
     );
 
     // A different device signs in: multi-device is untouched.
@@ -309,7 +343,7 @@ async fn a_repeat_sign_in_on_the_same_device_is_refused() {
         &mut signed,
         &format!(
             r#"{{"version":{},"id":"t-auth","action":"auth","token":"{}"}}"#,
-            DAEMON_PROTOCOL_VERSION, token
+            DAEMON_PROTOCOL_VERSION, replaced
         ),
     )
     .await;

@@ -77,15 +77,17 @@ impl AuthService {
             match UserStore::new(&data_dir).verify(&username, &password) {
                 Ok(Some(user_id)) => {
                     let store = SessionStore::new(&data_dir);
-                    // One session per device: a repeat sign-in from a
-                    // device that still holds a live session is refused
-                    // with the remedy instead of minting a duplicate.
-                    if store
-                        .has_active(&user_id, &device, now)
-                        .map_err(|_| LoginFailure::Internal)?
-                    {
-                        return Err(LoginFailure::AlreadySignedIn);
-                    }
+                    // A repeat sign-in REPLACES this device's live
+                    // sessions: the password just proved ownership,
+                    // and a client that lost its credential must not
+                    // be locked out by the session it cannot present
+                    // (the orphan deadlock found in live testing).
+                    // One session per device stays; other devices are
+                    // untouched - the "already signed in" UX lives
+                    // client-side, where the credential actually is.
+                    store
+                        .revoke_active(&user_id, &device, now)
+                        .map_err(|_| LoginFailure::Internal)?;
                     store
                         .mint(&user_id, &device, now)
                         .map_err(|error| match error {
