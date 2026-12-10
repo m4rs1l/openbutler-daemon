@@ -50,11 +50,11 @@ pub const POST_COMPACTION_SETTLED_RATIO: f64 = 0.3;
 
 /// The checkpoint instruction, byte-exact from `COMPACTION_PROMPT`
 /// (mechanical extraction - see `tests/compaction_core.rs` for the pins).
-pub const COMPACTION_PROMPT: &str = include_str!("prompts/compaction-prompt.txt");
+pub const COMPACTION_PROMPT: &str = include_str!("../prompts/compaction-prompt.txt");
 /// Slice condensation instruction (mechanical extraction).
-pub const SLICE_SYSTEM_PROMPT: &str = include_str!("prompts/slice-system.txt");
+pub const SLICE_SYSTEM_PROMPT: &str = include_str!("../prompts/slice-system.txt");
 /// Slice merge instruction (mechanical extraction).
-pub const SLICE_MERGE_INSTRUCTION: &str = include_str!("prompts/slice-merge.txt");
+pub const SLICE_MERGE_INSTRUCTION: &str = include_str!("../prompts/slice-merge.txt");
 
 /// Conservative token estimate for one text: ASCII averages about four
 /// characters per token, but CJK, emoji and other non-ASCII code points
