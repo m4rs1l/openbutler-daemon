@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -85,9 +85,25 @@ fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), LedgerError> 
         "origin",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    let daemon_origin = crate::config::machine_id(data_dir);
     connection.execute(
         "UPDATE workspaces SET origin = ?1 WHERE origin = ''",
-        [crate::config::machine_id(data_dir)],
+        [&daemon_origin],
+    )?;
+    // v14: whether a record may execute on this daemon machine at all.
+    // A record stamped by a machine-local connection (or grandfathered
+    // here: every pre-v14 row whose origin is this machine, the
+    // same-machine era) carries 1; a record a remote connection
+    // selected for this daemon gets 0 and never routes Local.
+    ensure_column(
+        connection,
+        "workspaces",
+        "local_ok",
+        "INTEGER NOT NULL DEFAULT 0",
+    )?;
+    connection.execute(
+        "UPDATE workspaces SET local_ok = 1 WHERE origin = ?1",
+        [&daemon_origin],
     )?;
     // v12: the approval timeout earned its own state. SQLite cannot
     // ALTER a CHECK constraint, so a table still carrying the old list

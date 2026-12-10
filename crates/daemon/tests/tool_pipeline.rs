@@ -113,6 +113,10 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
         None,
     )
     .expect("plain input carries no timeout field")
+    // The fixture's workspace is this machine's own temp dir: the
+    // local route needs the record-provenance fact the binding
+    // would stamp for a machine-local selection.
+    .with_local_ok(true)
 }
 
 // --- the backend seam --------------------------------------------------------
@@ -302,6 +306,36 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
     let ctx = context(&dir, ApprovalMode::FullAccess);
     remove_shape(&dir);
     assert_eq!(assess(&echo_tool(), &ctx), GateDecision::AutoApproved);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The local route needs provenance, not just the origin string: a
+/// context naming this daemon as origin without the record's
+/// machine-local stamp never reaches the local gate — fail-closed
+/// unreachable, exactly like an offline origin.
+#[tokio::test]
+async fn a_local_route_without_provenance_is_unreachable() {
+    use openbutler_daemon::tool_runtime::execution::BackendFailure;
+    use openbutler_daemon::tool_runtime::pipeline::assess_routed;
+
+    let dir = temp_data_dir("pipeline-locality");
+    let mut ctx = context(&dir, ApprovalMode::Workspace)
+        .with_origin("machine-daemon-x")
+        .with_local_ok(false);
+
+    let refused = assess_routed(&echo_tool(), &ctx, "machine-daemon-x").await;
+    assert!(
+        matches!(refused, Err(BackendFailure::OriginUnreachable)),
+        "no provenance, no local gate: {refused:?}"
+    );
+
+    ctx = ctx.with_local_ok(true);
+    let decided = assess_routed(&echo_tool(), &ctx, "machine-daemon-x").await;
+    assert_eq!(
+        decided.expect("provenance routes local"),
+        GateDecision::AutoApproved
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }

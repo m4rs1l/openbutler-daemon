@@ -62,6 +62,7 @@ fn upsert_then_get_roundtrips_the_record() {
             WorkspaceKind::Selected,
             "/work/a",
             origin(&dir),
+            true,
             now(),
         )
         .expect("upsert");
@@ -87,6 +88,7 @@ fn upsert_is_idempotent_for_the_same_owner_and_root() {
             WorkspaceKind::Selected,
             "/work/a",
             origin(&dir),
+            true,
             now(),
         )
         .expect("first");
@@ -97,6 +99,7 @@ fn upsert_is_idempotent_for_the_same_owner_and_root() {
             WorkspaceKind::Scratch,
             "/work/a",
             origin(&dir),
+            true,
             now() + 1,
         )
         .expect("second");
@@ -121,6 +124,7 @@ fn the_same_root_for_two_accounts_stays_two_records() {
             WorkspaceKind::Selected,
             "/shared",
             origin(&dir),
+            true,
             now(),
         )
         .expect("a");
@@ -131,6 +135,7 @@ fn the_same_root_for_two_accounts_stays_two_records() {
             WorkspaceKind::Selected,
             "/shared",
             origin(&dir),
+            true,
             now(),
         )
         .expect("b");
@@ -154,6 +159,7 @@ fn list_for_owner_orders_newest_first() {
             WorkspaceKind::Selected,
             "/older",
             origin(&dir),
+            true,
             now(),
         )
         .expect("older");
@@ -164,6 +170,7 @@ fn list_for_owner_orders_newest_first() {
             WorkspaceKind::Selected,
             "/newer",
             origin(&dir),
+            true,
             now() + 1_000,
         )
         .expect("newer");
@@ -314,6 +321,7 @@ fn a_timestamp_outside_the_range_reports_the_database_path() {
             WorkspaceKind::Selected,
             "/x",
             origin(&dir),
+            true,
             u64::MAX,
         )
         .expect_err("a timestamp beyond i64 must fail");
@@ -344,6 +352,7 @@ fn upsert_carries_the_origin_and_never_retargets_it() {
             WorkspaceKind::Selected,
             "/work/a",
             "/home/u/machine-a",
+            false,
             now(),
         )
         .expect("first");
@@ -361,6 +370,7 @@ fn upsert_carries_the_origin_and_never_retargets_it() {
             WorkspaceKind::Selected,
             "/work/a",
             "/home/u/machine-b",
+            false,
             now() + 1,
         )
         .expect("again");
@@ -377,6 +387,7 @@ fn upsert_carries_the_origin_and_never_retargets_it() {
             WorkspaceKind::Selected,
             "/work/b",
             "/home/u/machine-b",
+            false,
             now() + 2,
         )
         .expect("second");

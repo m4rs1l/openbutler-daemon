@@ -1846,3 +1846,116 @@ fn origin_id_gates_the_same_way_every_payload_string_does() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Local execution is a machine-local fact: a remote connection that
+/// omits `originId` — or names this daemon — is refused instead of
+/// silently stamping a daemon-local workspace record; naming its own
+/// machine succeeds with `local_ok` false, and the machine-local
+/// door keeps the omitted-origin default.
+#[test]
+fn a_remote_attach_cannot_stamp_a_daemon_local_workspace() {
+    let dir = temp_data_dir("attach-locality");
+    // The candidate root sits OUTSIDE the data dir (a root inside it
+    // would meet the state-set refusal before locality is judged).
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir()
+        .join(format!("ob-attach-locality-{}-{stamp}", std::process::id()))
+        .join("ws-root");
+    std::fs::create_dir_all(&root).unwrap();
+    let host = Host::new();
+    let owner = "usr-TEST000001";
+    let record_for = |dir: &Path| {
+        WorkspaceStore::new(dir)
+            .list_for_owner(owner)
+            .expect("records")
+            .into_iter()
+            .find(|r| r.root.ends_with("ws-root"))
+    };
+
+    // Remote + omitted origin: refused, nothing stamped.
+    let mut remote = common::signed_in_state();
+    remote.set_remote(true);
+    let text = failure_text(call(
+        &host,
+        &dir,
+        &mut remote,
+        request(
+            "l1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+            ],
+        ),
+    ));
+    assert!(text.contains("origin"), "refusal names the origin: {text}");
+    assert!(record_for(&dir).is_none(), "nothing was stamped");
+
+    // Remote + this daemon named explicitly: same refusal.
+    let daemon_origin = openbutler_daemon::config::machine_id(&dir);
+    let text = failure_text(call(
+        &host,
+        &dir,
+        &mut remote,
+        request(
+            "l2",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+                ("originId", json!(daemon_origin)),
+            ],
+        ),
+    ));
+    assert!(text.contains("origin"), "refusal names the origin: {text}");
+    assert!(record_for(&dir).is_none(), "nothing was stamped");
+
+    // Remote + its own machine named: succeeds, not local.
+    let mut remote2 = common::signed_in_state();
+    remote2.set_remote(true);
+    let _ = success_result(call(
+        &host,
+        &dir,
+        &mut remote2,
+        request(
+            "l3",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+                ("originId", json!("machine-other-1")),
+            ],
+        ),
+    ));
+    let record = record_for(&dir).expect("stamped");
+    assert_eq!(record.origin, "machine-other-1");
+    assert!(!record.local_ok, "a remote-selected origin is never local");
+
+    // Machine-local door + omitted origin: the historical default,
+    // stamped local.
+    let mut local = common::signed_in_state();
+    let _ = success_result(call(
+        &host,
+        &dir,
+        &mut local,
+        request(
+            "l4",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+            ],
+        ),
+    ));
+    // First writer wins per (owner, root): the record above already
+    // exists with the foreign origin, so this attach binds to it
+    // unchanged — locality is stamped once, never rewritten.
+    let record = record_for(&dir).expect("record");
+    assert_eq!(record.origin, "machine-other-1", "first stamp stands");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+}

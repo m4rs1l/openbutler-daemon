@@ -42,6 +42,12 @@ pub struct WorkspaceRecord {
     /// origin's executor (spec: remote client executor). Never empty
     /// after migration.
     pub origin: String,
+    /// Whether this record may execute on the daemon machine at all:
+    /// stamped from the creating connection's locality (machine-local
+    /// stamps 1, a remote selection for this daemon is refused before
+    /// it lands). Routing consults this provenance, never the origin
+    /// string alone, when it picks the local backend.
+    pub local_ok: bool,
 }
 
 /// The store. Every method is safe on a fresh data directory.
@@ -95,6 +101,18 @@ fn database_error(data_dir: &Path, error: impl std::fmt::Display) -> AuthError {
 fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
     let host: String = row.get(2)?;
     let kind: String = row.get(3)?;
+    let local_ok: i64 = row.get(8)?;
+    let local_ok = match local_ok {
+        0 => false,
+        1 => true,
+        other => {
+            return Err(rusqlite::Error::FromSqlConversionFailure(
+                8,
+                rusqlite::types::Type::Integer,
+                Box::new(std::io::Error::other(format!("unknown local_ok `{other}`"))),
+            ));
+        }
+    };
     Ok(WorkspaceRecord {
         id: row.get(0)?,
         owner: row.get(1)?,
@@ -116,6 +134,7 @@ fn read_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkspaceRecord> {
         created_at_ms: row.get(5)?,
         root_warning_acknowledged_at: row.get(6)?,
         origin: row.get(7)?,
+        local_ok,
     })
 }
 
@@ -265,8 +284,8 @@ impl WorkspaceStore {
             }
             created += transaction
                 .execute(
-                    "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                    "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at, local_ok)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                      ON CONFLICT(owner, root) DO NOTHING",
                     params![
                         id::WORKSPACE.mint(),
@@ -276,7 +295,10 @@ impl WorkspaceStore {
                         root,
                         crate::config::machine_id(&self.data_dir),
                         ledger::now_ms(),
-                        None::<i64>
+                        None::<i64>,
+                        // Grandfathered rows are this machine's own
+                        // (the same-machine era they were stamped in).
+                        1_i64
                     ],
                 )
                 .map_err(|error| database_error(&self.data_dir, error))?;
@@ -308,6 +330,7 @@ impl WorkspaceStore {
     /// The record for (owner, root): created on first sight with this
     /// host and kind, the existing one returned unchanged afterwards —
     /// two calls can never split one pair into two rows.
+    #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &self,
         owner: &str,
@@ -315,6 +338,7 @@ impl WorkspaceStore {
         kind: WorkspaceKind,
         root: &str,
         origin: impl Into<String>,
+        local_ok: bool,
         now_ms: u64,
     ) -> Result<WorkspaceRecord, AuthError> {
         let origin = origin.into();
@@ -333,8 +357,8 @@ impl WorkspaceStore {
             .map_err(|error| database_error(&self.data_dir, error))?;
         transaction
             .execute(
-                "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+                "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at, local_ok)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(owner, root) DO NOTHING",
                 params![
                     id::WORKSPACE.mint(),
@@ -344,13 +368,14 @@ impl WorkspaceStore {
                     root,
                     &origin,
                     now,
-                    None::<i64>
+                    None::<i64>,
+                    i64::from(local_ok)
                 ],
             )
             .map_err(|error| database_error(&self.data_dir, error))?;
         let record = transaction
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin, local_ok
                  FROM workspaces WHERE owner = ?1 AND root = ?2",
                 params![owner, root],
                 read_row,
@@ -369,7 +394,7 @@ impl WorkspaceStore {
         };
         let record = connection
             .query_row(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin, local_ok
                  FROM workspaces WHERE id = ?1",
                 [id],
                 read_row,
@@ -387,7 +412,7 @@ impl WorkspaceStore {
         };
         let mut statement = connection
             .prepare(
-                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin
+                "SELECT id, owner, host, kind, root, created_at_ms, root_warning_acknowledged_at, origin, local_ok
                  FROM workspaces WHERE owner = ?1
                  ORDER BY created_at_ms DESC, id",
             )

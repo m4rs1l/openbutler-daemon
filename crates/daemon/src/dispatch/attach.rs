@@ -93,7 +93,7 @@ pub fn attach_chat(
         // about to create — the declared originId would lose to it
         // (faz8a task2: the origin is written once, at selection).
         if let Some(root) = draft.meta.workspace_root.clone() {
-            stamp_workspace(data_dir, state, &root, origin_id.as_deref())?;
+            stamp_workspace(data_dir, state, &root, origin_id.as_deref(), true)?;
         }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
@@ -121,6 +121,7 @@ pub fn attach_chat(
         client_kind,
         entries_window,
         origin_id.as_deref(),
+        has_new,
     )
 }
 
@@ -132,15 +133,35 @@ fn stamp_workspace(
     state: &DispatchState,
     root: &str,
     origin_id: Option<&str>,
+    fresh_selection: bool,
 ) -> Result<WorkspaceView, String> {
     // One rule everywhere: a chosen directory is a selection. Scratch
     // is no longer a workspace kind (the owner's model: the junk
     // drawer never becomes the work surface), so every attach stamps
     // a selected record.
     let kind = WorkspaceKind::Selected;
+    let daemon_origin = crate::config::machine_id(data_dir);
     let origin = origin_id
         .map(str::to_owned)
-        .unwrap_or_else(|| crate::config::machine_id(data_dir));
+        .unwrap_or_else(|| daemon_origin.clone());
+    // Local execution is a machine-local fact, not a default a remote
+    // connection may claim: only the machine-local door stamps this
+    // daemon as the origin machine. A remote connection making a
+    // fresh selection names the machine that runs the workspace (its
+    // executor) — omitting the origin, or naming this daemon, is
+    // refused instead of silently routing the workspace's tools onto
+    // the server host. A root chosen by an earlier attach (existing
+    // session, schedule) is grandfathered: stamping its record now
+    // keeps the historical local_ok outcome, never a retroactive
+    // refusal (spec: existing sessions keep working, warned on use).
+    let machine_local = !state.remote;
+    if fresh_selection && !machine_local && origin == daemon_origin {
+        return Err(
+            "A remote workspace runs on its own machine: name its origin executor, or attach from this machine."
+                .to_owned(),
+        );
+    }
+    let local_ok = origin == daemon_origin;
     let record = crate::WorkspaceStore::new(data_dir)
         .upsert(
             state.user(),
@@ -148,6 +169,7 @@ fn stamp_workspace(
             kind,
             root,
             &origin,
+            local_ok,
             crate::auth::now_ms(),
         )
         .map_err(|error| error.to_string())?;
@@ -165,6 +187,7 @@ fn stamp_workspace(
 /// that session's baseline, and queue the snapshot event. `session_id` is
 /// whichever session the variant selected — the requested chat, a fresh
 /// isolated draft, or the schedule's persistent record.
+#[allow(clippy::too_many_arguments)]
 fn attach_session(
     host: &Host,
     data_dir: &std::path::Path,
@@ -173,6 +196,7 @@ fn attach_session(
     client_kind: LocalClientKind,
     entries_window: Option<i64>,
     origin_id: Option<&str>,
+    fresh_selection: bool,
 ) -> Result<Value, String> {
     let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
@@ -187,7 +211,7 @@ fn attach_session(
     let effective_root = super::session_write::chat_workspace_root(host, &view);
     let workspace = match effective_root.as_deref() {
         Some(root) => {
-            let workspace = stamp_workspace(data_dir, state, root, origin_id)?;
+            let workspace = stamp_workspace(data_dir, state, root, origin_id, fresh_selection)?;
             view.meta.workspace_id = Some(workspace.id.clone());
             crate::state::update_session(data_dir, &session_id, true, |record| {
                 if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
@@ -335,7 +359,16 @@ fn attach_non_chat(
         draft.meta.workspace_root = scope_root.clone();
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
-        return attach_session(host, data_dir, state, id, client_kind, entries_window, None);
+        return attach_session(
+            host,
+            data_dir,
+            state,
+            id,
+            client_kind,
+            entries_window,
+            None,
+            true,
+        );
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
     // then the workspace compare — a passing lookup opens the schedule's
@@ -387,6 +420,7 @@ fn attach_non_chat(
             client_kind,
             entries_window,
             None,
+            false,
         );
     }
     // The selection gate guarantees one of the four names — this is the

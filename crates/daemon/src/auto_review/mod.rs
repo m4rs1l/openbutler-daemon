@@ -128,6 +128,7 @@ mod tests {
             data_dir: PathBuf::from("."),
             account_id: String::new(),
             origin: String::new(),
+            local_ok: false,
             trusted_paths: Vec::new(),
             session_id: "ses-000000001".to_owned(),
             command_shell: None,

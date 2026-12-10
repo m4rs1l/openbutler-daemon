@@ -278,7 +278,7 @@ const NO_WORKSPACE_SENTENCE: &str =
 fn sandbox_default(
     data_root: &std::path::Path,
     session_id: &str,
-) -> Result<(ExecutionHost, String, String), String> {
+) -> Result<(ExecutionHost, String, String, bool), String> {
     if !crate::sandbox::InstallShape::read(data_root).is_some_and(|shape| shape.has_container()) {
         return Err(NO_WORKSPACE_SENTENCE.to_owned());
     }
@@ -288,7 +288,8 @@ fn sandbox_default(
     }
     // No record means no machine affinity: the empty origin keeps the
     // call on this daemon's own backend (route_origin's local branch).
-    Ok((ExecutionHost::Container, owner, String::new()))
+    // Host is Container here, so routing never consults locality.
+    Ok((ExecutionHost::Container, owner, String::new(), false))
 }
 
 /// The execution host bound to a session's workspace record — the
@@ -299,7 +300,7 @@ fn sandbox_default(
 fn workspace_host_for(
     data_root: &std::path::Path,
     session_id: &str,
-) -> Result<(ExecutionHost, String, String), String> {
+) -> Result<(ExecutionHost, String, String, bool), String> {
     let Some(path) = crate::state::record_path(data_root, session_id) else {
         return sandbox_default(data_root, session_id);
     };
@@ -322,14 +323,15 @@ fn workspace_host_for(
     // The owner travels with the host: the container backend names the
     // account's own sandbox from it (never a guess at call time). The
     // origin travels with both: the router picks the backend machine
-    // from it (spec: remote client executor).
-    Ok((record.host, record.owner, record.origin))
+    // from it (spec: remote client executor). Locality travels too:
+    // the router's local branch needs the record's provenance.
+    Ok((record.host, record.owner, record.origin, record.local_ok))
 }
 
 impl TurnRunner {
     /// The execution host bound to this session's workspace record; the
     /// client default until a record exists (selection stamps one).
-    fn workspace_binding(&self) -> Result<(ExecutionHost, String, String), String> {
+    fn workspace_binding(&self) -> Result<(ExecutionHost, String, String, bool), String> {
         workspace_host_for(&self.data_root, &self.session_id)
     }
 
@@ -689,97 +691,104 @@ impl TurnRunner {
                         // closed: refuse before the proposal instead of
                         // running the call on a less contained host.
                         Err(message) => (json!({ "status": "error", "error": message }), false),
-                        Ok((workspace_host, owner, origin)) => match ToolCallContext::with_ask(
-                            tool_call.arguments.clone(),
-                            request.approval_mode,
-                            tool_workspace.clone(),
-                            workspace_host,
-                            crate::config::session_scratch_root(&owner, &self.session_id),
-                            self.data_root.clone(),
-                            self.session_id.clone(),
-                            request.command_shell.clone(),
-                            Some(Arc::new(self.ask_channel())),
-                        ) {
-                            // Invalid host metadata fails before the proposal —
-                            // no ledger row, the pair still lands (timeout.ts).
-                            Err(message) => (json!({ "status": "error", "error": message }), false),
-                            Ok(context) => {
-                                // A stop pressed during the run reaches the tool:
-                                // a blocking command reads this flag and unwinds.
-                                let context = context.with_stop(Some(Arc::clone(&self.stop)));
-                                // The account the session belongs to: the
-                                // container backend names this account's
-                                // sandbox from it.
-                                let context = context.with_account(owner.clone());
-                                // The machine this workspace lives on: the
-                                // router picks local versus remote from it.
-                                let context = context.with_origin(origin);
-                                // The outside whitelist rides the call from the
-                                // turn's settings copy (the exception list for
-                                // the outside layer - it never carries the
-                                // boundary, the scope still decides first).
-                                let context = {
-                                    let host = self.host.upgrade();
-                                    let guard = host.as_ref().map(|host| host.settings());
-                                    let paths = guard
-                                        .as_ref()
-                                        .and_then(|guard| guard.as_ref())
-                                        .and_then(|loaded| loaded.store.trusted_paths.clone());
-                                    match paths {
-                                        Some(paths) => context.with_trusted_paths(paths),
-                                        None => context,
-                                    }
-                                };
-                                // The state set is never approvable: refuse
-                                // before the proposal, the same
-                                // fail-before-the-pair shape as invalid host
-                                // metadata (no ledger row, no prompt). A
-                                // remote workspace classifies through its
-                                // origin first; an origin that never answers
-                                // fails here with the pinned sentence.
-                                match crate::tool_runtime::pipeline::assess_routed(
-                                    &definition,
-                                    &context,
-                                    &daemon_origin,
-                                )
-                                .await
-                                {
-                                    Err(failure) => (
-                                        json!({ "status": "error", "error": failure.to_string() }),
-                                        false,
-                                    ),
-                                    Ok(GateDecision::Refused { message }) => {
-                                        (json!({ "status": "error", "error": message }), false)
-                                    }
-                                    Ok(decision) => {
-                                        let approval = match decision {
-                                            GateDecision::AutoApproved => ApprovalOutcome::Approved,
-                                            // The outer arm already took `Refused`;
-                                            // this one exists for exhaustiveness, and
-                                            // a decline is the safe fallback - the
-                                            // call does not run.
-                                            GateDecision::Refused { .. } => {
-                                                ApprovalOutcome::Declined
-                                            }
-                                            GateDecision::NeedsApproval { gate_reason } => {
-                                                // auto-review could not prove this call safe: ask the
-                                                // reviewer. No reviewer, no answer, or an escalation
-                                                // falls through to the owner - never to a silent allow.
-                                                let fingerprint =
-                                                    crate::auto_review::approvals::fingerprint(
-                                                        definition.name,
-                                                        &context.input,
-                                                        &context
-                                                            .workspace_root
-                                                            .display()
-                                                            .to_string(),
-                                                    );
-                                                // `approve` is a retry, not a standing yes: the
-                                                // marker is taken here and gone next time.
-                                                let reviewed = if gate_reason
-                                                    == GateReason::ManualReview
-                                                {
-                                                    if crate::auto_review::approvals::consume_approval(
+                        Ok((workspace_host, owner, origin, local_ok)) => {
+                            match ToolCallContext::with_ask(
+                                tool_call.arguments.clone(),
+                                request.approval_mode,
+                                tool_workspace.clone(),
+                                workspace_host,
+                                crate::config::session_scratch_root(&owner, &self.session_id),
+                                self.data_root.clone(),
+                                self.session_id.clone(),
+                                request.command_shell.clone(),
+                                Some(Arc::new(self.ask_channel())),
+                            ) {
+                                // Invalid host metadata fails before the proposal —
+                                // no ledger row, the pair still lands (timeout.ts).
+                                Err(message) => {
+                                    (json!({ "status": "error", "error": message }), false)
+                                }
+                                Ok(context) => {
+                                    // A stop pressed during the run reaches the tool:
+                                    // a blocking command reads this flag and unwinds.
+                                    let context = context.with_stop(Some(Arc::clone(&self.stop)));
+                                    // The account the session belongs to: the
+                                    // container backend names this account's
+                                    // sandbox from it.
+                                    let context = context.with_account(owner.clone());
+                                    // The machine this workspace lives on: the
+                                    // router picks local versus remote from it,
+                                    // and only on the record's locality fact.
+                                    let context =
+                                        context.with_origin(origin).with_local_ok(local_ok);
+                                    // The outside whitelist rides the call from the
+                                    // turn's settings copy (the exception list for
+                                    // the outside layer - it never carries the
+                                    // boundary, the scope still decides first).
+                                    let context = {
+                                        let host = self.host.upgrade();
+                                        let guard = host.as_ref().map(|host| host.settings());
+                                        let paths = guard
+                                            .as_ref()
+                                            .and_then(|guard| guard.as_ref())
+                                            .and_then(|loaded| loaded.store.trusted_paths.clone());
+                                        match paths {
+                                            Some(paths) => context.with_trusted_paths(paths),
+                                            None => context,
+                                        }
+                                    };
+                                    // The state set is never approvable: refuse
+                                    // before the proposal, the same
+                                    // fail-before-the-pair shape as invalid host
+                                    // metadata (no ledger row, no prompt). A
+                                    // remote workspace classifies through its
+                                    // origin first; an origin that never answers
+                                    // fails here with the pinned sentence.
+                                    match crate::tool_runtime::pipeline::assess_routed(
+                                        &definition,
+                                        &context,
+                                        &daemon_origin,
+                                    )
+                                    .await
+                                    {
+                                        Err(failure) => (
+                                            json!({ "status": "error", "error": failure.to_string() }),
+                                            false,
+                                        ),
+                                        Ok(GateDecision::Refused { message }) => {
+                                            (json!({ "status": "error", "error": message }), false)
+                                        }
+                                        Ok(decision) => {
+                                            let approval = match decision {
+                                                GateDecision::AutoApproved => {
+                                                    ApprovalOutcome::Approved
+                                                }
+                                                // The outer arm already took `Refused`;
+                                                // this one exists for exhaustiveness, and
+                                                // a decline is the safe fallback - the
+                                                // call does not run.
+                                                GateDecision::Refused { .. } => {
+                                                    ApprovalOutcome::Declined
+                                                }
+                                                GateDecision::NeedsApproval { gate_reason } => {
+                                                    // auto-review could not prove this call safe: ask the
+                                                    // reviewer. No reviewer, no answer, or an escalation
+                                                    // falls through to the owner - never to a silent allow.
+                                                    let fingerprint =
+                                                        crate::auto_review::approvals::fingerprint(
+                                                            definition.name,
+                                                            &context.input,
+                                                            &context
+                                                                .workspace_root
+                                                                .display()
+                                                                .to_string(),
+                                                        );
+                                                    // `approve` is a retry, not a standing yes: the
+                                                    // marker is taken here and gone next time.
+                                                    let reviewed = if gate_reason
+                                                        == GateReason::ManualReview
+                                                    {
+                                                        if crate::auto_review::approvals::consume_approval(
                                                 &self.data_root,
                                                 &fingerprint,
                                             ) {
@@ -798,10 +807,10 @@ impl TurnRunner {
                                                 )
                                                 .await
                                             }
-                                                } else {
-                                                    None
-                                                };
-                                                match reviewed {
+                                                    } else {
+                                                        None
+                                                    };
+                                                    match reviewed {
                                             Some(crate::auto_review::reviewer::Answer::Allow) => {
                                                 ApprovalOutcome::Approved
                                             }
@@ -895,43 +904,46 @@ impl TurnRunner {
                                                 outcome
                                             }
                                         }
-                                            }
-                                        };
-                                        match ledger.as_mut() {
-                                            None => (
-                                                proposal_failure("openbutler.db is unavailable"),
-                                                true,
-                                            ),
-                                            Some(writer) => {
-                                                let pending = run_tool_call(
-                                                    &definition,
-                                                    &context,
-                                                    &tool_call.call_id,
-                                                    None,
-                                                    approval,
-                                                    writer,
-                                                );
-                                                tokio::pin!(pending);
-                                                // The tool may queue a question while the
-                                                // turn holds `state`; the roster publish
-                                                // rides this select — a re-entrant call
-                                                // would deadlock on the state lock.
-                                                let call_outcome = loop {
-                                                    tokio::select! {
-                                                        biased;
-                                                        outcome = &mut pending => break outcome,
-                                                        _ = self.publish_notify.notified() => {
-                                                            self.publish_now(&state, Some(&turn_id), None, true);
+                                                }
+                                            };
+                                            match ledger.as_mut() {
+                                                None => (
+                                                    proposal_failure(
+                                                        "openbutler.db is unavailable",
+                                                    ),
+                                                    true,
+                                                ),
+                                                Some(writer) => {
+                                                    let pending = run_tool_call(
+                                                        &definition,
+                                                        &context,
+                                                        &tool_call.call_id,
+                                                        None,
+                                                        approval,
+                                                        writer,
+                                                    );
+                                                    tokio::pin!(pending);
+                                                    // The tool may queue a question while the
+                                                    // turn holds `state`; the roster publish
+                                                    // rides this select — a re-entrant call
+                                                    // would deadlock on the state lock.
+                                                    let call_outcome = loop {
+                                                        tokio::select! {
+                                                            biased;
+                                                            outcome = &mut pending => break outcome,
+                                                            _ = self.publish_notify.notified() => {
+                                                                self.publish_now(&state, Some(&turn_id), None, true);
+                                                            }
                                                         }
-                                                    }
-                                                };
-                                                (call_outcome.result, call_outcome.run_stopped)
+                                                    };
+                                                    (call_outcome.result, call_outcome.run_stopped)
+                                                }
                                             }
                                         }
                                     }
                                 }
                             }
-                        },
+                        }
                     }
                 } else {
                     let message = format!("Unknown tool: {}.", tool_call.name);
@@ -1052,7 +1064,7 @@ impl TurnRunner {
             else {
                 continue;
             };
-            let Ok((workspace_host, owner, origin)) = self.workspace_binding() else {
+            let Ok((workspace_host, owner, origin, local_ok)) = self.workspace_binding() else {
                 // Fail closed: a bound session whose record cannot be
                 // read gets no auto-review probe on a guessed host.
                 continue;
@@ -1071,7 +1083,7 @@ impl TurnRunner {
                 continue;
             };
             let context = context.with_stop(Some(Arc::clone(&self.stop)));
-            let context = context.with_origin(origin);
+            let context = context.with_origin(origin).with_local_ok(local_ok);
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
                 continue;
             };
@@ -1781,6 +1793,7 @@ mod workspace_host_tests {
                 WorkspaceKind::Selected,
                 "C:/work/ws",
                 crate::config::machine_id(&dir),
+                true,
                 1_700_000_000_000,
             )
             .expect("upsert");
@@ -1803,6 +1816,7 @@ mod workspace_host_tests {
                 WorkspaceKind::Selected,
                 "C:/work/ws",
                 crate::config::machine_id(&dir),
+                true,
                 1_700_000_000_000,
             )
             .expect("upsert");
@@ -1841,7 +1855,8 @@ mod workspace_host_tests {
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00001");
         InstallShape::DOCKER.write(&dir).expect("marker");
 
-        let (host, owner, _origin) = workspace_host_for(&dir, sid).expect("the sandbox default");
+        let (host, owner, _origin, _local_ok) =
+            workspace_host_for(&dir, sid).expect("the sandbox default");
         assert_eq!(host, ExecutionHost::Container);
         assert_eq!(owner, "usr-OWNER00001");
         let _ = std::fs::remove_dir_all(&dir);
@@ -1893,6 +1908,7 @@ mod workspace_host_tests {
                 WorkspaceKind::Scratch,
                 "/tmp/opb/legacy",
                 crate::config::machine_id(&dir),
+                true,
                 1_700_000_000_000,
             )
             .expect("upsert");
@@ -1900,7 +1916,7 @@ mod workspace_host_tests {
         InstallShape::DOCKER.write(&dir).expect("marker");
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00002");
 
-        let (host, owner, _origin) =
+        let (host, owner, _origin, _local_ok) =
             workspace_host_for(&dir, sid).expect("the stale record is inert");
         assert_eq!(host, ExecutionHost::Container);
         assert_eq!(owner, "usr-OWNER00002");

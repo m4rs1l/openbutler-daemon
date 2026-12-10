@@ -93,9 +93,14 @@ pub struct ToolCallContext {
     pub account_id: String,
     /// The machine this workspace's files live on — the record's
     /// origin, empty when the session has no record. The router reads
-    /// it to pick the backend; an empty origin stays local (legacy
-    /// records are machine-local).
+    /// it together with `local_ok` to pick the backend.
     pub origin: String,
+    /// Whether the workspace record may execute on this daemon machine
+    /// (its creation provenance): stamped only by a machine-local
+    /// connection, or grandfathered for pre-existing same-machine
+    /// records. The router takes the local branch only on this fact —
+    /// never on the origin string alone.
+    pub local_ok: bool,
     /// The outside whitelist (settings `trustedPaths`): paths an
     /// outside command may touch without asking. The exception list
     /// only - it never turns a refusal into a run.
@@ -173,6 +178,7 @@ impl ToolCallContext {
             session_id,
             account_id: String::new(),
             origin: String::new(),
+            local_ok: false,
             trusted_paths: Vec::new(),
             command_shell,
             ask,
@@ -199,6 +205,14 @@ impl ToolCallContext {
     /// the local one). No record keeps the empty default from `new`.
     pub fn with_origin(mut self, origin: impl Into<String>) -> Self {
         self.origin = origin.into();
+        self
+    }
+
+    /// The workspace record's local-execution provenance for this
+    /// call: only a record stamped by a machine-local connection (or
+    /// grandfathered same-machine rows) carries true.
+    pub fn with_local_ok(mut self, local_ok: bool) -> Self {
+        self.local_ok = local_ok;
         self
     }
 
@@ -403,7 +417,11 @@ pub async fn assess_routed(
         return Ok(assess(definition, context));
     }
     match route_origin(&context.origin, daemon_origin, registry()) {
-        RouteDecision::Local => Ok(assess(definition, context)),
+        // The origin string alone never earns local execution: only a
+        // record stamped machine-locally (or grandfathered) may run
+        // here; anything else is unreachable, fail-closed.
+        RouteDecision::Local if context.local_ok => Ok(assess(definition, context)),
+        RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Remote(handle) => {
             let backend = RemoteExecutorBackend::new(handle);
@@ -652,9 +670,12 @@ fn resolve_backend(
             &crate::config::machine_id(&context.data_dir),
             crate::executor::registry(),
         ) {
-            RouteDecision::Local => {
+            // As at the gate: the local branch needs the record's
+            // provenance, not just the origin string.
+            RouteDecision::Local if context.local_ok => {
                 resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
             }
+            RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
             RouteDecision::Remote(handle) => Ok(Box::new(RemoteExecutorBackend::new(handle))),
             RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         }
