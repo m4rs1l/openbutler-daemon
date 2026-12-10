@@ -46,7 +46,8 @@ fn wait_for_status(dir: &Path, want_running: bool) -> LifecycleStatus {
         }
         assert!(
             Instant::now() < deadline,
-            "status never reached running={want_running}"
+            "status never reached running={want_running}; serve stderr: {}",
+            std::fs::read_to_string(dir.join("serve-stderr.log")).unwrap_or_default()
         );
         std::thread::sleep(Duration::from_millis(50));
     }

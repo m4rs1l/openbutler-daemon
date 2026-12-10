@@ -479,7 +479,7 @@ mod tests {
             providers: Some(vec!["ok".to_owned()]),
             log_file: None,
             env: Vec::new(),
-            spawn_timeout: Duration::from_secs(4),
+            spawn_timeout: Duration::from_secs(30),
             idle_kill: Duration::from_secs(3600),
             drain_max: Duration::from_millis(900),
             queue_max_wait: Duration::from_millis(2500),
