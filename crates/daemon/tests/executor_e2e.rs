@@ -302,15 +302,13 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
         .recv_timeout(Duration::from_secs(5))
         .expect("the fake binds the door");
     let mut serve = spawn_serve(&dir);
-    let status = wait_for_status(&dir, true);
-    let LifecycleStatus::Running(pid) = status else {
-        panic!("the serve reports running");
-    };
-    assert_eq!(
-        u64::from(serve.id()),
-        pid,
-        "the pid inside the status is the serve's own"
-    );
+    // No Running-wait here: the fake's completed handshake IS the
+    // proof the serve was up, and a poll for the pid file races the
+    // exchange itself - on a fast host the whole run (handshake,
+    // three jobs, door close) finishes and the serve exits cleanly
+    // (removing its pid file) inside one poll interval. The join
+    // below is the synchronization; the exit-status loop after it
+    // proves the clean end.
 
     // The fake ran the whole exchange and closed the door: the shipped
     // serve exits cleanly and the status reads the truth again.
