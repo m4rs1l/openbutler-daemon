@@ -1,0 +1,282 @@
+//! The whole schema DDL.
+
+use openbutler_protocol::Capability;
+
+use super::super::{OBSERVED_EVENT_STATES, TOOL_ACTION_STATES};
+
+/// The whole schema in one batch. The CHECK lists are generated from the
+/// state arrays, so a state added there cannot drift out of the schema.
+pub fn schema_sql() -> String {
+    let states = TOOL_ACTION_STATES
+        .iter()
+        .map(|state| format!("'{state}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let event_states = OBSERVED_EVENT_STATES
+        .iter()
+        .map(|state| format!("'{state}'"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    // Role data as seed rows: admin holds every declared capability key,
+    // member the approved set (identity included — every account signs out
+    // of its own sessions). Generated from the catalog, so a key added
+    // to the protocol cannot leave the admin bundle behind.
+    let mut identity_seeds: Vec<String> = Capability::ALL
+        .iter()
+        .map(|key| format!("('admin', '{}')", key.as_str()))
+        .collect();
+    identity_seeds.extend(
+        [
+            Capability::SessionsRead,
+            Capability::SessionsWrite,
+            Capability::CatalogRead,
+            Capability::StatusRead,
+            Capability::Notifications,
+            // Every account signs out of its own sessions; without the
+            // identity key a member could never call `auth.logout`.
+            Capability::Identity,
+        ]
+        .iter()
+        .copied()
+        .map(|key| format!("('member', '{}')", key.as_str())),
+    );
+    let identity_seeds = identity_seeds.join(", ");
+    format!(
+        "CREATE TABLE IF NOT EXISTS openbutler_events (
+            event_id TEXT PRIMARY KEY,
+            source TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            dedupe_key TEXT NOT NULL UNIQUE,
+            workspace_root TEXT,
+            occurred_at TEXT NOT NULL,
+            received_at TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ({event_states})),
+            attempts INTEGER NOT NULL DEFAULT 0,
+            payload_json TEXT NOT NULL,
+            error TEXT,
+            updated_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_events_status_received_idx ON openbutler_events(status, received_at);
+        CREATE TABLE IF NOT EXISTS openbutler_notifications (
+            notification_id TEXT PRIMARY KEY,
+            kind TEXT NOT NULL,
+            level TEXT NOT NULL CHECK (level IN ('info', 'warn', 'error')),
+            title TEXT NOT NULL,
+            body TEXT NOT NULL DEFAULT '',
+            session TEXT,
+            source_client TEXT NOT NULL,
+            dedupe_key TEXT,
+            extra_json TEXT,
+            created_at TEXT NOT NULL,
+            read_at TEXT,
+            user_id TEXT NOT NULL DEFAULT '',
+            UNIQUE (user_id, dedupe_key)
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_notifications_created_idx
+            ON openbutler_notifications(created_at DESC);
+        CREATE TABLE IF NOT EXISTS openbutler_actions (
+            request_id TEXT PRIMARY KEY,
+            workspace_root TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            event_id TEXT,
+            provider_id TEXT NOT NULL,
+            tool_name TEXT NOT NULL,
+            skill TEXT,
+            state TEXT NOT NULL CHECK (state IN ({states})),
+            effect_json TEXT NOT NULL,
+            input_json TEXT NOT NULL,
+            input_sha256 TEXT NOT NULL,
+            result_json TEXT,
+            error TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            completed_at TEXT
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_actions_session_created_idx
+            ON openbutler_actions(session_id, created_at);
+        CREATE INDEX IF NOT EXISTS openbutler_actions_state_updated_idx
+            ON openbutler_actions(state, updated_at);
+        CREATE TABLE IF NOT EXISTS openbutler_action_transitions (
+            id INTEGER PRIMARY KEY,
+            request_id TEXT NOT NULL,
+            state TEXT NOT NULL,
+            detail_json TEXT,
+            created_at TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_action_transitions_request_idx
+            ON openbutler_action_transitions(request_id, id);
+        CREATE TABLE IF NOT EXISTS openbutler_state (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS device_sessions (
+            id TEXT PRIMARY KEY,
+            device TEXT NOT NULL,
+            salt BLOB NOT NULL,
+            hash BLOB NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            expires_at_ms INTEGER NOT NULL,
+            last_seen_at_ms INTEGER NOT NULL,
+            user_id TEXT NOT NULL DEFAULT ''
+        );
+        CREATE INDEX IF NOT EXISTS device_sessions_expiry_idx
+            ON device_sessions(expires_at_ms);
+        CREATE TABLE IF NOT EXISTS workspaces (
+            id TEXT PRIMARY KEY,
+            owner TEXT NOT NULL,
+            host TEXT NOT NULL,
+            kind TEXT NOT NULL,
+            root TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL,
+            UNIQUE(owner, root)
+        );
+        CREATE TABLE IF NOT EXISTS executor_origins (
+            origin TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            credential_hash TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_usage (
+            id TEXT PRIMARY KEY,
+            at_ms INTEGER NOT NULL,
+            ended_ms INTEGER,
+            duration_ms INTEGER,
+            tz_offset_min INTEGER NOT NULL,
+            session_id TEXT NOT NULL,
+            turn_id TEXT,
+            event_id TEXT,
+            run_kind TEXT NOT NULL,
+            workspace_root TEXT,
+            provider_id TEXT NOT NULL,
+            model_id TEXT NOT NULL,
+            attempt INTEGER NOT NULL DEFAULT 1,
+            status TEXT NOT NULL,
+            input_tokens INTEGER,
+            no_cache_tokens INTEGER,
+            cache_read_tokens INTEGER,
+            cache_write_tokens INTEGER,
+            output_tokens INTEGER,
+            text_tokens INTEGER,
+            reasoning_tokens INTEGER,
+            total_tokens INTEGER,
+            usage_source TEXT NOT NULL,
+            context_tokens INTEGER,
+            price_input REAL,
+            price_output REAL,
+            price_reasoning REAL,
+            price_cache_read REAL,
+            price_cache_write REAL,
+            price_version TEXT,
+            cost_usd REAL,
+            cost_source TEXT,
+            upstream_provider TEXT,
+            generation_id TEXT
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_usage_at_idx ON openbutler_usage(at_ms);
+        CREATE INDEX IF NOT EXISTS openbutler_usage_session_at_idx ON openbutler_usage(session_id, at_ms);
+        CREATE INDEX IF NOT EXISTS openbutler_usage_model_at_idx ON openbutler_usage(provider_id, model_id, at_ms);
+        CREATE TABLE IF NOT EXISTS index_sources (
+            spec TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            workspace_root TEXT,
+            updated_at TEXT NOT NULL,
+            mtime_ms INTEGER NOT NULL,
+            size_bytes INTEGER NOT NULL,
+            indexed_at TEXT NOT NULL,
+            PRIMARY KEY (spec, source_id)
+        );
+        CREATE TABLE IF NOT EXISTS index_chunks (
+            spec TEXT NOT NULL,
+            source_id TEXT NOT NULL,
+            entry INTEGER NOT NULL,
+            chunk INTEGER NOT NULL,
+            kind TEXT NOT NULL,
+            text TEXT NOT NULL,
+            text_sha TEXT NOT NULL,
+            PRIMARY KEY (spec, source_id, entry, chunk)
+        );
+        CREATE VIRTUAL TABLE IF NOT EXISTS index_chunks_fts USING fts5(
+            text,
+            spec UNINDEXED,
+            source_id UNINDEXED,
+            entry UNINDEXED,
+            chunk UNINDEXED,
+            tokenize = 'unicode61 remove_diacritics 2'
+        );
+        CREATE TABLE IF NOT EXISTS index_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+        CREATE TABLE IF NOT EXISTS users (
+            id TEXT PRIMARY KEY,
+            username TEXT NOT NULL UNIQUE,
+            password_hash TEXT NOT NULL,
+            role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+            enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS role_capabilities (
+            role TEXT NOT NULL,
+            capability TEXT NOT NULL,
+            PRIMARY KEY (role, capability)
+        );
+        INSERT OR IGNORE INTO role_capabilities (role, capability) VALUES {identity_seeds};
+        CREATE TABLE IF NOT EXISTS session_owners (
+            session_id TEXT PRIMARY KEY,
+            user_id TEXT NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS session_owners_user_idx ON session_owners(user_id);
+        CREATE TABLE IF NOT EXISTS openbutler_schedules (
+            schedule_id TEXT PRIMARY KEY,
+            position INTEGER NOT NULL,
+            name TEXT NOT NULL,
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+            workspace_root TEXT NOT NULL,
+            origin_session_id TEXT NOT NULL,
+            instruction TEXT NOT NULL,
+            trigger_json TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_denials (
+            id INTEGER PRIMARY KEY,
+            fingerprint TEXT NOT NULL,
+            tool TEXT NOT NULL,
+            input_preview TEXT NOT NULL,
+            workspace TEXT NOT NULL,
+            reason TEXT NOT NULL,
+            denied_at_ms INTEGER NOT NULL,
+            user_id TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_approvals (
+            fingerprint TEXT NOT NULL,
+            user_id TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (fingerprint, user_id)
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_catalog (
+            provider_id TEXT PRIMARY KEY,
+            line TEXT NOT NULL,
+            model_count INTEGER NOT NULL,
+            tool_capable_count INTEGER NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS openbutler_sessions (
+            session_id TEXT PRIMARY KEY,
+            workspace_root TEXT,
+            project_json TEXT,
+            title TEXT NOT NULL DEFAULT '',
+            preview TEXT NOT NULL DEFAULT '',
+            provider_id TEXT NOT NULL DEFAULT '',
+            model_id TEXT NOT NULL DEFAULT '',
+            has_user_message INTEGER NOT NULL DEFAULT 0 CHECK (has_user_message IN (0, 1)),
+            created_at_ms INTEGER NOT NULL DEFAULT 0,
+            updated_at_ms INTEGER NOT NULL DEFAULT 0,
+            last_activity_at_ms INTEGER,
+            meta_json TEXT NOT NULL,
+            conversation_json TEXT NOT NULL DEFAULT '[]',
+            conversation_archive_json TEXT
+        );
+        CREATE INDEX IF NOT EXISTS openbutler_sessions_updated_idx
+            ON openbutler_sessions(updated_at_ms DESC);
+        CREATE TABLE IF NOT EXISTS openbutler_session_entries (
+            session_id TEXT NOT NULL,
+            position INTEGER NOT NULL,
+            entry_json TEXT NOT NULL,
+            PRIMARY KEY (session_id, position)
+        ) WITHOUT ROWID;"
+    )
+}
