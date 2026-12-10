@@ -523,13 +523,69 @@ type WsStream =
 
 /// The read half of a split door: the pump's inbound frames arrive
 /// here while jobs write on the other half - one socket, two tasks,
-/// no lock held across an await (faz8b task3).
-enum DoorReader {
+/// no lock held across an await (faz8b task3). The leftover bytes
+/// between frames live in `buffer` across calls: a stream read can
+/// return several frames at once (a unix socket happily coalesces
+/// them), and dropping the tail would lose every frame after the
+/// first - the Linux failure the e2e job test surfaced.
+struct DoorReader {
+    inner: DoorReaderInner,
+    buffer: Vec<u8>,
+}
+
+enum DoorReaderInner {
     #[cfg(windows)]
     Pipe(tokio::io::ReadHalf<Box<tokio::net::windows::named_pipe::NamedPipeClient>>),
     #[cfg(unix)]
     Pipe(tokio::io::ReadHalf<Box<tokio::net::UnixStream>>),
     Ws(futures_util::stream::SplitStream<WsStream>),
+}
+
+impl DoorReader {
+    fn new(inner: DoorReaderInner) -> Self {
+        Self {
+            inner,
+            buffer: Vec::new(),
+        }
+    }
+
+    /// One chunk from the inner half, or `None` at EOF (door closed).
+    async fn read_chunk(&mut self) -> Option<Vec<u8>> {
+        use tokio::io::AsyncReadExt;
+        match &mut self.inner {
+            #[cfg(windows)]
+            DoorReaderInner::Pipe(half) => {
+                let mut chunk = [0u8; 4096];
+                match half.read(&mut chunk).await {
+                    Ok(0) | Err(_) => None,
+                    Ok(read) => Some(chunk[..read].to_vec()),
+                }
+            }
+            #[cfg(unix)]
+            DoorReaderInner::Pipe(half) => {
+                let mut chunk = [0u8; 4096];
+                match half.read(&mut chunk).await {
+                    Ok(0) | Err(_) => None,
+                    Ok(read) => Some(chunk[..read].to_vec()),
+                }
+            }
+            DoorReaderInner::Ws(stream) => {
+                use futures_util::StreamExt;
+                loop {
+                    match stream.next().await {
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                            return Some(text.as_bytes().to_vec());
+                        }
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                            return Some(bytes.to_vec());
+                        }
+                        Some(Ok(_)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+        }
+    }
 }
 
 /// The write half: a spawned writer task drains the job frames from an
@@ -550,47 +606,43 @@ impl Door {
             #[cfg(windows)]
             Door::Pipe(stream) => {
                 let (reader, writer) = tokio::io::split(stream);
-                (DoorReader::Pipe(reader), DoorWriter::Pipe(writer))
+                (
+                    DoorReader::new(DoorReaderInner::Pipe(reader)),
+                    DoorWriter::Pipe(writer),
+                )
             }
             #[cfg(unix)]
             Door::Pipe(stream) => {
                 let (reader, writer) = tokio::io::split(stream);
-                (DoorReader::Pipe(reader), DoorWriter::Pipe(writer))
+                (
+                    DoorReader::new(DoorReaderInner::Pipe(reader)),
+                    DoorWriter::Pipe(writer),
+                )
             }
             Door::Ws(ws) => {
                 let (sink, stream) = (*ws).split();
-                (DoorReader::Ws(stream), DoorWriter::Ws(sink))
+                (
+                    DoorReader::new(DoorReaderInner::Ws(stream)),
+                    DoorWriter::Ws(sink),
+                )
             }
         }
     }
 }
 
 impl DoorReader {
-    /// One newline frame, or `None` at EOF (the door closed).
+    /// One newline frame, or `None` at EOF (the door closed). Bytes
+    /// past the frame stay buffered for the next call.
     async fn recv_frame(&mut self) -> Option<Vec<u8>> {
-        match self {
-            #[cfg(windows)]
-            DoorReader::Pipe(half) => read_newline_frame(half).await,
-            #[cfg(unix)]
-            DoorReader::Pipe(half) => read_newline_frame(half).await,
-            DoorReader::Ws(stream) => {
-                use futures_util::StreamExt;
-                let mut buffer = Vec::new();
-                loop {
-                    if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
-                        return Some(buffer[..newline].to_vec());
-                    }
-                    match stream.next().await {
-                        Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
-                            buffer.extend_from_slice(text.as_bytes());
-                        }
-                        Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
-                            buffer.extend_from_slice(&bytes);
-                        }
-                        Some(Ok(_)) => {}
-                        _ => return None,
-                    }
-                }
+        loop {
+            if let Some(newline) = self.buffer.iter().position(|byte| *byte == b'\n') {
+                let frame = self.buffer[..newline].to_vec();
+                self.buffer.drain(..=newline);
+                return Some(frame);
+            }
+            match self.read_chunk().await {
+                Some(chunk) => self.buffer.extend(chunk),
+                None => return None,
             }
         }
     }

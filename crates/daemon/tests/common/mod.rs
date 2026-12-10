@@ -281,16 +281,21 @@ pub enum TestDoor {
 
 async fn read_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
     use tokio::io::AsyncReadExt;
-    let mut buffer = Vec::new();
-    let mut chunk = [0u8; 4096];
+    // One byte at a time on purpose: a chunk read can return several
+    // frames at once on a stream socket, and a per-call buffer would
+    // silently drop every frame after the first (the Linux e2e
+    // failure mode). Test frames are small; correctness beats speed.
+    let mut frame = Vec::new();
+    let mut byte = [0u8; 1];
     loop {
-        let read = reader.read(&mut chunk).await.ok()?;
-        if read == 0 {
-            return None;
-        }
-        buffer.extend_from_slice(&chunk[..read]);
-        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
-            return Some(buffer[..newline].to_vec());
+        match reader.read(&mut byte).await {
+            Ok(0) | Err(_) => return None,
+            Ok(_) => {
+                if byte[0] == b'\n' {
+                    return Some(frame);
+                }
+                frame.push(byte[0]);
+            }
         }
     }
 }
