@@ -634,8 +634,8 @@ Open a hit with session_read using its entry number to read the surrounding cont
                 "limit": {
                     "type": "integer",
                     "minimum": 1,
-                    "maximum": crate::indexing::MAX_LIMIT,
-                    "description": format!("Maximum number of matches to return; defaults to {}.", crate::indexing::DEFAULT_LIMIT),
+                    "maximum": crate::index::MAX_LIMIT,
+                    "description": format!("Maximum number of matches to return; defaults to {}.", crate::index::DEFAULT_LIMIT),
                 },
                 "offset": {
                     "type": "integer",
@@ -680,15 +680,15 @@ fn search_sessions(context: &ToolCallContext) -> Value {
         return json!({ "status": "invalid", "error": "query must be a non-empty string." });
     }
     let limit = match context.input.get("limit") {
-        None => crate::indexing::DEFAULT_LIMIT,
+        None => crate::index::DEFAULT_LIMIT,
         Some(raw) => match raw.as_i64() {
-            Some(value) if (1..=crate::indexing::MAX_LIMIT).contains(&value) => value,
+            Some(value) if (1..=crate::index::MAX_LIMIT).contains(&value) => value,
             _ => {
                 return json!({
                     "status": "invalid",
                     "error": format!(
                         "limit must be an integer between 1 and {}.",
-                        crate::indexing::MAX_LIMIT
+                        crate::index::MAX_LIMIT
                     ),
                 });
             }
@@ -718,17 +718,17 @@ fn search_sessions(context: &ToolCallContext) -> Value {
     // scoped caller: they describe other accounts' sessions too.
     let visible = visible_session_ids(context);
     let (page_limit, page_offset) = if visible.is_some() {
-        (crate::indexing::MAX_LIMIT, 0)
+        (crate::index::MAX_LIMIT, 0)
     } else {
         (limit, offset)
     };
-    let request = crate::indexing::SearchRequest {
+    let request = crate::index::SearchRequest {
         query: query.clone(),
         limit: page_limit,
         offset: page_offset,
         include_outputs,
     };
-    match crate::indexing::search(&context.data_dir, &request) {
+    match crate::index::search(&context.data_dir, &request) {
         Ok(result) => match &visible {
             None => {
                 let returned = result.matches.len() as i64;

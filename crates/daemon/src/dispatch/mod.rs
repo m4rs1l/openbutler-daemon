@@ -506,17 +506,17 @@ fn route(
             // admin pages the index directly (None = unrestricted).
             let scope = owned_session_ids(data_dir, state);
             let (page_limit, page_offset) = match scope {
-                Some(_) => (crate::indexing::MAX_LIMIT, 0),
+                Some(_) => (crate::index::MAX_LIMIT, 0),
                 None => (limit, offset),
             };
-            let search = crate::indexing::SearchRequest {
+            let search = crate::index::SearchRequest {
                 query: query.clone(),
                 limit: page_limit,
                 offset: page_offset,
                 include_outputs,
             };
             let started = std::time::Instant::now();
-            match crate::indexing::search(data_dir, &search) {
+            match crate::index::search(data_dir, &search) {
                 Ok(result) => {
                     let elapsed_ms = started.elapsed().as_millis();
                     let mut matches: Vec<SessionSearchMatch> = result

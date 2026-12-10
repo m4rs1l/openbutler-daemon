@@ -7,7 +7,7 @@
 pub(crate) mod catalog;
 pub(crate) mod device_sessions;
 pub(crate) mod executor_origins;
-pub(crate) mod index;
+pub mod index;
 pub(crate) mod notifications;
 pub(crate) mod review;
 pub(crate) mod schedules;
