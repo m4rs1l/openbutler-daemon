@@ -1083,6 +1083,11 @@ fn route(
             if state.user().is_empty() {
                 failure(request, SIGN_IN_FIRST.to_owned())
             } else {
+                if let Err(error) =
+                    request.parse::<openbutler_protocol::payloads::DeviceListPayload>()
+                {
+                    return failure(request, error.to_string());
+                }
                 let store = crate::auth::SessionStore::new(data_dir);
                 match store.list_for_user(state.user(), crate::auth::now_ms()) {
                     Ok(sessions) => {
@@ -1131,14 +1136,12 @@ fn route(
             if state.user().is_empty() {
                 failure(request, SIGN_IN_FIRST.to_owned())
             } else {
-                let session_id = match openbutler_protocol::payload::require_string(
-                    request.get("sessionId"),
-                    "sessionId",
-                    64,
-                ) {
-                    Ok(id) => id,
-                    Err(error) => return failure(request, error.to_string()),
-                };
+                let payload: openbutler_protocol::payloads::DeviceRevokePayload =
+                    match request.parse() {
+                        Ok(payload) => payload,
+                        Err(error) => return failure(request, error.to_string()),
+                    };
+                let session_id = payload.session_id;
                 let store = crate::auth::SessionStore::new(data_dir);
                 match store.owner(&session_id) {
                     Ok(None) => failure(request, "No such device session.".to_owned()),
