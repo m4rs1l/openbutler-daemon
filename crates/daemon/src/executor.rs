@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openbutler_protocol::job::{ClassifyAnswer, JobOutput, JobResult};
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
 /// The pinned failure for a workspace whose origin never answers
@@ -252,9 +253,9 @@ pub fn status(data_dir: &Path) -> LifecycleStatus {
     }
 }
 
-/// The serve's entry: take the lock, record the pid, park until the
-/// process is signaled. Faz8b task2 replaces the park with the dial.
-pub fn serve(data_dir: &Path) -> Result<(), String> {
+/// The serve's entry: take the lock, record the pid, dial the door,
+/// authenticate, subscribe, and pump until it closes (faz8b task2).
+pub async fn serve(data_dir: &Path) -> Result<(), String> {
     use fs2::FileExt;
     let file = match open_lock(data_dir) {
         Ok(file) => file,
@@ -287,12 +288,13 @@ pub fn serve(data_dir: &Path) -> Result<(), String> {
     }
     write_pid_file(data_dir, u64::from(std::process::id()))
         .map_err(|error| format!("the executor pid: {error}"))?;
-    // Park: the lock file handle stays open in `file` for the whole
-    // life of this process — dropping it (or the process dying)
-    // releases the lock. Faz8b task2 replaces this loop with the dial.
-    loop {
-        std::thread::sleep(std::time::Duration::from_secs(30));
-    }
+    // Hold the lock (`file`) for the whole dial: the pump below is this
+    // process's life. A clean end or a refusal both return here; the
+    // process exit releases the lock, and the pid file is cleared so
+    // the next status reads the truth.
+    let result = dial_and_subscribe(data_dir).await;
+    let _ = std::fs::remove_file(pid_path(data_dir));
+    result
 }
 
 /// `--shutdown`: signal the verified serve and clear the pid file.
@@ -328,4 +330,242 @@ pub fn shutdown(data_dir: &Path) -> Result<LifecycleStatus, String> {
     }
     let _ = std::fs::remove_file(pid_path(data_dir));
     Ok(LifecycleStatus::Running(pid))
+}
+
+// --- the dial and the handshake (faz8b task2) ------------------------------
+
+/// The refusal for a machine that never signed in (faz8b task2,
+/// verbatim in the plan).
+pub const NO_SIGN_IN: &str =
+    "The executor has no sign-in on this machine. Run openbutler login first.";
+
+/// The door the dialer speaks: the local pipe, or the registered
+/// target's WebSocket. Both carry the same newline frames.
+enum Door {
+    #[cfg(windows)]
+    Pipe(Box<tokio::net::windows::named_pipe::NamedPipeClient>),
+    #[cfg(unix)]
+    Pipe(tokio::net::unix::stream::UnixStream),
+    Ws(
+        Box<
+            tokio_tungstenite::WebSocketStream<
+                tokio_tungstenite::MaybeTlsStream<tokio::net::TcpStream>,
+            >,
+        >,
+    ),
+}
+
+impl Door {
+    async fn send_frame(&mut self, frame: &[u8]) -> Result<(), String> {
+        match self {
+            #[cfg(windows)]
+            Door::Pipe(stream) => {
+                use tokio::io::AsyncWriteExt;
+                stream
+                    .write_all(frame)
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))?;
+                stream
+                    .flush()
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))
+            }
+            #[cfg(unix)]
+            Door::Pipe(stream) => {
+                use tokio::io::AsyncWriteExt;
+                stream
+                    .write_all(frame)
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))?;
+                stream
+                    .flush()
+                    .await
+                    .map_err(|error| format!("the executor pipe: {error}"))
+            }
+            Door::Ws(ws) => {
+                use futures_util::SinkExt;
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                    String::from_utf8_lossy(frame).into_owned().into(),
+                ))
+                .await
+                .map_err(|error| format!("the executor door: {error}"))
+            }
+        }
+    }
+
+    /// One newline frame, or `None` at EOF (the door closed).
+    async fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        match self {
+            #[cfg(windows)]
+            Door::Pipe(stream) => read_newline_frame(stream).await,
+            #[cfg(unix)]
+            Door::Pipe(stream) => read_newline_frame(stream).await,
+            Door::Ws(ws) => {
+                use futures_util::StreamExt;
+                let mut buffer = Vec::new();
+                loop {
+                    if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+                        return Some(buffer[..newline].to_vec());
+                    }
+                    match ws.next().await {
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                            buffer.extend_from_slice(text.as_bytes());
+                        }
+                        Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                            buffer.extend_from_slice(&bytes);
+                        }
+                        Some(Ok(_)) => {}
+                        _ => return None,
+                    }
+                }
+            }
+        }
+    }
+}
+
+async fn read_newline_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = reader.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+            return Some(buffer[..newline].to_vec());
+        }
+    }
+}
+
+/// The stored session token — read before any byte leaves this machine.
+/// A missing or malformed file is the fixed no-sign-in refusal.
+fn read_credential_token(data_dir: &Path) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join("credential.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let token = value.get("token")?.as_str()?.to_owned();
+    (!token.is_empty()).then_some(token)
+}
+
+/// The door this machine dials: the registered target's WebSocket when
+/// one exists (the connection rule), the local pipe otherwise.
+async fn dial_door(data_dir: &Path) -> Result<Door, String> {
+    let unreachable = "The OpenButler daemon is not reachable from this machine.";
+    let target_path = data_dir.join("backend.json");
+    if target_path.exists() {
+        let text = std::fs::read_to_string(&target_path)
+            .map_err(|error| format!("the registered target: {error}"))?;
+        let target: openbutler_protocol::backend::BackendTarget = serde_json::from_str(&text)
+            .map_err(|error| format!("the registered target: {error}"))?;
+        let url = format!("ws://{}:{}/ws", target.host, target.port);
+        let connected = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            tokio_tungstenite::connect_async(&url),
+        )
+        .await
+        .map_err(|_| unreachable.to_owned())?
+        .map_err(|_| unreachable.to_owned())?;
+        return Ok(Door::Ws(Box::new(connected.0)));
+    }
+    let endpoint = openbutler_protocol::endpoint::endpoint_for(data_dir);
+    let name = endpoint.socket_name();
+    // The daemon may be mid-restart: a short retry covers the gap
+    // without hanging an unattended executor.
+    #[cfg(windows)]
+    {
+        for _ in 0..15 {
+            match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
+                Ok(client) => return Ok(Door::Pipe(Box::new(client))),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+            }
+        }
+        Err(unreachable.to_owned())
+    }
+    #[cfg(unix)]
+    {
+        for _ in 0..15 {
+            match tokio::net::unix::stream::UnixStream::connect(&name).await {
+                Ok(stream) => return Ok(Door::Pipe(Box::new(stream))),
+                Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
+            }
+        }
+        Err(unreachable.to_owned())
+    }
+}
+
+/// One newline frame on the wire.
+fn wire_frame(request: &openbutler_protocol::envelope::DaemonRequest) -> Vec<u8> {
+    let mut bytes = serde_json::to_vec(request).unwrap_or_default();
+    bytes.push(b'\n');
+    bytes
+}
+
+/// Dials the door, authenticates with the stored session, subscribes
+/// this machine's origin, and pumps until the door closes (faz8b
+/// task2): `Ok(())` is a clean end, `Err` is a fixed sentence — the
+/// daemon's own refusal travels unchanged.
+pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
+    // The credential fails before any byte leaves (the plan's contract).
+    let token = read_credential_token(data_dir).ok_or_else(|| NO_SIGN_IN.to_owned())?;
+    let mut door = dial_door(data_dir).await?;
+
+    // The handshake leads with `auth` — the same frame the CLI's
+    // `authenticate` builds, token inside, nothing else.
+    let auth = openbutler_protocol::envelope::DaemonRequest::new("auth-handshake", "auth")
+        .with("token", token);
+    door.send_frame(&wire_frame(&auth)).await?;
+    let answer = door
+        .recv_frame()
+        .await
+        .ok_or_else(|| "The OpenButler daemon is not reachable from this machine.".to_owned())?;
+    let response: openbutler_protocol::envelope::DaemonResponse =
+        serde_json::from_slice(&answer)
+            .map_err(|_| "The daemon sent an unreadable handshake answer.".to_owned())?;
+    match response {
+        openbutler_protocol::envelope::DaemonResponse::Success { result, .. }
+            if result.get("authenticated").and_then(Value::as_bool) == Some(true) => {}
+        openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
+            // The daemon's sentence, unchanged (the plan's contract).
+            return Err(error);
+        }
+        _ => {
+            return Err("The daemon refused the executor handshake.".to_owned());
+        }
+    }
+
+    // Subscribe with this machine's origin: the id the workspace records
+    // carry, so the router's match lands on this connection.
+    let origin = crate::config::machine_id(data_dir);
+    let subscribe = openbutler_protocol::envelope::DaemonRequest::new(
+        uuid::Uuid::new_v4().simple().to_string(),
+        openbutler_protocol::job::EXECUTOR_SUBSCRIBE,
+    )
+    .with("originId", origin);
+    door.send_frame(&wire_frame(&subscribe)).await?;
+    let answer = door
+        .recv_frame()
+        .await
+        .ok_or_else(|| "The OpenButler daemon is not reachable from this machine.".to_owned())?;
+    let response: openbutler_protocol::envelope::DaemonResponse =
+        serde_json::from_slice(&answer)
+            .map_err(|_| "The daemon sent an unreadable subscribe answer.".to_owned())?;
+    match response {
+        openbutler_protocol::envelope::DaemonResponse::Success { result, .. }
+            if result.get("subscribed").and_then(Value::as_bool) == Some(true) => {}
+        openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
+            return Err(error);
+        }
+        _ => {
+            return Err("The daemon refused the executor subscription.".to_owned());
+        }
+    }
+
+    // The pump: frames arrive for Task3's routing; until then a closed
+    // door is the clean end of the serve.
+    loop {
+        if door.recv_frame().await.is_none() {
+            return Ok(());
+        }
+    }
 }

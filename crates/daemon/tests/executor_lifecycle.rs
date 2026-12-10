@@ -15,6 +15,31 @@ use common::temp_data_dir;
 use openbutler_daemon::executor::{self, LifecycleStatus};
 
 fn spawn_serve(dir: &Path) -> Child {
+    // The serve dials now (faz8b task2): give it a credential and a
+    // door that answers the handshake, then holds the pump open so the
+    // pid file stays readable as Running.
+    common::write_credential(dir, "synthetic-session-token");
+    let endpoint = openbutler_daemon::server::socket::endpoint_for(dir);
+    let origin = openbutler_daemon::config::machine_id(dir);
+    let (bound_tx, bound_rx) = std::sync::mpsc::channel::<()>();
+    std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the fake runtime");
+        runtime.block_on(async move {
+            let listener = common::bind_pipe(&endpoint).await;
+            let _ = bound_tx.send(());
+            let mut door = common::wait_connected(listener).await;
+            common::handshake(&mut door, "synthetic-session-token", &origin).await;
+            // The serve pumps until the door closes; the kill below is
+            // what closes it, so this thread exits with the serve.
+            while door.recv_frame().await.is_some() {}
+        });
+    });
+    bound_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fake binds the door");
     Command::new(env!("CARGO_BIN_EXE_openbutlerd"))
         .arg("executor")
         .env("OPENBUTLER_DATA_DIR", dir)

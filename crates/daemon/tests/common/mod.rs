@@ -226,3 +226,197 @@ impl openbutler_daemon::agent::TurnExecutor for RecordingExecutor {
         rx
     }
 }
+
+// --- the doors the fakes speak through (faz8b task2) -------------------------
+
+/// Writes the credential file the CLI's `login` leaves behind.
+pub fn write_credential(dir: &Path, token: &str) {
+    let body = json!({
+        "sessionId": "dev-TEST00001",
+        "token": token,
+        "expiresAt": "2099-01-01T00:00:00.000Z",
+    });
+    fs::write(dir.join("credential.json"), body.to_string()).expect("credential");
+}
+
+/// One daemon answer as a newline-delimited frame. The two shapes are
+/// told apart by which key exists — success carries `result`, failure
+/// carries `error`, never both (the daemon's own custom deserializer
+/// pins this).
+pub fn response(id: &str, ok: bool, body: serde_json::Value) -> Vec<u8> {
+    let mut map = serde_json::Map::new();
+    map.insert(
+        "version".to_owned(),
+        json!(openbutler_protocol::DAEMON_PROTOCOL_VERSION),
+    );
+    map.insert("id".to_owned(), json!(id));
+    map.insert("ok".to_owned(), json!(ok));
+    if ok {
+        map.insert("result".to_owned(), body);
+    } else {
+        map.insert("error".to_owned(), body);
+    }
+    let mut frame = serde_json::to_vec(&serde_json::Value::Object(map)).expect("response");
+    frame.push(b'\n');
+    frame
+}
+
+/// One frame from the fake back into a request envelope.
+pub fn parse(frame: Vec<u8>) -> DaemonRequest {
+    serde_json::from_slice(&frame).expect("frame is a request")
+}
+
+/// The WebSocket door speaks messages, not a byte stream: each frame
+/// travels as one text message carrying the newline-delimited bytes
+/// (the server's `WsStream` adapter reads the same shape).
+type WsStream = tokio_tungstenite::WebSocketStream<tokio::net::TcpStream>;
+
+pub enum TestDoor {
+    #[cfg(windows)]
+    Pipe(Box<tokio::net::windows::named_pipe::NamedPipeServer>),
+    #[cfg(unix)]
+    Pipe(tokio::net::unix::stream::UnixStream),
+    Ws(Box<WsStream>),
+}
+
+async fn read_frame<R: tokio::io::AsyncRead + Unpin>(reader: &mut R) -> Option<Vec<u8>> {
+    use tokio::io::AsyncReadExt;
+    let mut buffer = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        let read = reader.read(&mut chunk).await.ok()?;
+        if read == 0 {
+            return None;
+        }
+        buffer.extend_from_slice(&chunk[..read]);
+        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+            return Some(buffer[..newline].to_vec());
+        }
+    }
+}
+
+async fn read_ws_frame(ws: &mut WsStream) -> Option<Vec<u8>> {
+    use futures_util::StreamExt;
+    let mut buffer = Vec::new();
+    loop {
+        if let Some(newline) = buffer.iter().position(|byte| *byte == b'\n') {
+            return Some(buffer[..newline].to_vec());
+        }
+        match ws.next().await {
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Text(text))) => {
+                buffer.extend_from_slice(text.as_bytes());
+            }
+            Some(Ok(tokio_tungstenite::tungstenite::Message::Binary(bytes))) => {
+                buffer.extend_from_slice(&bytes);
+            }
+            Some(Ok(_)) => {}
+            _ => return None,
+        }
+    }
+}
+
+impl TestDoor {
+    pub async fn recv_frame(&mut self) -> Option<Vec<u8>> {
+        match self {
+            #[cfg(windows)]
+            TestDoor::Pipe(stream) => read_frame(stream).await,
+            #[cfg(unix)]
+            TestDoor::Pipe(stream) => read_frame(stream).await,
+            TestDoor::Ws(ws) => read_ws_frame(ws).await,
+        }
+    }
+
+    pub async fn send_frame(&mut self, frame: &[u8]) {
+        use tokio::io::AsyncWriteExt;
+        match self {
+            #[cfg(windows)]
+            TestDoor::Pipe(stream) => {
+                stream.write_all(frame).await.expect("write the frame");
+                stream.flush().await.expect("flush the frame");
+            }
+            #[cfg(unix)]
+            TestDoor::Pipe(stream) => {
+                stream.write_all(frame).await.expect("write the frame");
+                stream.flush().await.expect("flush the frame");
+            }
+            TestDoor::Ws(ws) => {
+                use futures_util::SinkExt;
+                ws.send(tokio_tungstenite::tungstenite::Message::Text(
+                    String::from_utf8_lossy(frame).into_owned().into(),
+                ))
+                .await
+                .expect("send the frame");
+            }
+        }
+    }
+}
+
+/// The happy handshake both doors speak: auth first, then subscribe.
+pub async fn handshake(door: &mut TestDoor, token: &str, origin: &str) {
+    let auth = parse(door.recv_frame().await.expect("auth frame"));
+    assert_eq!(auth.action, "auth", "the handshake leads with auth");
+    assert_eq!(
+        auth.payload
+            .get("token")
+            .and_then(serde_json::Value::as_str),
+        Some(token),
+        "the stored token travels inside the frame"
+    );
+    let auth_id = auth.id.clone();
+    door.send_frame(&response(&auth_id, true, json!({ "authenticated": true })))
+        .await;
+
+    let subscribe = parse(door.recv_frame().await.expect("subscribe frame"));
+    assert_eq!(
+        subscribe.action, "executor.subscribe",
+        "the subscription follows the handshake"
+    );
+    assert_eq!(
+        subscribe
+            .payload
+            .get("originId")
+            .and_then(serde_json::Value::as_str),
+        Some(origin),
+        "the origin id is this machine's own identity"
+    );
+    let subscribe_id = subscribe.id.clone();
+    door.send_frame(&response(
+        &subscribe_id,
+        true,
+        json!({ "subscribed": true }),
+    ))
+    .await;
+}
+
+/// Binds the local door without waiting: the fake's task completes the
+/// connection when the dialer arrives.
+#[cfg(windows)]
+pub async fn bind_pipe(
+    endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint,
+) -> tokio::net::windows::named_pipe::NamedPipeServer {
+    tokio::net::windows::named_pipe::ServerOptions::new()
+        .first_pipe_instance(true)
+        .create(endpoint.socket_name())
+        .expect("bind the pipe")
+}
+
+#[cfg(windows)]
+pub async fn wait_connected(server: tokio::net::windows::named_pipe::NamedPipeServer) -> TestDoor {
+    server.connect().await.expect("the dialer connects");
+    TestDoor::Pipe(Box::new(server))
+}
+
+#[cfg(unix)]
+pub async fn bind_pipe(
+    endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint,
+) -> tokio::net::unix::listener::UnixListener {
+    let path = std::path::Path::new(&endpoint.socket_name());
+    let _ = fs::remove_file(path);
+    tokio::net::unix::listener::UnixListener::bind(path).expect("bind the socket")
+}
+
+#[cfg(unix)]
+pub async fn wait_connected(listener: tokio::net::unix::listener::UnixListener) -> TestDoor {
+    let (stream, _) = listener.accept().await.expect("the dialer connects");
+    TestDoor::Pipe(stream)
+}

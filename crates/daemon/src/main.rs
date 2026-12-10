@@ -69,13 +69,25 @@ fn executor(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
                 ExitCode::FAILURE
             }
         },
-        _ => match openbutler_daemon::executor::serve(&data_dir) {
-            Ok(()) => ExitCode::SUCCESS,
-            Err(message) => {
-                eprintln!("openbutlerd: {message}");
-                ExitCode::FAILURE
+        _ => {
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("openbutlerd: could not start the executor runtime: {error}");
+                    return ExitCode::FAILURE;
+                }
+            };
+            match runtime.block_on(openbutler_daemon::executor::serve(&data_dir)) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("openbutlerd: {message}");
+                    ExitCode::FAILURE
+                }
             }
-        },
+        }
     }
 }
 
