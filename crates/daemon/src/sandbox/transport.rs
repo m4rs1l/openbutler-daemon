@@ -16,7 +16,12 @@ use super::{CreateRequest, ExecOutput, SandboxTransport, UNAVAILABLE_TEXT};
 #[derive(Clone)]
 pub struct DockerTransport {
     #[cfg(unix)]
-    docker: bollard::Docker,
+    docker: Option<bollard::Docker>,
+    /// The refusal a missing engine already knows (unix, docker-less
+    /// hosts): construction stays lazy, so the fixed sentence is
+    /// carried here and surfaced on first use instead of at connect.
+    #[cfg(unix)]
+    deferred: Option<String>,
     #[cfg(windows)]
     candidates: Vec<bollard::Docker>,
 }
@@ -99,26 +104,28 @@ impl DockerTransport {
     fn connect_raw() -> Result<Self, String> {
         #[cfg(unix)]
         {
-            // Lazy like the Windows pipe constructor: a missing
-            // engine must surface on first use as the unavailable
-            // sentence, not here - `connect_with_unix_defaults`
-            //stats the socket eagerly and fails hosts without docker
-            // (CI runners, docker-less installs) at resolve time,
-            // which the shape gate already decided. Fall back to a
-            // directly-addressed client at the platform socket path;
-            // its first call reports the outage honestly.
+            // Lazy like the Windows pipe constructor: bollard's unix
+            // constructors stat the socket eagerly, so a host without
+            // docker (CI runners, docker-less installs) would fail at
+            // resolve time - but the shape gate already decided, and
+            // "no engine" must surface on first use as the fixed
+            // sentence. Defer it: no client is built until an engine
+            // answers at call time.
             match bollard::Docker::connect_with_unix_defaults() {
-                Ok(docker) => Ok(Self { docker }),
+                Ok(docker) => Ok(Self {
+                    docker: Some(docker),
+                    deferred: None,
+                }),
                 Err(error) => {
                     let text = error.to_string();
-                    if text.contains("No such file") || text.contains("cannot find") {
-                        bollard::Docker::connect_with_unix(
-                            "/var/run/docker.sock",
-                            120,
-                            bollard::API_DEFAULT_VERSION,
-                        )
-                        .map(|docker| Self { docker })
-                        .map_err(|_| UNAVAILABLE_TEXT.to_owned())
+                    if text.contains("No such file")
+                        || text.contains("cannot find")
+                        || text.contains("not found")
+                    {
+                        Ok(Self {
+                            docker: None,
+                            deferred: Some(UNAVAILABLE_TEXT.to_owned()),
+                        })
                     } else {
                         Err(format!("Sandbox transport refused: {text}"))
                     }
@@ -174,13 +181,12 @@ impl DockerTransport {
     /// The single-endpoint form of [`Self::negotiate`] (unix).
     #[cfg(unix)]
     async fn negotiate(self) -> Self {
-        Self {
-            docker: self
-                .docker
-                .clone()
-                .negotiate_version()
-                .await
-                .unwrap_or(self.docker),
+        match self.docker {
+            Some(docker) => Self {
+                docker: Some(docker.clone().negotiate_version().await.unwrap_or(docker)),
+                deferred: self.deferred,
+            },
+            None => self,
         }
     }
 
@@ -307,7 +313,13 @@ impl DockerTransport {
         F: FnMut(&'a bollard::Docker) -> Fut,
         Fut: std::future::Future<Output = Result<T, bollard::errors::Error>> + 'a,
     {
-        call(&self.docker).await.map_err(unavailable)
+        match &self.docker {
+            Some(docker) => call(docker).await.map_err(unavailable),
+            None => Err(self
+                .deferred
+                .clone()
+                .unwrap_or_else(|| UNAVAILABLE_TEXT.to_owned())),
+        }
     }
 }
 
