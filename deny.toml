@@ -21,6 +21,9 @@ ignore = [
 allow = [
     "MIT",
     "Apache-2.0",
+    # The root-certificate bundle webpki-root-certs (via ureq, through
+    # mxc-sdk) ships under the permissive community data license.
+    "CDLA-Permissive-2.0",
     "Unicode-3.0",
     "Unlicense",
     "ISC",
