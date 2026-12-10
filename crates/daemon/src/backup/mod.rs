@@ -15,6 +15,8 @@
 //! must be stopped before its data directory is replaced, which no live
 //! action may do.
 
+pub(crate) mod store;
+
 use std::path::{Path, PathBuf};
 
 use openbutler_protocol::{ScreenLine, Tone};
@@ -140,13 +142,13 @@ fn unique_target(backup_root: &Path) -> Result<PathBuf, String> {
 /// SQLite's own online copy: `VACUUM INTO` takes one consistent read of the
 /// source and writes a fresh file, which the target must not already hold.
 fn vacuum_into(source: &Path, image: &Path) -> Result<(), String> {
-    crate::store::backup::vacuum_into(source, image)
+    store::vacuum_into(source, image)
 }
 
 /// The image must prove itself: an archive that does not open clean is
 /// reported as an error, never as a finished backup.
 fn verify_image(image: &Path) -> Result<String, String> {
-    crate::store::backup::verify_image(image)
+    store::verify_image(image)
 }
 
 /// The store's own companions and runtime sockets never copy raw: the
