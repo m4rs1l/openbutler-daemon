@@ -130,7 +130,11 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
 
-    assert_eq!(show("/workspace/visible.txt"), "here", "the workspace shows");
+    assert_eq!(
+        show("/workspace/visible.txt"),
+        "here",
+        "the workspace shows"
+    );
     assert_eq!(
         show(&state.join("secret.txt").display().to_string()),
         "ABSENT",
