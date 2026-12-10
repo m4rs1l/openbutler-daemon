@@ -80,6 +80,7 @@ impl ChildOutput {
 }
 
 /// One-shot decode for a buffer that arrived whole (the MXC path).
+#[cfg(windows)]
 pub fn decode_complete(bytes: &[u8]) -> String {
     match std::str::from_utf8(bytes) {
         Ok(text) => text.to_owned(),

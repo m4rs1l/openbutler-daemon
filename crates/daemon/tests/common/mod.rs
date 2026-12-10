@@ -409,14 +409,14 @@ pub async fn wait_connected(server: tokio::net::windows::named_pipe::NamedPipeSe
 #[cfg(unix)]
 pub async fn bind_pipe(
     endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint,
-) -> tokio::net::unix::listener::UnixListener {
+) -> tokio::net::UnixListener {
     let path = std::path::Path::new(&endpoint.socket_name());
     let _ = fs::remove_file(path);
-    tokio::net::unix::listener::UnixListener::bind(path).expect("bind the socket")
+    tokio::net::UnixListener::bind(path).expect("bind the socket")
 }
 
 #[cfg(unix)]
-pub async fn wait_connected(listener: tokio::net::unix::listener::UnixListener) -> TestDoor {
+pub async fn wait_connected(listener: tokio::net::UnixListener) -> TestDoor {
     let (stream, _) = listener.accept().await.expect("the dialer connects");
     TestDoor::Pipe(stream)
 }

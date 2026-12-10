@@ -42,6 +42,7 @@ fn unavailable(error: bollard::errors::Error) -> String {
     }
 }
 
+#[cfg(windows)]
 fn is_unavailable(message: &str) -> bool {
     message == UNAVAILABLE_TEXT
 }
