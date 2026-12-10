@@ -119,6 +119,41 @@ fn add_to_an_existing_provider_appends_without_duplicates() {
 }
 
 #[test]
+fn adding_a_key_that_is_already_stored_says_so() {
+    let dir = temp_data_dir("keys-duplicate");
+    seed(&dir);
+    let host = host_over(&dir);
+    let first = result_of(call(
+        &host,
+        &dir,
+        "keys.add",
+        json!({ "provider": "mock", "keys": ["sk-one"] }),
+    ));
+    assert_eq!(first["added"], json!(1));
+
+    // The same key again stores nothing new - and the line must say
+    // THAT: "0 keys saved" reads like a failure when the store holds
+    // the key perfectly well (the live-test finding).
+    let again = result_of(call(
+        &host,
+        &dir,
+        "keys.add",
+        json!({ "provider": "mock", "keys": ["sk-one"] }),
+    ));
+    assert_eq!(again["added"], json!(0));
+    let lines = again["lines"].as_array().expect("lines");
+    let text = lines[0]["text"].as_str().expect("the line");
+    assert!(
+        text.contains("already stored"),
+        "a duplicate says it is already stored: {text}"
+    );
+    assert!(
+        !text.contains("0 keys"),
+        "never the misleading zero count: {text}"
+    );
+}
+
+#[test]
 fn remove_clears_the_keys_and_keeps_the_entry() {
     let dir = temp_data_dir("keys-remove");
     std::fs::write(

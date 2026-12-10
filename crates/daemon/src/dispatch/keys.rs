@@ -205,19 +205,24 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
         .map_err(|error| error.to_string())?;
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())?;
-    // The screen, composed here: the count sentence the wizard prints.
-    let count = if added == 1 {
-        "1 key".to_owned()
+    // The screen, composed here: a duplicate must read as the truth
+    // it is - the store holds the key, nothing new was written -
+    // because "0 keys saved" reads like a failure when the store is
+    // perfectly fine (the live-test finding).
+    let sentence = if added == 0 {
+        format!("{provider}: already stored; nothing new.")
     } else {
-        format!("{added} keys")
+        let count = if added == 1 {
+            "1 key".to_owned()
+        } else {
+            format!("{added} keys")
+        };
+        format!("{provider}: {count} saved to the secret store.")
     };
     Ok(json!({
         "provider": provider,
         "added": added,
-        "lines": [screen_line(
-            "success",
-            format!("{provider}: {count} saved to the secret store.")
-        )]
+        "lines": [screen_line("success", sentence)]
     }))
 }
 
