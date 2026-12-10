@@ -18,6 +18,8 @@
 //! and stops as soon as `limit` matches are collected — asking for the
 //! last 20 records costs the last 20 records, not the ring's 256 MiB.
 
+pub mod tail;
+
 use std::path::Path;
 
 use chrono::{DateTime, Utc};

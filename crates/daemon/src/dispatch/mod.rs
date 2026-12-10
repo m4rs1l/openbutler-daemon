@@ -3,9 +3,9 @@
 //! `handle` validates every action against the envelope rules, routes it,
 //! and answers as one protocol response — no other module constructs
 //! responses. The shared record (`Host`, `DispatchState`) lives in
-//! `host.rs`; per-domain actions that outgrew the router live in
-//! `attach.rs`, `config_report.rs`, `session_control.rs`,
-//! `permissions.rs`, `schedule.rs` and `session_send.rs`.
+//! `host/`; per-domain actions that outgrew the router live in
+//! `attach/`, `config_report/`, `session_control/`,
+//! `permissions/`, `schedule/` and `session_send/`.
 
 mod about;
 mod approve;
@@ -19,7 +19,6 @@ pub mod fanout;
 mod host;
 mod keys;
 mod logs;
-mod logs_tail;
 mod model_list;
 mod permissions;
 pub mod rate;
@@ -1472,7 +1471,7 @@ fn route(
         // The machine log's tail: the host owns the file, so the host reads
         // it. Local-only — reading host files over a remote token is new
         // authority the source never granted.
-        "logs.tail" => match logs_tail::tail(data_dir, request) {
+        "logs.tail" => match logs::tail::tail(data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
