@@ -315,7 +315,10 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
     // serve exits cleanly and the status reads the truth again.
     if let Err(error) = fake.join() {
         let log = std::fs::read_to_string(dir.join("serve-stderr.log")).unwrap_or_default();
-        panic!("the fake ran the exchange: {error:?}\n--- serve stderr ---\n{log}");
+        let alive_at_failure = serve.try_wait().ok().flatten();
+        panic!(
+            "the fake ran the exchange: {error:?}\nserve exit at failure: {alive_at_failure:?}\n--- serve stderr ---\n{log}"
+        );
     }
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {

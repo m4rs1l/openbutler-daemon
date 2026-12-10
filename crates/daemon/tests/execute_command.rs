@@ -323,7 +323,15 @@ fn state_shapes_in_a_command_are_state_not_outside() {
     // state set as an approval prompt.
     let dir = temp_data_dir("exec-state-scope");
     let env = environment(&dir);
-    let data = env.data_dir.display().to_string();
+    // Canonical spelling: the classifier canonicalizes its targets,
+    // so the command must name the same string the state set
+    // resolves to on runners whose temp directory is reached through
+    // a junction or short-name spelling (the CI failure mode).
+    let data = std::fs::canonicalize(&env.data_dir)
+        .unwrap_or_else(|_| env.data_dir.clone())
+        .to_string_lossy()
+        .trim_start_matches(r"\\?\")
+        .to_owned();
     let name = env
         .data_dir
         .file_name()
