@@ -275,7 +275,7 @@ pub enum TestDoor {
     #[cfg(windows)]
     Pipe(Box<tokio::net::windows::named_pipe::NamedPipeServer>),
     #[cfg(unix)]
-    Pipe(tokio::net::unix::stream::UnixStream),
+    Pipe(tokio::net::UnixStream),
     Ws(Box<WsStream>),
 }
 

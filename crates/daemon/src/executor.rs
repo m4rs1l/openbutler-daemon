@@ -422,7 +422,7 @@ enum Door {
     #[cfg(windows)]
     Pipe(Box<tokio::net::windows::named_pipe::NamedPipeClient>),
     #[cfg(unix)]
-    Pipe(tokio::net::unix::stream::UnixStream),
+    Pipe(Box<tokio::net::UnixStream>),
     Ws(
         Box<
             tokio_tungstenite::WebSocketStream<
@@ -528,7 +528,7 @@ enum DoorReader {
     #[cfg(windows)]
     Pipe(tokio::io::ReadHalf<Box<tokio::net::windows::named_pipe::NamedPipeClient>>),
     #[cfg(unix)]
-    Pipe(tokio::io::ReadHalf<tokio::net::unix::stream::UnixStream>),
+    Pipe(tokio::io::ReadHalf<Box<tokio::net::UnixStream>>),
     Ws(futures_util::stream::SplitStream<WsStream>),
 }
 
@@ -538,7 +538,7 @@ enum DoorWriter {
     #[cfg(windows)]
     Pipe(tokio::io::WriteHalf<Box<tokio::net::windows::named_pipe::NamedPipeClient>>),
     #[cfg(unix)]
-    Pipe(tokio::io::WriteHalf<tokio::net::unix::stream::UnixStream>),
+    Pipe(tokio::io::WriteHalf<Box<tokio::net::UnixStream>>),
     Ws(futures_util::stream::SplitSink<WsStream, tokio_tungstenite::tungstenite::Message>),
 }
 
@@ -726,7 +726,7 @@ async fn dial_door(data_dir: &Path) -> Result<Door, String> {
     #[cfg(unix)]
     {
         for _ in 0..15 {
-            match tokio::net::unix::stream::UnixStream::connect(&name).await {
+            match tokio::net::UnixStream::connect(&name).await {
                 Ok(stream) => return Ok(Door::Pipe(Box::new(stream))),
                 Err(_) => tokio::time::sleep(std::time::Duration::from_millis(200)).await,
             }
