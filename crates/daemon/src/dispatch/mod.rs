@@ -33,7 +33,7 @@ mod update;
 mod usage_report;
 mod users;
 
-pub use host::{DispatchState, Host, program_name};
+pub use host::{DispatchState, Host, SessionScope, program_name};
 
 /// Every refusal the host composes lives in one module, keyed by cause:
 /// the gate, a handler and every door answer the same words for the same
@@ -1684,24 +1684,25 @@ fn username_target(request: &DaemonRequest) -> &str {
         .unwrap_or("")
 }
 
-/// The session ids the acting account may reach: `None` when the machine
-/// identity asks (the host pipe, trusted by identity) or the account
-/// holds the `sessions.any` key — the role name itself grants nothing.
-/// `Some(set)` for everyone else — the ids `session_owners` stamps with
-/// its own row, so a session nobody owns belongs to nobody. A store
+/// The session ids the acting account may reach, from the one
+/// identity predicate (`DispatchState::session_scope`): `None` when
+/// unrestricted (the machine identity or a `sessions.any` holder —
+/// the role name itself grants nothing), `Some(set)` for a named
+/// account on any door — the ids `session_owners` stamps with its
+/// own row, so a session nobody owns belongs to nobody. A store
 /// failure answers an empty set: fail closed, never open.
 fn owned_session_ids(
     data_dir: &std::path::Path,
     state: &DispatchState,
 ) -> Option<std::collections::HashSet<String>> {
-    if !state.remote || state.allows(openbutler_protocol::Capability::SessionsAny.as_str()) {
-        return None;
+    match state.session_scope() {
+        SessionScope::Unrestricted => None,
+        SessionScope::OwnedBy(user) => Some(
+            crate::store::sessions::owned_session_ids(data_dir, &user)
+                .into_iter()
+                .collect(),
+        ),
     }
-    Some(
-        crate::store::sessions::owned_session_ids(data_dir, state.user())
-            .into_iter()
-            .collect(),
-    )
 }
 
 /// One admin action into the audit chain. Evidence is best-effort at

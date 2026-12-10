@@ -15,18 +15,16 @@ use crate::agent::QueueAction;
 /// Ownership scope for the decision actions (`session.approve`,
 /// `session.answer`): resolving another account's pending approval
 /// or question is acting inside its session, so the acting account
-/// must own it. The empty machine account and a `sessions.any`
-/// holder pass unrestricted; a named account passes only for a
-/// session `session_owners` stamps with its id — on every door,
-/// pipe included (the picker's door-based exemption must not
-/// become a cross-account decision path). An unreadable stamp
-/// answers empty and refuses: fail closed.
+/// must own it — the one identity predicate
+/// (`DispatchState::session_scope`), on every door. An unreadable
+/// stamp answers empty and refuses: fail closed.
 fn owns_session(data_dir: &std::path::Path, state: &DispatchState, session_id: &str) -> bool {
-    let user = state.user();
-    if user.is_empty() || state.allows(openbutler_protocol::Capability::SessionsAny.as_str()) {
-        return true;
+    match state.session_scope() {
+        super::SessionScope::Unrestricted => true,
+        super::SessionScope::OwnedBy(user) => {
+            crate::store::sessions::owner_of(data_dir, session_id) == user.as_str()
+        }
     }
-    crate::store::sessions::owner_of(data_dir, session_id) == user
 }
 
 /// `session.send`: validate the message, prepare the turn, accept

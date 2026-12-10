@@ -1971,6 +1971,63 @@ fn a_remote_attach_cannot_stamp_a_daemon_local_workspace() {
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
 }
 
+/// The pipe door widens nothing for a named account: a member
+/// signed in locally (never marked remote) still cannot stamp a
+/// daemon-local Client workspace — that claim belongs to an
+/// unrestricted caller (machine identity or `sessions.any`).
+#[test]
+fn a_pipe_member_attach_cannot_stamp_a_daemon_local_workspace() {
+    let dir = temp_data_dir("attach-locality-pipe");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir()
+        .join(format!("ob-attach-pipe-{}-{stamp}", std::process::id()))
+        .join("ws-root");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    #[cfg(windows)]
+    let root = {
+        let text = root.to_string_lossy().into_owned();
+        std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned())
+    };
+    let host = Host::new();
+
+    let mut pipe_member = common::signed_in_state();
+    pipe_member.set_user("usr-MEMBER0001");
+    pipe_member.set_role("member");
+    pipe_member.set_capabilities([
+        "catalog.read".to_owned(),
+        "notifications".to_owned(),
+        "self".to_owned(),
+        "sessions.read".to_owned(),
+        "sessions.write".to_owned(),
+        "status.read".to_owned(),
+    ]);
+    let text = failure_text(call(
+        &host,
+        &dir,
+        &mut pipe_member,
+        request(
+            "p1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+            ],
+        ),
+    ));
+    assert!(text.contains("origin"), "refusal names the origin: {text}");
+    let records = WorkspaceStore::new(&dir)
+        .list_for_owner("usr-MEMBER0001")
+        .expect("records");
+    assert!(records.is_empty(), "nothing was stamped: {records:?}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+}
+
 /// A client-hosted selection is declared, not canonicalized on this
 /// host: a root that exists only on the client's machine attaches
 /// fine (the executor validates it at job time), while a daemon

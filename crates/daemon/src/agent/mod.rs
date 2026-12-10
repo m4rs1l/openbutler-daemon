@@ -328,6 +328,25 @@ fn workspace_host_for(
     Ok((record.host, record.owner, record.origin, record.local_ok))
 }
 
+/// Whether an account is unrestricted for session visibility (the
+/// machine identity or a `sessions.any` holder), resolved from the
+/// account store once per turn context instead of per tool call:
+/// the snapshot the session tools read. An unknown account or a
+/// store failure answers restricted — fail closed.
+fn account_is_unrestricted(data_root: &std::path::Path, account: &str) -> bool {
+    if account.is_empty() {
+        return true;
+    }
+    crate::auth::UserStore::new(data_root)
+        .role_and_capabilities(account)
+        .map(|(_, capabilities)| {
+            capabilities
+                .iter()
+                .any(|key| key == openbutler_protocol::Capability::SessionsAny.as_str())
+        })
+        .unwrap_or(false)
+}
+
 impl TurnRunner {
     /// The execution host bound to this session's workspace record; the
     /// client default until a record exists (selection stamps one).
@@ -715,7 +734,12 @@ impl TurnRunner {
                                     // The account the session belongs to: the
                                     // container backend names this account's
                                     // sandbox from it.
-                                    let context = context.with_account(owner.clone());
+                                    let context = context
+                                        .with_account(owner.clone())
+                                        .with_sessions_unrestricted(account_is_unrestricted(
+                                            &self.data_root,
+                                            &owner,
+                                        ));
                                     // The machine this workspace lives on: the
                                     // router picks local versus remote from it,
                                     // and only on the record's locality fact.
@@ -1089,6 +1113,7 @@ impl TurnRunner {
             let context = context.with_stop(Some(Arc::clone(&self.stop)));
             let context = context
                 .with_account(owner.clone())
+                .with_sessions_unrestricted(account_is_unrestricted(&self.data_root, &owner))
                 .with_origin(origin)
                 .with_local_ok(local_ok);
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {

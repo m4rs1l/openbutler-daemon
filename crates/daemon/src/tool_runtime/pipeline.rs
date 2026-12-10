@@ -91,6 +91,12 @@ pub struct ToolCallContext {
     /// the account's own sandbox from it. Empty for local calls with no
     /// signed-in owner (the machine's own sessions).
     pub account_id: String,
+    /// Whether the account is unrestricted for session visibility
+    /// (the machine identity or a `sessions.any` holder), resolved
+    /// once by the turn loop from the account store — the tool layer
+    /// reads this snapshot instead of re-looking the account up per
+    /// call. Empty account stays unrestricted regardless.
+    pub sessions_unrestricted: bool,
     /// The machine this workspace's files live on — the record's
     /// origin, empty when the session has no record. The router reads
     /// it together with `local_ok` to pick the backend.
@@ -177,6 +183,7 @@ impl ToolCallContext {
             data_dir,
             session_id,
             account_id: String::new(),
+            sessions_unrestricted: false,
             origin: String::new(),
             local_ok: false,
             trusted_paths: Vec::new(),
@@ -197,6 +204,14 @@ impl ToolCallContext {
     /// without an owner keep the empty default from `new`.
     pub fn with_account(mut self, account_id: impl Into<String>) -> Self {
         self.account_id = account_id.into();
+        self
+    }
+
+    /// Whether the signed-in owner is unrestricted for session
+    /// visibility (see the field): set by the turn loop alongside
+    /// `with_account`, resolved there once per turn.
+    pub fn with_sessions_unrestricted(mut self, unrestricted: bool) -> Self {
+        self.sessions_unrestricted = unrestricted;
         self
     }
 

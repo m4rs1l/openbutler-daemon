@@ -354,3 +354,58 @@ fn a_member_never_sees_another_accounts_records() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A member signed in on the local pipe door: user and member keys
+/// loaded, but the connection never marked remote. Ownership is an
+/// identity fact, not a door fact — the scope must be the same.
+fn pipe_signed_in(dir: &Path, user_id: &str) -> DispatchState {
+    let mut state = DispatchState::new();
+    state.set_user(user_id);
+    let (role, capabilities) = UserStore::new(dir)
+        .role_and_capabilities(user_id)
+        .expect("the store answers");
+    state.set_role(&role);
+    state.set_capabilities(capabilities);
+    state
+}
+
+#[test]
+fn a_pipe_signed_in_member_lists_only_its_own_sessions() {
+    let dir = temp_data_dir("scope-pipe-list");
+    let (_admin_id, own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    let mut state = pipe_signed_in(&dir, "usr-MEMBER0001");
+    let response = handle(&host, &dir, &mut state, "session.list");
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("the pipe member lists the picker");
+    };
+    let ids = listed_ids(&result);
+    assert!(ids.contains(&own), "own session listed: {ids:?}");
+    assert!(
+        !ids.contains(&theirs),
+        "the pipe door must not widen the member's scope: {ids:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_pipe_signed_in_member_cannot_load_a_foreign_session() {
+    let dir = temp_data_dir("scope-pipe-load");
+    let (_admin_id, _own, theirs) = fixture(&dir);
+    let host = Host::new();
+
+    let mut state = bound_signed_in(&dir, "usr-MEMBER0001");
+    state.set_remote(false);
+    let mut request = DaemonRequest::new("r1", "session.load");
+    request = request.with("sessionId", json!(theirs));
+    request = with_binding(&state, request);
+    let response = dispatch::handle(&host, &dir, &mut state, &request);
+    let DaemonResponse::Failure { error, .. } = response else {
+        panic!("the pipe member must not load a foreign session");
+    };
+    assert_eq!(error, NOT_YOURS);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

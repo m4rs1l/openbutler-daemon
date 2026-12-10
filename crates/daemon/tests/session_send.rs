@@ -464,9 +464,8 @@ fn the_approval_action_validates_and_forwards_through_the_seam() {
 }
 
 /// A member signed in on the local pipe door: the user and member
-/// keys are set, but the connection is not remote — the picker's
-/// door-based ownership exemption applies to it, and the decision
-/// actions must still scope by account.
+/// keys are set, but the connection is not remote — ownership is an
+/// identity fact, so the pipe door widens nothing.
 fn pipe_member_state(user_id: &str) -> DispatchState {
     let mut state = common::bound_state();
     state.set_user(user_id);
@@ -499,15 +498,19 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
     let (host, recorder) = host_with_executor();
     host.reload_settings(&dir).expect("settings load");
 
-    // B reaches the session through the pipe door (load is exempt
-    // there) — but deciding its pending calls is account-scoped.
+    // B signed in on the pipe door is still only B: the load itself
+    // refuses (ownership is an identity fact, not a door fact), so
+    // no current session is ever set and no decision can forward.
     let mut b = pipe_member_state("usr-MEMBER-B01");
-    success_result(call(
-        &host,
-        &dir,
-        &mut b,
-        request("load", "session.load", &[("sessionId", json!(session_id))]),
-    ));
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut b,
+            request("load", "session.load", &[("sessionId", json!(session_id))]),
+        )),
+        "That session belongs to another account."
+    );
     assert_eq!(
         failure_text(call(
             &host,
@@ -522,10 +525,10 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
                 ],
             ),
         )),
-        "That session belongs to another account."
+        "Chat not found."
     );
     assert_eq!(
-        failure_text(call(
+        success_result(call(
             &host,
             &dir,
             &mut b,
@@ -538,7 +541,7 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
                 ],
             ),
         )),
-        "That session belongs to another account."
+        json!({ "accepted": true })
     );
     assert!(recorder.approvals.lock().unwrap().is_empty());
     assert!(recorder.answers.lock().unwrap().is_empty());

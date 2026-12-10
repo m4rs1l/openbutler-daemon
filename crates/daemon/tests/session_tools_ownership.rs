@@ -196,19 +196,29 @@ async fn the_sessions_any_holder_keeps_the_whole_machine() {
     let read = create_session_read_tool();
     let search = create_session_search_tool();
 
-    let listed = run(&list, &context(&root, json!({}), &admin)).await;
+    // The turn loop resolves the admin's `sessions.any` into the
+    // snapshot flag; the test context sets it the same way.
+    let listed = run(
+        &list,
+        &context(&root, json!({}), &admin).with_sessions_unrestricted(true),
+    )
+    .await;
     let ids = listed_ids(&listed);
     assert!(ids.contains(&own), "{ids:?}");
     assert!(ids.contains(&theirs), "{ids:?}");
     assert!(ids.contains(&unowned), "{ids:?}");
 
-    let foreign = run(&read, &context(&root, json!({ "session": theirs }), &admin)).await;
+    let foreign = run(
+        &read,
+        &context(&root, json!({ "session": theirs }), &admin).with_sessions_unrestricted(true),
+    )
+    .await;
     assert_eq!(foreign["status"], "completed", "{foreign}");
     assert!(foreign.to_string().contains("quokka"), "{foreign}");
 
     let hit = run(
         &search,
-        &context(&root, json!({ "query": "quokka" }), &admin),
+        &context(&root, json!({ "query": "quokka" }), &admin).with_sessions_unrestricted(true),
     )
     .await;
     assert_eq!(hit["matches"][0]["sessionId"], theirs, "{hit}");

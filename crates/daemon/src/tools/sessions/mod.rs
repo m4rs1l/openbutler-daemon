@@ -37,28 +37,20 @@ fn read_only_scope(_context: &ToolCallContext) -> WorkspaceScope {
     WorkspaceScope::Workspace
 }
 
-/// The session ids this call may reach, mirroring the dispatch-side
-/// ownership scope (`dispatch::owned_session_ids`): an empty account
-/// is the machine's own caller (unrestricted), an account holding
-/// the `sessions.any` key is unrestricted, and everyone else reaches
-/// only the sessions `session_owners` stamps with its own id — a
-/// session nobody owns belongs to nobody, and a store failure
-/// answers an empty set (fail closed, never open). The tool path
-/// must apply the same rule as the picker: auto-approval by scope
-/// must not become a cross-account read.
+/// The session ids this call may reach, from the context's resolved
+/// snapshot — the same identity rule the dispatch picker applies,
+/// resolved once by the turn loop: an empty account is the machine's
+/// own caller (unrestricted), `sessions_unrestricted` marks a
+/// `sessions.any` holder, and everyone else reaches only the
+/// sessions `session_owners` stamps with its own id — a session
+/// nobody owns belongs to nobody, and a store failure answers an
+/// empty set (fail closed, never open). The tool path must apply
+/// the same rule as the picker: auto-approval by scope must not
+/// become a cross-account read. (A remote executor carries no
+/// snapshot: the flag stays false there and the owned-id lookup
+/// runs against its local store — fail closed.)
 fn visible_session_ids(context: &ToolCallContext) -> Option<HashSet<String>> {
-    if context.account_id.is_empty() {
-        return None;
-    }
-    let unrestricted = crate::auth::UserStore::new(&context.data_dir)
-        .role_and_capabilities(&context.account_id)
-        .map(|(_, capabilities)| {
-            capabilities
-                .iter()
-                .any(|key| key == openbutler_protocol::Capability::SessionsAny.as_str())
-        })
-        .unwrap_or(false);
-    if unrestricted {
+    if context.account_id.is_empty() || context.sessions_unrestricted {
         return None;
     }
     Some(

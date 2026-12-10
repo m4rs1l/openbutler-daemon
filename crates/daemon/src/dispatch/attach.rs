@@ -167,8 +167,10 @@ fn in_account_sandbox(data_dir: &std::path::Path, account_id: &str, canonical_ro
 /// (the daemon cannot canonicalize another machine's filesystem; the
 /// executor validates it where the files are), while this daemon's
 /// own roots canonicalize here. Local execution is a machine-local
-/// fact, not a default a remote connection may claim: only the
-/// machine-local door stamps this daemon as the origin machine.
+/// fact, not a default a remote connection may claim: only an
+/// unrestricted local caller stamps this daemon as the origin
+/// machine for a Client root (a named account's own sandbox tree
+/// stamps Container instead).
 fn resolve_selection(
     data_dir: &std::path::Path,
     state: &DispatchState,
@@ -203,6 +205,18 @@ fn resolve_selection(
     } else {
         ExecutionHost::Client
     };
+    // A daemon-local Client root executes tools on this host: only
+    // an unrestricted caller (the machine identity or a
+    // `sessions.any` holder) may claim it. A named account's own
+    // sandbox tree above stays available on any local door; every
+    // other host directory is closed to it — the door it arrived
+    // through does not widen the claim.
+    if host == ExecutionHost::Client && state.session_scope() != super::SessionScope::Unrestricted {
+        return Err(
+            "A remote workspace runs on its own machine: name its origin executor, or attach from this machine."
+                .to_owned(),
+        );
+    }
     let local_ok = host == ExecutionHost::Client;
     Ok(ResolvedSelection {
         root,

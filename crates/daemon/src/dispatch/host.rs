@@ -42,6 +42,21 @@ use crate::settings::{LoadedSettings, SettingsError, load_settings};
 /// program to relaunch.
 pub type RestartSpawn = fn(&std::path::Path) -> Result<(), String>;
 
+/// The account scope this connection acts under: the single
+/// ownership predicate every session surface reads. Resolved from
+/// identity alone — the empty machine account and a `sessions.any`
+/// holder are unrestricted; a named account, on any door, reaches
+/// only the sessions stamped with its own id. The connection's door
+/// (`remote`) never widens or narrows this: a member signed in on
+/// the local pipe is still a member, not the machine.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SessionScope {
+    /// The machine identity (empty user) or a `sessions.any` holder.
+    Unrestricted,
+    /// A named account, scoped to its own stamped sessions.
+    OwnedBy(String),
+}
+
 /// The chat this connection has opened. `session.load` records it; the
 /// paging and attachment reads address it — the per-connection stand-in for
 /// a host-wide current controller (there is no runtime in this build,
@@ -179,6 +194,27 @@ impl DispatchState {
     /// admission loads them; the gate denies by default).
     pub fn allows(&self, key: &str) -> bool {
         self.capabilities.contains(key)
+    }
+
+    /// The ownership scope this connection acts under (see
+    /// [`SessionScope`]): the one predicate picker, attach, load and
+    /// the decision actions all read, so no surface re-derives it
+    /// from the door or re-looks-up the account.
+    pub fn session_scope(&self) -> SessionScope {
+        if self.user.is_empty()
+            || self.allows(openbutler_protocol::Capability::SessionsAny.as_str())
+        {
+            SessionScope::Unrestricted
+        } else {
+            SessionScope::OwnedBy(self.user.clone())
+        }
+    }
+
+    /// Whether this connection is the machine identity itself (no
+    /// account signed in) — the host pipe's operator, as opposed to
+    /// a named account that signed in through the same door.
+    pub fn is_machine_identity(&self) -> bool {
+        self.user.is_empty()
     }
 
     /// Records the account's role at admission (empty on the pipe).

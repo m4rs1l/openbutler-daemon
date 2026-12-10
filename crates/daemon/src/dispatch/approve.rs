@@ -15,16 +15,14 @@ use super::{DispatchState, Host};
 use crate::auto_review::approvals;
 use crate::shape::{screen_line, section_line, table_lines};
 
-/// The caller's denial scope: `None` (unrestricted) for the empty
-/// machine account and for a `sessions.any` holder, `Some(user)`
-/// otherwise — a member lists and approves only its own denials,
-/// and the index it types counts inside that scoped list.
+/// The caller's denial scope, from the one identity predicate:
+/// `None` (unrestricted) or `Some(user)` — a member lists and
+/// approves only its own denials, and the index it types counts
+/// inside that scoped list.
 fn caller_scope(state: &DispatchState) -> Option<String> {
-    let user = state.user();
-    if user.is_empty() || state.allows(openbutler_protocol::Capability::SessionsAny.as_str()) {
-        None
-    } else {
-        Some(user.to_owned())
+    match state.session_scope() {
+        super::SessionScope::Unrestricted => None,
+        super::SessionScope::OwnedBy(user) => Some(user),
     }
 }
 
