@@ -29,18 +29,11 @@ use std::path::Path;
 
 use chrono::TimeZone;
 use serde::Serialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 
 use crate::ledger;
 
-use super::require;
-
 const DAY_MS: i64 = 24 * 60 * 60 * 1000;
-const DEFAULT_DAYS: i64 = 30;
-const MAX_DAYS: i64 = 3650;
-/// The session/model filter size gate — well beyond any id either field
-/// carries, and small enough that a hostile payload cannot bloat a query.
-const MAX_FILTER_BYTES: usize = 512;
 
 /// `UsageTotals` — summed counters, one bucket.
 #[derive(Default, Clone, Serialize)]
@@ -94,10 +87,11 @@ pub fn report(
     data_dir: &Path,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
-    let payload = &request.payload;
-    let days = days_of(payload)?;
-    let session = optional_string(payload, "session")?;
-    let model = optional_string(payload, "model")?;
+    let payload: openbutler_protocol::payloads::observability::UsageReportPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let days = payload.days;
+    let session = payload.session;
+    let model = payload.model;
     // `--model provider/model` splits once; a bare provider filters by
     // provider only, exactly like the source's `split('/', 2)`.
     let (provider, model_id) = match model.as_deref() {
@@ -139,32 +133,6 @@ pub fn report(
         "days": buckets,
         "lines": lines,
     }))
-}
-
-/// `days`: absent or `null` takes the source default; anything else must
-/// be a whole number the source's guard would accept (`cli/usage.ts`
-/// L18).
-fn days_of(payload: &Map<String, Value>) -> Result<i64, String> {
-    const REFUSAL: &str = "days must be a whole number between 1 and 3650.";
-    match payload.get("days") {
-        None | Some(Value::Null) => Ok(DEFAULT_DAYS),
-        Some(value) => match value.as_i64() {
-            Some(days) if (1..=MAX_DAYS).contains(&days) => Ok(days),
-            _ => Err(REFUSAL.to_owned()),
-        },
-    }
-}
-
-/// An optional filter: absent or `null` means "no filter", anything else
-/// must pass the envelope's own string gate.
-fn optional_string(
-    payload: &Map<String, Value>,
-    name: &'static str,
-) -> Result<Option<String>, String> {
-    match payload.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(value) => require(Some(value), name, MAX_FILTER_BYTES).map(Some),
-    }
 }
 
 /// The local day a row belongs to, using the offset recorded with the

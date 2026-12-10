@@ -46,24 +46,12 @@ const PRUNABLE_EVENTS_SQL: &str = "
 
 /// `ledger.prune`: `{kind: "events"|"actions", olderThan: "30d", apply?}`.
 pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let kind = request.get("kind").and_then(Value::as_str).unwrap_or("");
-    if kind != "events" && kind != "actions" {
-        return Err("kind must be events or actions.".to_owned());
-    }
-    let older: &str = request
-        .get("olderThan")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let Some(milliseconds) = openbutler_protocol::payload::parse_duration(older) else {
-        return Err(format!(
-            "Invalid duration \"{older}\". Use a value like 30d, 12h, 90m, or 2w."
-        ));
-    };
-    let apply = match request.get("apply") {
-        None => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => return Err("apply must be a boolean.".to_owned()),
-    };
+    let typed: openbutler_protocol::payloads::observability::LedgerPrunePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let kind = typed.kind;
+    let older = typed.older_than;
+    let milliseconds = typed.milliseconds;
+    let apply = typed.apply;
     let cutoff = (chrono::Utc::now() - chrono::Duration::milliseconds(milliseconds))
         .to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
 
@@ -129,7 +117,7 @@ pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> 
             }
         }
     };
-    Ok(payload(kind, older, apply, events, actions, transitions))
+    Ok(payload(&kind, &older, apply, events, actions, transitions))
 }
 
 /// The answer: the counts a JSON consumer reads and the screen the CLI

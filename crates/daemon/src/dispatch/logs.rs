@@ -22,25 +22,13 @@ use std::path::Path;
 
 use chrono::{DateTime, Utc};
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::eventlog::LogLevel;
 use serde_json::{Map, Value, json};
 
 use super::Host;
 use crate::logging::{Rotation, log_path};
 
-/// The window a query may ask for (the `--limit` ceiling).
-const MAX_LIMIT: u64 = 1_000;
-/// What a bare query answers — the owner's `openbutler log` default of
-/// the newest 20 records.
-const DEFAULT_LIMIT: u64 = 20;
-/// The ceiling for the string filters (mirrors `logs.tail`).
-const MAX_FILTER_BYTES: usize = 128;
-
 const LEVEL_REFUSAL: &str = "level must be error, warn, info, debug, or trace.";
-const LIMIT_REFUSAL: &str = "limit must be a whole number between 1 and 1000.";
 const ORDER_REFUSAL: &str = "order must be newest or oldest.";
-const CATEGORY_REFUSAL: &str =
-    "category must be a single lowercase segment under 64 bytes, without a dot.";
 
 /// One validated filter set for a query.
 struct Filters {
@@ -120,18 +108,10 @@ pub fn set_level(host: &Host, request: &DaemonRequest) -> Result<Value, String> 
     if !logger.enabled() {
         return Err("The log writer is not running.".to_owned());
     }
-    let category = match request.get("category") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) if is_category(text) => Some(text.clone()),
-        Some(_) => return Err(CATEGORY_REFUSAL.to_owned()),
-    };
-    let level = match request.get("level") {
-        Some(Value::String(text)) => {
-            Some(LogLevel::parse(text).ok_or_else(|| LEVEL_REFUSAL.to_owned())?)
-        }
-        Some(Value::Null) if category.is_some() => None,
-        _ => return Err(LEVEL_REFUSAL.to_owned()),
-    };
+    let payload: openbutler_protocol::payloads::observability::LogsSetLevelPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let category = payload.category;
+    let level = payload.level;
     match (category, level) {
         (None, Some(level)) => logger.set_level_global(level),
         (Some(category), Some(level)) => logger.set_level_for(&category, Some(level)),
@@ -143,28 +123,14 @@ pub fn set_level(host: &Host, request: &DaemonRequest) -> Result<Value, String> 
 
 /// Validates the whole filter set before any file is opened.
 fn parse_filters(request: &DaemonRequest) -> Result<Filters, String> {
-    let limit = match request.get("limit") {
-        None | Some(Value::Null) => DEFAULT_LIMIT,
-        Some(Value::Number(number)) => match number.as_u64() {
-            Some(value) if (1..=MAX_LIMIT).contains(&value) => value,
-            _ => return Err(LIMIT_REFUSAL.to_owned()),
-        },
-        Some(_) => return Err(LIMIT_REFUSAL.to_owned()),
-    };
-    let event = string_filter(request, "event")?;
-    let session = string_filter(request, "session")?;
-    let code = string_filter(request, "code")?;
-    let category = string_filter(request, "category")?;
-    let level = match request.get("level") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => Some(
-            LogLevel::parse(text)
-                .ok_or_else(|| LEVEL_REFUSAL.to_owned())?
-                .as_str()
-                .to_owned(),
-        ),
-        Some(_) => return Err(LEVEL_REFUSAL.to_owned()),
-    };
+    let payload: openbutler_protocol::payloads::observability::LogsQueryPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let limit = payload.limit;
+    let event = payload.event;
+    let session = payload.session;
+    let code = payload.code;
+    let category = payload.category;
+    let level = payload.level.map(|level| level.as_str().to_owned());
     let since = timestamp_filter(request, "since")?;
     let until = timestamp_filter(request, "until")?;
     let oldest = match request.get("order") {
@@ -186,19 +152,6 @@ fn parse_filters(request: &DaemonRequest) -> Result<Filters, String> {
     })
 }
 
-/// One optional string filter: present means non-empty and bounded.
-fn string_filter(request: &DaemonRequest, name: &str) -> Result<Option<String>, String> {
-    match request.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.is_empty() && text.len() <= MAX_FILTER_BYTES => {
-            Ok(Some(text.clone()))
-        }
-        Some(_) => Err(format!(
-            "{name} must be a non-empty string under {MAX_FILTER_BYTES} bytes."
-        )),
-    }
-}
-
 /// One optional RFC 3339 boundary (`since`/`until`).
 fn timestamp_filter(request: &DaemonRequest, name: &str) -> Result<Option<DateTime<Utc>>, String> {
     match request.get(name) {
@@ -208,16 +161,6 @@ fn timestamp_filter(request: &DaemonRequest, name: &str) -> Result<Option<DateTi
             .map_err(|_| format!("{name} must be an RFC 3339 timestamp.")),
         Some(_) => Err(format!("{name} must be an RFC 3339 timestamp.")),
     }
-}
-
-/// Whether `text` is a category: one lowercase segment, no dot.
-fn is_category(text: &str) -> bool {
-    !text.is_empty()
-        && text.len() <= 64
-        && !text.contains('.')
-        && text
-            .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
 }
 
 /// Whether one record survives every filter.

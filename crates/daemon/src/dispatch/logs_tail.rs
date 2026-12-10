@@ -25,22 +25,14 @@ use serde_json::{Value, json};
 
 use crate::shape::is_absolute_path;
 
-/// The largest window a caller may ask for, mirroring the CLI parser.
-const MAX_LINES: u64 = 100_000;
-
 /// `logs.tail`: `{lines?, file?, level?, event?, format?}`. Without a
 /// `file` the host's own structured log is the subject; `level` and
 /// `event` filter parsed records (unparsable lines survive only when no
 /// filter is set), and `format: "json"` returns the raw records.
 pub fn tail(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let lines = match request.get("lines") {
-        None => 100,
-        Some(Value::Number(number)) => match number.as_u64() {
-            Some(value) if (1..=MAX_LINES).contains(&value) => value,
-            _ => return Err(lines_refusal()),
-        },
-        Some(_) => return Err(lines_refusal()),
-    };
+    let payload: openbutler_protocol::payloads::observability::LogsTailPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let lines = payload.lines;
     let path = match request.get("file") {
         None | Some(Value::Null) => crate::logging::log_path(data_dir),
         Some(Value::String(text)) if text.is_empty() => crate::logging::log_path(data_dir),
@@ -103,10 +95,6 @@ pub fn tail(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
         })
         .collect();
     Ok(json!({ "lines": lines }))
-}
-
-fn lines_refusal() -> String {
-    format!("lines must be a whole number between 1 and {MAX_LINES}.")
 }
 
 /// Tail by seeking: blocks are read backwards until the wanted newline count

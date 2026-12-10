@@ -1611,34 +1611,45 @@ fn route(
             }
         },
         "schedule.manage" => schedule::handle_schedule_manage(host, data_dir, request),
-        "ledger.events" => match ledger::list_events(data_dir, request.get("limit")) {
-            Ok(rows) => success(
-                request,
-                serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
-            ),
-            Err(error) => failure(request, error.to_string()),
-        },
-        "ledger.actions" => match ledger::list_actions(data_dir, request.get("limit")) {
-            Ok(rows) => success(
-                request,
-                serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
-            ),
-            Err(error) => failure(request, error.to_string()),
-        },
+        "ledger.events" => {
+            let payload: openbutler_protocol::payloads::observability::LedgerEventsPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            match ledger::list_events(data_dir, payload.limit.as_ref()) {
+                Ok(rows) => success(
+                    request,
+                    serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
+                ),
+                Err(error) => failure(request, error.to_string()),
+            }
+        }
+        "ledger.actions" => {
+            let payload: openbutler_protocol::payloads::observability::LedgerActionsPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            match ledger::list_actions(data_dir, payload.limit.as_ref()) {
+                Ok(rows) => success(
+                    request,
+                    serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
+                ),
+                Err(error) => failure(request, error.to_string()),
+            }
+        }
         "ledger.prune" => match ledger::prune(data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
         "events.retry" => {
-            let event_id = match openbutler_protocol::payload::require_string(
-                request.get("eventId"),
-                "eventId",
-                64,
-            ) {
-                Ok(id) => id,
-                Err(error) => return failure(request, error.to_string()),
-            };
-            match ledger::retry_event(data_dir, &event_id) {
+            let payload: openbutler_protocol::payloads::observability::EventsRetryPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            match ledger::retry_event(data_dir, &payload.event_id) {
                 Ok(queued) => success(request, json!({ "queued": queued })),
                 Err(error) => failure(request, error.to_string()),
             }
@@ -1803,17 +1814,12 @@ fn audit_event(
 /// "oldest"` walks the chain the other way), the newest matching
 /// records the chain carries.
 fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let limit = match request.get("limit") {
-        None | Some(Value::Null) => 20,
-        Some(Value::Number(number)) => match number.as_u64() {
-            Some(value) if (1..=1000).contains(&value) => value,
-            _ => return Err("limit must be a whole number between 1 and 1000.".to_owned()),
-        },
-        Some(_) => return Err("limit must be a whole number between 1 and 1000.".to_owned()),
-    };
-    let event = optional_text(request, "event")?;
-    let actor = optional_text(request, "actor")?;
-    let result = optional_text(request, "result")?;
+    let payload: openbutler_protocol::payloads::observability::AuditQueryPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let limit = payload.limit;
+    let event = payload.event;
+    let actor = payload.actor;
+    let result = payload.result;
     let since = optional_stamp(request, "since")?;
     let until = optional_stamp(request, "until")?;
     let oldest = match request.get("order") {
@@ -1839,19 +1845,6 @@ fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String
         records.reverse();
     }
     Ok(json!({ "records": records }))
-}
-
-/// One optional bounded string filter.
-fn optional_text(request: &DaemonRequest, name: &str) -> Result<Option<String>, String> {
-    match request.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) if !text.is_empty() && text.len() <= 128 => {
-            Ok(Some(text.clone()))
-        }
-        Some(_) => Err(format!(
-            "{name} must be a non-empty string under 128 bytes."
-        )),
-    }
 }
 
 /// One optional RFC 3339 boundary.
