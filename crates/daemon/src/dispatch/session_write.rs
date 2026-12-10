@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use super::{CHAT_NOT_FOUND, DispatchState, Host};
 use crate::settings::schema::ApprovalMode;
-use crate::settings::{load_settings, save_settings};
+
 use crate::state::{self, SessionRecord};
 
 /// The entry parser (`parseSessionEntry`, L4127) — the whitelist is the
@@ -413,18 +413,16 @@ pub fn save_show_reasoning(
     Ok(())
 }
 
-/// `runtime.save-approval-mode` — scoped by who is calling: a
-/// signed-in account writes only its own preference, which turn
-/// resolution clamps under the host mode — a member can tighten
-/// its own sessions, never loosen the host's ceiling (full-access
-/// included). A caller with no account (the gate admits one only
-/// if its key set ever carries this action) writes the host mode
-/// machine-wide, load → set → save → refresh the host's live copy
-/// (`applyApprovalMode(mode, true)`); the admin door for that
-/// write is `permissions.set-mode`.
+/// `runtime.save-approval-mode` — the caller's own preference,
+/// never the host mode: a signed-in account writes only its own
+/// row, which turn resolution clamps under the host mode — a
+/// member can tighten its own sessions, never loosen the host's
+/// ceiling (full-access included). There is no machine-wide
+/// branch: the host mode moves only through the admin
+/// `permissions.set-mode` door, and an account-less caller (which
+/// the gate refuses for this action today) finds no row to write.
 pub fn save_approval_mode(
     data_dir: &Path,
-    host: &Host,
     state: &super::DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
@@ -438,20 +436,12 @@ pub fn save_approval_mode(
             return Err("mode must be workspace, auto-review, or full-access.".to_owned());
         }
     };
-    if !state.user().is_empty() {
-        let updated = crate::auth::UserStore::new(data_dir)
-            .set_approval_preference(state.user(), mode)
-            .map_err(|error| format!("Could not save the approval mode: {error}"))?;
-        if !updated {
-            return Err("Could not save the approval mode: no such account.".to_owned());
-        }
-        return Ok(());
+    let updated = crate::auth::UserStore::new(data_dir)
+        .set_approval_preference(state.user(), mode)
+        .map_err(|error| format!("Could not save the approval mode: {error}"))?;
+    if !updated {
+        return Err("Could not save the approval mode: no such account.".to_owned());
     }
-    let mut loaded = load_settings(data_dir)
-        .map_err(|error| format!("Could not save the approval mode: {}", error.0))?;
-    loaded.store.approval_mode = mode;
-    save_settings(data_dir, &mut loaded).map_err(|error| error.0)?;
-    host.reload_settings(data_dir).map_err(|error| error.0)?;
     Ok(())
 }
 
