@@ -70,6 +70,7 @@ pub fn attach_chat(
     // session runtime; this build opens it through the same disk draft
     // `session.new` uses — same record shape, same snapshot event, and M2
     // swaps only the creator.
+    let mut selection: Option<ResolvedSelection> = None;
     let chat_session_id = if has_new {
         // The busy gate `session.new` carries: creating a new chat never
         // abandons a running one.
@@ -83,17 +84,18 @@ pub fn attach_chat(
         }
         let mut draft = super::session_write::create_draft(host, data_dir, state.user());
         // An explicit workspaceRoot becomes the draft's workspace (the
-        // source passes it into createSession).
-        if let Some(root) = request.payload.get("workspaceRoot").and_then(Value::as_str) {
-            draft.meta.workspace_root = Some(state::canonical_scope_root(root, data_dir)?);
-        }
-        // Stamp the record before the draft lands on disk: the one-shot
-        // backfill imports legacy pairs with the machine id and stamps
-        // the guard, so it must never claim the pair this selection is
-        // about to create — the declared originId would lose to it
-        // (faz8a task2: the origin is written once, at selection).
-        if let Some(root) = draft.meta.workspace_root.clone() {
-            stamp_workspace(data_dir, state, &root, origin_id.as_deref(), true)?;
+        // source passes it into createSession), resolved against its
+        // execution site before it lands anywhere.
+        if let Some(raw) = request.payload.get("workspaceRoot").and_then(Value::as_str) {
+            let resolved = resolve_selection(data_dir, state, raw, origin_id.as_deref())?;
+            draft.meta.workspace_root = Some(resolved.root.clone());
+            // Stamp the record before the draft lands on disk: the one-shot
+            // backfill imports legacy pairs with the machine id and stamps
+            // the guard, so it must never claim the pair this selection is
+            // about to create — the declared originId would lose to it
+            // (faz8a task2: the origin is written once, at selection).
+            stamp_workspace(data_dir, state, &resolved)?;
+            selection = Some(resolved);
         }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
@@ -121,8 +123,93 @@ pub fn attach_chat(
         client_kind,
         entries_window,
         origin_id.as_deref(),
-        has_new,
+        selection,
     )
+}
+
+/// One resolved workspace selection: where the root lives, which host
+/// runs its tools, and whether that host may be this daemon. Resolved
+/// once per fresh selection at attach (spec: workspaceRoot strings
+/// become a selection request resolved against the workspace record,
+/// not a free-form path the daemon canonicalizes).
+#[derive(Debug, Clone)]
+struct ResolvedSelection {
+    root: String,
+    host: ExecutionHost,
+    origin: String,
+    local_ok: bool,
+}
+
+/// Whether a canonical server root sits inside the caller's own
+/// account sandbox tree (`<state>-sandbox/<account>/…`) — the
+/// container-folder outcome: such a root stamps a Container record,
+/// never a daemon-local Client one. The account id must carry the
+/// id-token shape before it enters a path.
+fn in_account_sandbox(data_dir: &std::path::Path, account_id: &str, canonical_root: &str) -> bool {
+    if account_id.is_empty()
+        || !account_id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_'))
+    {
+        return false;
+    }
+    let tree = crate::sandbox::lifecycle::account_tree(data_dir).join(account_id);
+    let tree = std::fs::canonicalize(&tree).unwrap_or(tree);
+    // Canonical roots arrive prefix-stripped (canonical_scope_root);
+    // the comparison tree canonicalizes to the extended form on
+    // Windows — strip it the same way so the prefix test is honest.
+    let tree = crate::state::strip_windows_prefix(&tree);
+    std::path::Path::new(canonical_root).starts_with(&tree)
+}
+
+/// Resolves one fresh workspace selection against its execution site.
+/// The origin decides validation: a client machine's root is declared
+/// (the daemon cannot canonicalize another machine's filesystem; the
+/// executor validates it where the files are), while this daemon's
+/// own roots canonicalize here. Local execution is a machine-local
+/// fact, not a default a remote connection may claim: only the
+/// machine-local door stamps this daemon as the origin machine.
+fn resolve_selection(
+    data_dir: &std::path::Path,
+    state: &DispatchState,
+    raw_root: &str,
+    origin_id: Option<&str>,
+) -> Result<ResolvedSelection, String> {
+    let daemon_origin = crate::config::machine_id(data_dir);
+    let origin = origin_id
+        .map(str::to_owned)
+        .unwrap_or_else(|| daemon_origin.clone());
+    if origin != daemon_origin {
+        let root = raw_root.trim().to_owned();
+        if root.is_empty() {
+            return Err("Workspace path cannot be empty.".to_owned());
+        }
+        return Ok(ResolvedSelection {
+            root,
+            host: ExecutionHost::Client,
+            origin,
+            local_ok: false,
+        });
+    }
+    if state.remote {
+        return Err(
+            "A remote workspace runs on its own machine: name its origin executor, or attach from this machine."
+                .to_owned(),
+        );
+    }
+    let root = state::canonical_scope_root(raw_root, data_dir)?;
+    let host = if in_account_sandbox(data_dir, state.user(), &root) {
+        ExecutionHost::Container
+    } else {
+        ExecutionHost::Client
+    };
+    let local_ok = host == ExecutionHost::Client;
+    Ok(ResolvedSelection {
+        root,
+        host,
+        origin: daemon_origin,
+        local_ok,
+    })
 }
 
 /// The workspace record this attachment binds to: one row per
@@ -131,45 +218,20 @@ pub fn attach_chat(
 fn stamp_workspace(
     data_dir: &std::path::Path,
     state: &DispatchState,
-    root: &str,
-    origin_id: Option<&str>,
-    fresh_selection: bool,
+    selection: &ResolvedSelection,
 ) -> Result<WorkspaceView, String> {
     // One rule everywhere: a chosen directory is a selection. Scratch
     // is no longer a workspace kind (the owner's model: the junk
     // drawer never becomes the work surface), so every attach stamps
     // a selected record.
-    let kind = WorkspaceKind::Selected;
-    let daemon_origin = crate::config::machine_id(data_dir);
-    let origin = origin_id
-        .map(str::to_owned)
-        .unwrap_or_else(|| daemon_origin.clone());
-    // Local execution is a machine-local fact, not a default a remote
-    // connection may claim: only the machine-local door stamps this
-    // daemon as the origin machine. A remote connection making a
-    // fresh selection names the machine that runs the workspace (its
-    // executor) — omitting the origin, or naming this daemon, is
-    // refused instead of silently routing the workspace's tools onto
-    // the server host. A root chosen by an earlier attach (existing
-    // session, schedule) is grandfathered: stamping its record now
-    // keeps the historical local_ok outcome, never a retroactive
-    // refusal (spec: existing sessions keep working, warned on use).
-    let machine_local = !state.remote;
-    if fresh_selection && !machine_local && origin == daemon_origin {
-        return Err(
-            "A remote workspace runs on its own machine: name its origin executor, or attach from this machine."
-                .to_owned(),
-        );
-    }
-    let local_ok = origin == daemon_origin;
     let record = crate::WorkspaceStore::new(data_dir)
         .upsert(
             state.user(),
-            ExecutionHost::Client,
-            kind,
-            root,
-            &origin,
-            local_ok,
+            selection.host,
+            WorkspaceKind::Selected,
+            &selection.root,
+            &selection.origin,
+            selection.local_ok,
             crate::auth::now_ms(),
         )
         .map_err(|error| error.to_string())?;
@@ -196,7 +258,7 @@ fn attach_session(
     client_kind: LocalClientKind,
     entries_window: Option<i64>,
     origin_id: Option<&str>,
-    fresh_selection: bool,
+    selection: Option<ResolvedSelection>,
 ) -> Result<Value, String> {
     let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
@@ -211,7 +273,29 @@ fn attach_session(
     let effective_root = super::session_write::chat_workspace_root(host, &view);
     let workspace = match effective_root.as_deref() {
         Some(root) => {
-            let workspace = stamp_workspace(data_dir, state, root, origin_id, fresh_selection)?;
+            // A fresh selection arrives resolved by its caller; an
+            // existing session's stored root is grandfathered (never
+            // refused retroactively): its record stamps with the
+            // historical locality outcome, origin as declared then.
+            let legacy;
+            let selection = match &selection {
+                Some(selected) => selected,
+                None => {
+                    let daemon_origin = crate::config::machine_id(data_dir);
+                    let origin = origin_id
+                        .map(str::to_owned)
+                        .unwrap_or_else(|| daemon_origin.clone());
+                    let local_ok = origin == daemon_origin;
+                    legacy = ResolvedSelection {
+                        root: root.to_owned(),
+                        host: ExecutionHost::Client,
+                        origin,
+                        local_ok,
+                    };
+                    &legacy
+                }
+            };
+            let workspace = stamp_workspace(data_dir, state, selection)?;
             view.meta.workspace_id = Some(workspace.id.clone());
             crate::state::update_session(data_dir, &session_id, true, |record| {
                 if record.meta.workspace_id.as_deref() == Some(workspace.id.as_str()) {
@@ -305,16 +389,45 @@ fn attach_non_chat(
     // scopeRoot (L3326): only what the client names. An attachment that names
     // no directory makes no workspace claim, so there is nothing to compare
     // and nothing to invent — the directory the daemon happens to run in is
-    // not a workspace either.
-    let scope_root = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
-        Some(text) => Some(state::canonical_scope_root(text, data_dir)?),
-        None => None,
-    };
-
+    // not a workspace either. A named root is a fresh selection, resolved
+    // against its execution site before anything is stamped.
+    let origin_id = request
+        .payload
+        .get("originId")
+        .and_then(Value::as_str)
+        .map(str::to_owned);
     // Every attachment names what it is attached to (L3365):
     // `isolatedSession !== true` selects nothing.
     let isolated = request.payload.get("isolatedSession") == Some(&json!(true));
     let schedule_id = request.payload.get("scheduleId");
+    // Only the isolated variant makes a fresh selection on this path;
+    // a schedule attach compares roots (its workspace was chosen when
+    // the schedule was created), so its scope root stays the plain
+    // canonical comparison string and the ownership check below —
+    // not locality resolution — decides who may open it.
+    let (selection, scope_root) = if isolated {
+        let selected = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
+            Some(text) => Some(resolve_selection(
+                data_dir,
+                state,
+                text,
+                origin_id.as_deref(),
+            )?),
+            None => None,
+        };
+        let root = selected.as_ref().map(|selected| selected.root.clone());
+        (selected, root)
+    } else {
+        // Schedule/worker variants: the named root is only a compare
+        // key here (and the custodian gate's input, which runs before
+        // the worker ladder as it always did) — canonicalize it as
+        // before; no fresh selection is resolved on these paths.
+        let root = match request.payload.get("workspaceRoot").and_then(Value::as_str) {
+            Some(text) => Some(state::canonical_scope_root(text, data_dir)?),
+            None => None,
+        };
+        (None, root)
+    };
     let worker_session = request.payload.get("workerSessionId");
     let running_of = request.payload.get("runningWorkerOf");
     let selected =
@@ -322,10 +435,12 @@ fn attach_non_chat(
     if !selected {
         return Err("Choose a chat or a session to attach.".to_owned());
     }
-    // The custodian gate lives in `canonical_scope_root`: the one choke
-    // point every root selection flows through refuses the state set
-    // (and answers the custodian's own sentence for that directory),
-    // so both the chat and the non-chat paths inherit it.
+    // The custodian gate lives in `canonical_scope_root`, which every
+    // daemon-hosted selection flows through (`resolve_selection`):
+    // it refuses the state set (and answers the custodian's own
+    // sentence for that directory), so both paths inherit it.
+    // Client-hosted roots are declared, not canonicalized here — the
+    // executing machine validates them at job time.
     // The worker-view gates (L3376-3384).
     if worker_session.is_some() && running_of.is_some() {
         return Err("Choose one worker view mode.".to_owned());
@@ -356,7 +471,12 @@ fn attach_non_chat(
     // tail binds the connection to it.
     if isolated {
         let mut draft = super::session_write::create_draft(host, data_dir, state.user());
-        draft.meta.workspace_root = scope_root.clone();
+        draft.meta.workspace_root = selection.as_ref().map(|selected| selected.root.clone());
+        // Stamp before the draft lands, as on the chat path: the
+        // backfill must never claim this selection's pair first.
+        if let Some(selected) = &selection {
+            let _ = stamp_workspace(data_dir, state, selected)?;
+        }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
         return attach_session(
@@ -366,8 +486,8 @@ fn attach_non_chat(
             id,
             client_kind,
             entries_window,
-            None,
-            true,
+            origin_id.as_deref(),
+            selection,
         );
     }
     // The schedule lookup (L3420-3436): the id limit, then the record,
@@ -420,7 +540,7 @@ fn attach_non_chat(
             client_kind,
             entries_window,
             None,
-            false,
+            None,
         );
     }
     // The selection gate guarantees one of the four names — this is the

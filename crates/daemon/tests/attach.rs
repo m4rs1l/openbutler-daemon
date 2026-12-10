@@ -1959,3 +1959,116 @@ fn a_remote_attach_cannot_stamp_a_daemon_local_workspace() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(root.parent().unwrap());
 }
+
+/// A client-hosted selection is declared, not canonicalized on this
+/// host: a root that exists only on the client's machine attaches
+/// fine (the executor validates it at job time), while a daemon
+/// root must still exist here. A root inside the caller's own
+/// account sandbox tree stamps a Container record.
+#[test]
+fn a_client_root_is_declared_and_a_sandbox_root_is_container() {
+    use openbutler_protocol::session::ExecutionHost;
+
+    let dir = temp_data_dir("attach-grant");
+    let host = Host::new();
+
+    // Remote + foreign origin + a path this filesystem has never seen:
+    // declared verbatim, never canonicalized here.
+    let mut remote = common::signed_in_state();
+    remote.set_remote(true);
+    let declared = r"C:\ob-client-only-xyz\project";
+    let result = success_result(call(
+        &host,
+        &dir,
+        &mut remote,
+        request(
+            "g1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(declared)),
+                ("originId", json!("machine-client-9")),
+            ],
+        ),
+    ));
+    assert_eq!(
+        result["workspace"]["root"].as_str(),
+        Some(declared),
+        "the declared client root is stored as-is: {result:?}"
+    );
+    let record = WorkspaceStore::new(&dir)
+        .list_for_owner("usr-TEST000001")
+        .expect("records")
+        .into_iter()
+        .find(|r| r.root == declared)
+        .expect("client record");
+    assert_eq!(record.origin, "machine-client-9");
+    assert!(!record.local_ok, "a client root never routes local");
+    assert_eq!(record.host, ExecutionHost::Client);
+
+    // Machine-local + a root inside the caller's own sandbox tree:
+    // stamps a Container record (the agent's per-account computer).
+    let owner = "usr-TEST000001";
+    let tree_root = openbutler_daemon::sandbox::lifecycle::account_tree(&dir)
+        .join(owner)
+        .join("root")
+        .join("proj");
+    std::fs::create_dir_all(&tree_root).unwrap();
+    let mut local = common::signed_in_state();
+    let _ = success_result(call(
+        &host,
+        &dir,
+        &mut local,
+        request(
+            "g2",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(tree_root.display().to_string())),
+            ],
+        ),
+    ));
+    let record = WorkspaceStore::new(&dir)
+        .list_for_owner(owner)
+        .expect("records")
+        .into_iter()
+        .find(|r| r.root.ends_with("proj"))
+        .expect("container record");
+    assert_eq!(
+        record.host,
+        ExecutionHost::Container,
+        "own sandbox tree is container"
+    );
+    assert!(!record.local_ok, "container records never route local");
+
+    // The same tree under ANOTHER account is not this caller's
+    // container: it stamps a plain client record instead.
+    let foreign_root = openbutler_daemon::sandbox::lifecycle::account_tree(&dir)
+        .join("usr-OTHER00001")
+        .join("root")
+        .join("proj");
+    std::fs::create_dir_all(&foreign_root).unwrap();
+    let mut local2 = common::signed_in_state();
+    let _ = success_result(call(
+        &host,
+        &dir,
+        &mut local2,
+        request(
+            "g3",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(foreign_root.display().to_string())),
+            ],
+        ),
+    ));
+    let record = WorkspaceStore::new(&dir)
+        .list_for_owner(owner)
+        .expect("records")
+        .into_iter()
+        .find(|r| r.root.ends_with("proj") && r.host == ExecutionHost::Client)
+        .expect("foreign tree stamps client");
+    assert!(record.local_ok, "a same-machine selection stays local");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

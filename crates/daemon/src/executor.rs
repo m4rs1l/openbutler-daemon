@@ -827,21 +827,35 @@ fn run_offered_job(
     stop: Arc<AtomicBool>,
     registry: &Mutex<HashMap<String, Arc<AtomicBool>>>,
 ) {
-    let env = ExecuteEnvironment {
-        workspace_root: PathBuf::from(&offer.workspace_root),
-        scratch_root: crate::config::session_scratch_root(&offer.account, &offer.session_id),
-        command_shell: None,
-        session_id: Some(offer.session_id.clone()),
-        data_dir: data_dir.to_path_buf(),
-        stop: Some(stop),
+    // The offered root is a declaration from the daemon side; this
+    // machine validates it where the files are. A root that does not
+    // exist here never reaches a process.
+    let value = match std::fs::canonicalize(&offer.workspace_root) {
+        Ok(root) if root.is_dir() => {
+            let env = ExecuteEnvironment {
+                workspace_root: root,
+                scratch_root: crate::config::session_scratch_root(
+                    &offer.account,
+                    &offer.session_id,
+                ),
+                command_shell: None,
+                session_id: Some(offer.session_id.clone()),
+                data_dir: data_dir.to_path_buf(),
+                stop: Some(stop),
+            };
+            let target = offer.cwd.as_deref().map(PathBuf::from);
+            execute_command(
+                &offer.input,
+                &env,
+                target.as_deref(),
+                Some(offer.timeout_seconds),
+            )
+        }
+        _ => serde_json::json!({
+            "status": "failed",
+            "error": "The offered workspace does not exist on this machine.",
+        }),
     };
-    let target = offer.cwd.as_deref().map(PathBuf::from);
-    let value = execute_command(
-        &offer.input,
-        &env,
-        target.as_deref(),
-        Some(offer.timeout_seconds),
-    );
 
     let mut seq: u64 = 0;
     for stream in ["stdout", "stderr"] {
@@ -927,4 +941,45 @@ fn bounded_chunks(text: &str, max_bytes: usize) -> Vec<String> {
         rest = tail;
     }
     chunks
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::*;
+
+    /// The offered root is declared by the daemon side; this machine
+    /// validates it where the files are. A root that does not exist
+    /// here answers failed without ever spawning.
+    #[test]
+    fn an_offered_workspace_that_does_not_exist_here_never_runs() {
+        let (tx, mut rx) = mpsc::channel(4);
+        let stop = Arc::new(AtomicBool::new(false));
+        let registry: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let missing = std::env::temp_dir()
+            .join("ob-executor-missing-root-xyzzy")
+            .display()
+            .to_string();
+        let offer = JobOffer {
+            job_id: "job-missing-root".to_owned(),
+            session_id: "ses-TEST000001".to_owned(),
+            seq: 0,
+            tool: "execute_command".to_owned(),
+            input: serde_json::json!({ "command": "echo must-not-run" }),
+            cwd: None,
+            workspace_root: missing,
+            timeout_seconds: 5,
+            account: "usr-TEST000001".to_owned(),
+        };
+        run_offered_job(offer, &std::env::temp_dir(), &tx, stop, &registry);
+        let frame = rx.try_recv().expect("the terminal result frame");
+        let request: openbutler_protocol::envelope::DaemonRequest =
+            serde_json::from_slice(frame.trim_ascii()).expect("frame parses");
+        assert_eq!(request.action, JOB_RESULT);
+        assert_eq!(request.payload["state"], "failed");
+        let error = request.payload["error"].as_str().expect("error text");
+        assert!(error.contains("does not exist"), "error: {error}");
+    }
 }

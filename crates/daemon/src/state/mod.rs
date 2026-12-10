@@ -20,10 +20,10 @@ pub use attachments::{
     MAX_ATTACHMENT_BYTES, MAX_IMAGE_BYTES, decode_base64_image, image_type_from_bytes,
     store_attachment, verify_attachment_path,
 };
-/// The one workspace-path normalizer (`canonicalScopeRoot`).
-pub(crate) use paths::canonical_scope_root;
 /// The home directory (`os.homedir()`): skills roots and path expansion.
 pub(crate) use paths::home_dir;
+/// The one workspace-path normalizer (`canonicalScopeRoot`).
+pub(crate) use paths::{canonical_scope_root, strip_windows_prefix};
 
 pub use header::{SessionHeader, read_session_header};
 pub use list::{WorkspaceFilter, list_sessions};
