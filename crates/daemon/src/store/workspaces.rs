@@ -328,8 +328,11 @@ impl WorkspaceStore {
     }
 
     /// The record for (owner, root): created on first sight with this
-    /// host and kind, the existing one returned unchanged afterwards —
-    /// two calls can never split one pair into two rows.
+    /// host and kind, identity facts (id, origin, host, kind) never
+    /// rewritten afterwards - but locality IS re-stamped on every
+    /// sight: a later attach resolving foreign seals a grandfathered
+    /// row, and a machine-local one re-admits a reset row. Without
+    /// the update arm a reset (`local_ok = 0`) could never heal.
     #[allow(clippy::too_many_arguments)]
     pub fn upsert(
         &self,
@@ -359,7 +362,7 @@ impl WorkspaceStore {
             .execute(
                 "INSERT INTO workspaces (id, owner, host, kind, root, origin, created_at_ms, root_warning_acknowledged_at, local_ok)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-                 ON CONFLICT(owner, root) DO NOTHING",
+                 ON CONFLICT(owner, root) DO UPDATE SET local_ok = excluded.local_ok",
                 params![
                     id::WORKSPACE.mint(),
                     owner,

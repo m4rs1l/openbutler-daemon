@@ -405,6 +405,62 @@ fn upsert_carries_the_origin_and_never_retargets_it() {
 }
 
 #[test]
+fn upsert_restamps_locality_but_never_the_origin() {
+    let dir = temp_data_dir("ws-restamp");
+    let store = WorkspaceStore::new(&dir);
+    let first = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/a",
+            "/home/u/machine-a",
+            true,
+            now(),
+        )
+        .expect("first");
+    assert!(first.local_ok, "stamped machine-local at selection");
+
+    // A later attach that resolves foreign: locality flips, identity
+    // facts (origin, kind, host, id) do not - the grandfather reset
+    // path depends on exactly this one-column update.
+    let resealed = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/a",
+            "/home/u/machine-b",
+            false,
+            now() + 1,
+        )
+        .expect("again");
+    assert_eq!(resealed.id, first.id, "same pair, same record");
+    assert!(!resealed.local_ok, "locality follows the latest selection");
+    assert_eq!(
+        resealed.origin, "/home/u/machine-a",
+        "the origin is still never rewritten"
+    );
+    assert_eq!(resealed.kind, WorkspaceKind::Selected);
+
+    // And back: a machine-local attach re-stamps its way in.
+    let restored = store
+        .upsert(
+            "usr-A",
+            ExecutionHost::Client,
+            WorkspaceKind::Selected,
+            "/work/a",
+            "/home/u/machine-a",
+            true,
+            now() + 2,
+        )
+        .expect("again");
+    assert!(restored.local_ok, "a local attach re-stamps locality");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn migration_backfills_the_origin_with_the_install_machine_id() {
     let dir = temp_data_dir("ws-origin-migrate");
     // The old shape: no `origin` column, one row, version left at zero -
