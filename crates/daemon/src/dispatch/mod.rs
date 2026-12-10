@@ -323,17 +323,12 @@ fn route(
         }
         "status" => {
             // The client states the actions it knows; a malformed list is
-            // refused before the answer is built.
-            if let Some(value) = request.payload.get("actions")
-                && !value.is_null()
-                && !value
-                    .as_array()
-                    .is_some_and(|names| names.iter().all(Value::is_string))
+            // refused before the answer is built — the typed parse owns
+            // the shape gate in the arm's original position.
+            if let Err(error) =
+                request.parse::<openbutler_protocol::payloads::identity::StatusPayload>()
             {
-                return failure(
-                    request,
-                    "actions must be an array of action names.".to_owned(),
-                );
+                return failure(request, error.to_string());
             }
             let mut payload = serde_json::to_value(host.status()).unwrap_or_else(|_| json!({}));
             // The inbox count belongs to the daemon's answer: the host
@@ -1352,12 +1347,12 @@ fn route(
             }
         },
         "workspace.acknowledge-root" => {
-            let payload: openbutler_protocol::payloads::integrations::WorkspaceAcknowledgeRootPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            let id = payload.id;
+            // The workspace id is the FRAME id: the envelope consumes
+            // `id`, so a payload copy can never arrive on the wire
+            // (live testing: the payload parse always read "" and every
+            // ack failed with "no such workspace"). Same
+            // target-in-frame-id pattern as `job.cancel`.
+            let id = request.id.clone();
             let result = crate::WorkspaceStore::new(data_dir)
                 .acknowledge_root_warning(&id, state.user(), crate::auth::now_ms() as i64)
                 .map(|()| json!({ "id": id }))
