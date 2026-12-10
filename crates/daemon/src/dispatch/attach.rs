@@ -23,64 +23,17 @@ pub fn attach_chat(
     // Isolated/schedule/worker/new-chat attachment paths need the
     // runtime and land with it (M2); without one of them this
     // request falls to the source's own refusal.
-    let client_kind = match request.payload.get("clientKind") {
-        None => LocalClientKind::Terminal,
-        Some(value) if *value == json!("terminal") => LocalClientKind::Terminal,
-        Some(value) if *value == json!("web") => LocalClientKind::Web,
-        Some(_) => {
-            return Err("clientKind must be terminal or web.".to_owned());
-        }
-    };
-    // Only a web client may window its attach (L3316).
-    let entries_window = match request.payload.get("entriesWindow") {
-        _ if client_kind != LocalClientKind::Web => None,
-        None | Some(Value::Null) => None,
-        Some(value) => {
-            let window = value.as_i64().filter(|value| (1..=2000).contains(value));
-            match window {
-                Some(window) => Some(window),
-                None => {
-                    return Err("entriesWindow must be an integer between 1 and 2000.".to_owned());
-                }
-            }
-        }
-    };
-    // validateAttachWorkspaceRoot (L4200): the string gate first, then
-    // the absolute-path sentence.
-    if let Some(root) = request.payload.get("workspaceRoot") {
-        let path = super::require(Some(root), "workspaceRoot", super::MAX_WORKSPACE_PATH_BYTES)?;
-        if !std::path::Path::new(&path).is_absolute() {
-            return Err(format!(
-                "workspaceRoot must be an absolute path on this host (got {path:?}). Omit workspaceRoot to use this host's default workspace."
-            ));
-        }
-    }
-    // The origin machine rides the selection (spec: remote client
-    // executor, faz8a task2): at most 64 ASCII bytes, and absent means
-    // this daemon stamps its own machine id — the client never becomes
-    // the source of truth by omission.
-    let origin_id = match request.payload.get("originId") {
-        None => None,
-        Some(value) => {
-            let origin = super::require(Some(value), "originId", 64)?;
-            if !origin.is_ascii() {
-                return Err("originId must be ASCII.".to_owned());
-            }
-            Some(origin)
-        }
-    };
-    // isolatedSession: any boolean or absent (L3327).
-    if let Some(value) = request.payload.get("isolatedSession")
-        && !value.is_boolean()
-    {
-        return Err("isolatedSession must be a boolean.".to_owned());
-    }
-    // newChatSession: exactly `true` or absent (L3346).
-    if let Some(value) = request.payload.get("newChatSession")
-        && value != &json!(true)
-    {
-        return Err("newChatSession must be true.".to_owned());
-    }
+    //
+    // The six position-stable top fields validate inside `parse`, in
+    // this function's historical order; the branch ladder below keeps
+    // validating its own fields where it always did.
+    let payload: openbutler_protocol::payloads::session::AttachPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let client_kind = payload.client_kind;
+    // Only a web client may window its attach (L3316) — the window
+    // itself is validated in `parse`.
+    let entries_window = payload.entries_window;
+    let origin_id = payload.origin_id;
     let has_chat = request.payload.get("chatSessionId").is_some();
     let has_new = request.payload.get("newChatSession") == Some(&json!(true));
     if has_chat && has_new {

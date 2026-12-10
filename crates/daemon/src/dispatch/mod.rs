@@ -104,7 +104,7 @@ const PRE_ATTACH: &[&str] = &[
 ];
 
 /// The bindingKey size gate (daemon-host.ts L151).
-const MAX_WORKSPACE_PATH_BYTES: usize = 32 * 1024;
+pub const MAX_WORKSPACE_PATH_BYTES: usize = 32 * 1024;
 
 /// `session.load` answers a tail window by default so one frame can never
 /// carry an unbounded transcript — the legacy CLI crashed on records over
@@ -484,60 +484,15 @@ fn route(
         // every saved session on this machine, not only the one this
         // connection happens to have open.
         "session.search" => {
-            let query = match openbutler_protocol::payload::require_string(
-                request.payload.get("query"),
-                "query",
-                500,
-            ) {
-                Ok(value) if !value.trim().is_empty() => value.trim().to_owned(),
-                Ok(_) | Err(_) => {
-                    return failure(
-                        request,
-                        openbutler_protocol::ValidationError::PayloadString {
-                            name: "query",
-                            max_bytes: 500,
-                        }
-                        .to_string(),
-                    );
-                }
-            };
-            let limit = match request.payload.get("limit") {
-                None | Some(Value::Null) => crate::indexing::DEFAULT_LIMIT,
-                Some(value) => {
-                    match openbutler_protocol::payload::require_integer(
-                        Some(value),
-                        "limit",
-                        1,
-                        crate::indexing::MAX_LIMIT as u64,
-                    ) {
-                        Ok(number) => number as i64,
-                        Err(error) => return failure(request, error.to_string()),
-                    }
-                }
-            };
-            let offset = match request.payload.get("offset") {
-                None | Some(Value::Null) => 0,
-                Some(value) => {
-                    match openbutler_protocol::payload::require_integer(
-                        Some(value),
-                        "offset",
-                        0,
-                        9_007_199_254_740_991,
-                    ) {
-                        Ok(number) => number as i64,
-                        Err(error) => return failure(request, error.to_string()),
-                    }
-                }
-            };
-            let include_outputs = match request.payload.get("includeOutputs") {
-                None | Some(Value::Null) => false,
-                Some(value) => match value.as_bool() {
-                    Some(flag) => flag,
-                    None => {
-                        return failure(request, "includeOutputs must be a boolean.".to_owned());
-                    }
-                },
-            };
+            let payload: openbutler_protocol::payloads::session::SessionSearchPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            let query = payload.query;
+            let limit = payload.limit;
+            let offset = payload.offset;
+            let include_outputs = payload.include_outputs;
             // Ownership scope on search: a member pulls the whole result
             // window, scopes it against its own ids, and pages the
             // filtered set — so its `total` and offset mean its rows. An
@@ -603,7 +558,10 @@ fn route(
         }
         // Disk-authoritative reads: the saved record is the whole truth in
         // this build — there is no live session to prefer.
-        "session.load" => match read::load_session_id(&request.payload) {
+        "session.load" => match request
+            .parse::<openbutler_protocol::payloads::session::SessionLoadPayload>()
+            .map(|payload| payload.session_id)
+        {
             Err(error) => failure(request, error.to_string()),
             Ok(session_id) => {
                 // Ownership scope first: the id must belong to the acting
@@ -684,31 +642,36 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.entries-range" => match read::entries_range(&request.payload) {
-            Err(error) => failure(request, error.to_string()),
-            Ok(range) => match state
-                .current_session
-                .as_deref()
-                .and_then(|id| load_view(data_dir, id))
-            {
-                None => failure(request, CHAT_NOT_FOUND.to_owned()),
-                Some(view) => {
-                    let total = view.entries.len() as u64;
-                    let (start, end) = range.resolve(total);
-                    let page = SessionEntriesRange {
-                        from: start as i64,
-                        to: end as i64,
-                        total: total as i64,
-                        entries: view.entries[start as usize..end as usize].to_vec(),
-                    };
-                    success(
-                        request,
-                        serde_json::to_value(page).unwrap_or_else(|_| json!({})),
-                    )
-                }
-            },
-        },
-        "session.find-attachment" => match read::find_attachment_id(&request.payload) {
+        "session.entries-range" => {
+            match request.parse::<openbutler_protocol::session::EntriesRangeRequest>() {
+                Err(error) => failure(request, error.to_string()),
+                Ok(range) => match state
+                    .current_session
+                    .as_deref()
+                    .and_then(|id| load_view(data_dir, id))
+                {
+                    None => failure(request, CHAT_NOT_FOUND.to_owned()),
+                    Some(view) => {
+                        let total = view.entries.len() as u64;
+                        let (start, end) = range.resolve(total);
+                        let page = SessionEntriesRange {
+                            from: start as i64,
+                            to: end as i64,
+                            total: total as i64,
+                            entries: view.entries[start as usize..end as usize].to_vec(),
+                        };
+                        success(
+                            request,
+                            serde_json::to_value(page).unwrap_or_else(|_| json!({})),
+                        )
+                    }
+                },
+            }
+        }
+        "session.find-attachment" => match request
+            .parse::<openbutler_protocol::payloads::session::SessionFindAttachmentPayload>()
+            .map(|payload| payload.attachment_id)
+        {
             Err(error) => failure(request, error.to_string()),
             Ok(attachment_id) => match state
                 .current_session

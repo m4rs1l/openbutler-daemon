@@ -10,15 +10,15 @@
 //! that render it.
 
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::payload::require_string;
+use openbutler_protocol::payloads::{Payload, session::SessionCommandPayload};
 
 /// The action a `session.command` request re-dispatches as, or the
 /// refusal. Resolution happens before the switch, so the target arm
 /// reads the same payload the command arrived with.
 pub fn daemon_command_action(request: &DaemonRequest) -> Result<&'static str, String> {
-    let name =
-        require_string(request.get("name"), "name", 64).map_err(|error| error.to_string())?;
-    match name.as_str() {
+    let payload =
+        SessionCommandPayload::parse(&request.payload).map_err(|error| error.to_string())?;
+    match payload.name.as_str() {
         "/new" => Ok("session.new"),
         "/compact" => Ok("session.compact"),
         "/stop" => Ok("session.stop"),

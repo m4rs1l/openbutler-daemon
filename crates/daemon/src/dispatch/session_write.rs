@@ -294,12 +294,9 @@ pub fn new_chat(
     {
         return Err("Wait for the current run before creating a new chat.".to_owned());
     }
-    if let Some(project_id) = request.get("projectId")
-        && !project_id.is_null()
-        && !project_id.is_string()
-    {
-        return Err("Invalid project ID.".to_owned());
-    }
+    request
+        .parse::<openbutler_protocol::payloads::session::SessionNewPayload>()
+        .map_err(|error| error.to_string())?;
     let draft = create_draft(host, data_dir, state.user());
     let id = draft.meta.id.clone();
     state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
@@ -326,8 +323,11 @@ pub fn add_entry(
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
-    let raw = request
-        .get("entry")
+    let payload: openbutler_protocol::payloads::session::SessionAddEntryPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let raw = payload
+        .entry
+        .as_ref()
         .ok_or_else(|| "Session entry is invalid.".to_owned())?;
     let entry = parse_session_entry(raw)?;
     if state.read_only && !matches!(entry, SessionEntry::Notice { .. }) {

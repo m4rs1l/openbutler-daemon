@@ -3,7 +3,6 @@
 //! and reaches the turn executor through a seam. The router wraps each
 //! result in the envelope; nothing here builds responses.
 
-use super::require as require_string;
 use openbutler_protocol::entry::UserEntrySource;
 use serde_json::{Value, json};
 
@@ -18,7 +17,9 @@ pub fn send(
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
-    let message = request.get("message").cloned().unwrap_or(Value::Null);
+    let payload: openbutler_protocol::payloads::session::SessionSendPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let message = payload.message;
     let parsed = super::session_send::parse_queued_message(&message)?;
     let Some(session_id) = state.current_session.clone() else {
         return Err(CHAT_NOT_FOUND.to_owned());
@@ -51,15 +52,10 @@ pub fn approve(
     // `parseApprovalDecision` + `requireString(approvalId, 64)`
     // (daemon-host L3525-3531), then the legacy fire-and-forget
     // acceptance — a stale approval id no-ops server side.
-    let decision = match request.get("decision").and_then(Value::as_str) {
-        Some("allow" | "always") => Some(true),
-        Some("deny") => Some(false),
-        _ => None,
-    };
-    let Some(approved) = decision else {
-        return Err("Approval decision must be allow, deny, or always.".to_owned());
-    };
-    let approval_id = require_string(request.get("approvalId"), "approvalId", 64)?;
+    let payload: openbutler_protocol::payloads::session::SessionApprovePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let approved = payload.decision;
+    let approval_id = payload.approval_id;
     let Some(session_id) = state.current_session.clone() else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
@@ -85,11 +81,13 @@ pub fn stop(
     // moves its stop generation (refusing a firing captured before
     // this stop) and, without `keepQueue`, its pending events go
     // `ignored` with the source's sentence.
+    let payload: openbutler_protocol::payloads::session::SessionStopPayload =
+        request.parse().map_err(|error| error.to_string())?;
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
     if let Some(session_id) = state.current_session.clone() {
-        let keep_queue = request.get("keepQueue").and_then(Value::as_bool) == Some(true);
+        let keep_queue = payload.keep_queue == Some(true);
         // The source resolves the controller back to its persistent
         // key; this build scans the schedule state map for the
         // session it minted.
@@ -117,11 +115,9 @@ pub fn compact(
     // Source (daemon-host L3514): `recovery` is validated when present
     // and the request is fire-and-forget — the controller owns
     // deferral (queued while a run is busy).
-    let recovery = match request.get("recovery") {
-        None => false,
-        Some(Value::Bool(value)) => *value,
-        Some(_) => return Err("recovery must be a boolean.".to_owned()),
-    };
+    let payload: openbutler_protocol::payloads::session::SessionCompactPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let recovery = payload.recovery;
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
@@ -142,11 +138,13 @@ pub fn queue(
     // requireString(messageId, 64) + the closed `queueAction` set,
     // then manage through the seam — the runner's refusals are this
     // action's error text.
-    let session_id = require_string(request.get("sessionId"), "sessionId", 64)?;
-    let message_id = require_string(request.get("messageId"), "messageId", 64)?;
-    let action = match request.get("queueAction").and_then(Value::as_str) {
-        Some("steer") => QueueAction::Steer,
-        Some("remove") => QueueAction::Remove,
+    let payload: openbutler_protocol::payloads::session::SessionQueuePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let session_id = payload.session_id;
+    let message_id = payload.message_id;
+    let action = match payload.queue_action.as_str() {
+        "steer" => QueueAction::Steer,
+        "remove" => QueueAction::Remove,
         _ => return Err("Invalid queue action.".to_owned()),
     };
     if state.current_session.as_deref() != Some(session_id.as_str()) {
@@ -169,19 +167,10 @@ pub fn answer(
 ) -> Result<Value, String> {
     // Source (daemon-host L3532-3544): requireString(questionId, 64) +
     // the two answer shapes, then accept immediately.
-    let question_id = require_string(request.get("questionId"), "questionId", 64)?;
-    let answer = match request.get("answer") {
-        None | Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            if text.len() > 10_000 {
-                return Err("answer must be at most 10000 characters.".to_owned());
-            }
-            Some(text.clone())
-        }
-        Some(_) => {
-            return Err("answer must be a string or null.".to_owned());
-        }
-    };
+    let payload: openbutler_protocol::payloads::session::SessionAnswerPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let question_id = payload.question_id;
+    let answer = payload.answer;
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
@@ -204,8 +193,10 @@ pub fn select_model(
     // requireString(modelId, 512), the pick waits at the turn
     // boundary, and the settings record is best effort — a failed
     // remember logs and still answers accepted.
-    let provider_id = require_string(request.get("providerId"), "providerId", 256)?;
-    let model_id = require_string(request.get("modelId"), "modelId", 512)?;
+    let payload: openbutler_protocol::payloads::session::SessionSelectModelPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let provider_id = payload.provider_id;
+    let model_id = payload.model_id;
     if let Some(session_id) = state.current_session.clone() {
         host.queue_model_pick(&session_id, provider_id.clone(), model_id.clone());
     }
