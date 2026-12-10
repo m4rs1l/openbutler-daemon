@@ -575,6 +575,79 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// The sibling session-control actions carry the same ownership
+/// check as approve/answer: with the victim session current, a
+/// different signed-in account cannot send into it, stop it,
+/// compact it, steer its queue or pick its model — each refusal
+/// lands before the executor seam or any host-global write.
+#[test]
+fn session_control_siblings_refuse_a_foreign_current_session() {
+    let dir = temp_data_dir("control-ownership");
+    let session_id = seed_chat(&dir);
+    {
+        let connection = openbutler_daemon::ledger::open_writable(&dir).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_owners (session_id, user_id, created_at_ms)
+                 VALUES (?1, 'usr-MEMBER-A01', 0)",
+                [&session_id],
+            )
+            .unwrap();
+    }
+    let (host, recorder) = host_with_executor();
+    host.reload_settings(&dir).expect("settings load");
+
+    // The owner loads its session; the account behind the
+    // connection then switches (the seam-level shape the handlers
+    // must refuse regardless of how current_session was set).
+    let mut state = pipe_member_state("usr-MEMBER-A01");
+    success_result(call(
+        &host,
+        &dir,
+        &mut state,
+        request("load", "session.load", &[("sessionId", json!(session_id))]),
+    ));
+    state.set_user("usr-MEMBER-B01");
+
+    let not_yours = "That session belongs to another account.";
+    for (id, action, pairs) in [
+        (
+            "s1",
+            "session.send",
+            vec![("message", json!({ "text": "hi", "images": [] }))],
+        ),
+        ("s2", "session.stop", vec![]),
+        ("s3", "session.compact", vec![]),
+        (
+            "s4",
+            "session.queue",
+            vec![
+                ("sessionId", json!(session_id.clone())),
+                ("messageId", json!("m1")),
+                ("queueAction", json!("steer")),
+            ],
+        ),
+        (
+            "s5",
+            "session.select-model",
+            vec![
+                ("providerId", json!("mock")),
+                ("modelId", json!("test-model")),
+            ],
+        ),
+    ] {
+        assert_eq!(
+            failure_text(call(&host, &dir, &mut state, request(id, action, &pairs))),
+            not_yours,
+            "{action}"
+        );
+    }
+    assert!(recorder.sent.lock().unwrap().is_empty(), "no turn spawned");
+    assert!(recorder.stops.lock().unwrap().is_empty(), "no turn stopped");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // --- session.stop --------------------------------------------------------------
 
 #[test]

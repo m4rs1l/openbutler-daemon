@@ -741,11 +741,11 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.compact" => match session_control::compact(host, state, request) {
+        "session.compact" => match session_control::compact(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.queue" => match session_control::queue(host, state, request) {
+        "session.queue" => match session_control::queue(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },

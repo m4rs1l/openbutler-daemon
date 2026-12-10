@@ -127,6 +127,7 @@ mod tests {
             scratch_root: PathBuf::from("."),
             data_dir: PathBuf::from("."),
             account_id: String::new(),
+            sessions_unrestricted: false,
             origin: String::new(),
             local_ok: false,
             trusted_paths: Vec::new(),

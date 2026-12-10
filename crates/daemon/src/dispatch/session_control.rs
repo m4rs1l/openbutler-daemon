@@ -12,9 +12,9 @@ use super::{
 };
 use crate::agent::QueueAction;
 
-/// Ownership scope for the decision actions (`session.approve`,
-/// `session.answer`): resolving another account's pending approval
-/// or question is acting inside its session, so the acting account
+/// Ownership scope for every session-control action: sending into,
+/// stopping, compacting, steering or deciding inside another
+/// account's session is acting inside it, so the acting account
 /// must own it — the one identity predicate
 /// (`DispatchState::session_scope`), on every door. An unreadable
 /// stamp answers empty and refuses: fail closed.
@@ -42,6 +42,9 @@ pub fn send(
     let Some(session_id) = state.current_session.clone() else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
+    if !owns_session(data_dir, state, &session_id) {
+        return Err(SESSION_NOT_YOURS.to_owned());
+    }
     let source = state.client_kind.unwrap_or(UserEntrySource::Terminal);
     let turn = prepare_send(
         host,
@@ -110,6 +113,9 @@ pub fn stop(
         return Err("The host has no turn executor.".to_owned());
     };
     if let Some(session_id) = state.current_session.clone() {
+        if !owns_session(data_dir, state, &session_id) {
+            return Err(SESSION_NOT_YOURS.to_owned());
+        }
         let keep_queue = payload.keep_queue == Some(true);
         // The source resolves the controller back to its persistent
         // key; this build scans the schedule state map for the
@@ -132,6 +138,7 @@ pub fn stop(
 /// controller owns the deferral.
 pub fn compact(
     host: &Host,
+    data_dir: &std::path::Path,
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
@@ -145,6 +152,9 @@ pub fn compact(
         return Err("The host has no turn executor.".to_owned());
     };
     if let Some(session_id) = state.current_session.clone() {
+        if !owns_session(data_dir, state, &session_id) {
+            return Err(SESSION_NOT_YOURS.to_owned());
+        }
         executor.compact(session_id, recovery);
     }
     Ok(json!({ "accepted": true }))
@@ -154,6 +164,7 @@ pub fn compact(
 /// seam; the runner's refusals are this action's error text.
 pub fn queue(
     host: &Host,
+    data_dir: &std::path::Path,
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
@@ -172,6 +183,9 @@ pub fn queue(
     };
     if state.current_session.as_deref() != Some(session_id.as_str()) {
         return Err("The active session has changed.".to_owned());
+    }
+    if !owns_session(data_dir, state, &session_id) {
+        return Err(SESSION_NOT_YOURS.to_owned());
     }
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
@@ -226,7 +240,17 @@ pub fn select_model(
     let provider_id = payload.provider_id;
     let model_id = payload.model_id;
     if let Some(session_id) = state.current_session.clone() {
+        if !owns_session(data_dir, state, &session_id) {
+            return Err(SESSION_NOT_YOURS.to_owned());
+        }
         host.queue_model_pick(&session_id, provider_id.clone(), model_id.clone());
+    }
+    // Remembering the pick writes the host-global settings file: an
+    // unrestricted caller (machine identity or `sessions.any`)
+    // teaches the shared picker; a scoped member's pick still lands
+    // for its own session above without mutating host state.
+    if state.session_scope() != super::SessionScope::Unrestricted {
+        return Ok(json!({ "accepted": true }));
     }
     match record_pick_in_settings(data_dir, &provider_id, &model_id) {
         Ok(()) => {
