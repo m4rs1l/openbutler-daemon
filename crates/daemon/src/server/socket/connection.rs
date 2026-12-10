@@ -357,6 +357,13 @@ where
                 };
                 dispatch_state.set_actor(identity.session.id.clone());
                 dispatch_state.set_user(identity.session.user_id.clone());
+                // The machine set this connection carried is gone the
+                // moment an account signs in: clear before loading,
+                // so a store failure leaves the account with nothing
+                // (fail closed, like the remote door) — never with
+                // the machine's admin keys under a member's name.
+                dispatch_state.set_role("");
+                dispatch_state.set_capabilities(Vec::<String>::new());
                 // The account's role and keys ride the connection the
                 // way the remote door loads them: whoami and the
                 // status screen read them for a signed-in pipe too.

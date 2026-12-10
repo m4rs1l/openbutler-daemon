@@ -221,7 +221,11 @@ async fn handle_connection(
     state.set_remote(!loopback);
     state.set_actor(identity.session.id.clone());
     state.set_user(identity.session.user_id.clone());
-    if loopback {
+    // Only the empty-user machine marker (the loopback Auth knock)
+    // carries the machine identity. A named login on loopback rides
+    // its own account's keys like any other door — the loopback
+    // address is not an administrator.
+    if identity.session.user_id.is_empty() {
         state.trust_machine_identity();
     } else if let Ok((role, capabilities)) =
         crate::auth::UserStore::new(&data_dir).role_and_capabilities(&identity.session.user_id)
@@ -235,8 +239,8 @@ async fn handle_connection(
             break;
         };
         // Revalidate the session per request, the way the host's door
-        // does - a loopback connection has no session to revalidate.
-        if !loopback {
+        // does - only the machine marker has no session to revalidate.
+        if !identity.session.user_id.is_empty() {
             match auth.verify(&identity.token).await {
                 Ok(Some(current)) if current.id == identity.session.id => {}
                 _ => break,
@@ -334,7 +338,7 @@ async fn lifecycle_with(
             request.action
         ));
     }
-    if state.remote && !state.allows(LIFECYCLE_CAPABILITY) {
+    if !state.is_machine_identity() && !state.allows(LIFECYCLE_CAPABILITY) {
         crate::audit::note(
             data_dir,
             crate::audit::Evidence {

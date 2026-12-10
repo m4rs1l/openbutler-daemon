@@ -53,6 +53,7 @@ fn a_broadcast_reaches_every_connection_except_the_requester() {
         "OpenButler host restarting",
         "Sessions will be saved. Reconnecting after the host restarts.",
         Some(&(requester.clone() as Arc<dyn EventSink>)),
+        None,
     );
 
     assert_eq!(
@@ -89,6 +90,7 @@ fn an_unregistered_connection_is_not_reached() {
         "OpenButler host stopping",
         "The owner requested a shutdown.",
         None,
+        None,
     );
 
     assert_eq!(delivered, 0);
@@ -106,13 +108,31 @@ fn a_refusing_sink_is_dropped_from_the_roster() {
     roster.register(refusing.clone(), Door::Tcp);
     roster.register(alive.clone(), Door::Tcp);
 
-    let first = roster.broadcast_notification("t", "m", None);
+    let first = roster.broadcast_notification("t", "m", None, None);
     assert_eq!(first, 1, "only the healthy sink takes the frame");
     // The refusing sink left the roster: the second broadcast has nothing
     // to ask it again.
-    let second = roster.broadcast_notification("t", "m", None);
+    let second = roster.broadcast_notification("t", "m", None, None);
     assert_eq!(second, 1);
     assert_eq!(alive.frames.lock().unwrap().len(), 2);
+}
+
+/// A room-scoped push reaches only the named account's
+/// connections: the other account hears nothing.
+#[test]
+fn a_scoped_broadcast_reaches_only_that_account() {
+    let roster = Clients::new();
+    let a_sink = sink();
+    let b_sink = sink();
+    let a_id = roster.register(a_sink.clone(), Door::Tcp);
+    let b_id = roster.register(b_sink.clone(), Door::Tcp);
+    roster.identify_account(a_id, "usr-A");
+    roster.identify_account(b_id, "usr-B");
+
+    let delivered = roster.broadcast_notification("t", "m", None, Some("usr-A"));
+    assert_eq!(delivered, 1);
+    assert_eq!(a_sink.frames.lock().unwrap().len(), 1);
+    assert!(b_sink.frames.lock().unwrap().is_empty());
 }
 
 /// Identify fills the stated identity; a `None` field leaves the

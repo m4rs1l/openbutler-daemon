@@ -223,7 +223,9 @@ fn route(
     let Some(entry) = find_action(action) else {
         return failure(request, sentences::unknown_action(&request.action));
     };
-    if state.remote && entry.exposure == Exposure::Local {
+    if entry.exposure == Exposure::Local
+        && (state.remote || state.session_scope() != SessionScope::Unrestricted)
+    {
         audit_event(
             data_dir,
             state,
