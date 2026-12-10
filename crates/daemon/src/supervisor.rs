@@ -215,9 +215,10 @@ async fn handle_connection(
     // The gate rides the connection: the account's role and keys, empty
     // on store failure so the gate denies by default.
     let mut state = DispatchState::new();
-    // A loopback peer is the machine's own door: the local admin set,
-    // the same identity the host pipe carries. A remote peer rides the
-    // account its token admitted.
+    // The door is marked, never trusted by itself: loopback peers
+    // arrive not-remote, remote peers ride the account their token
+    // admitted. Which identity the keys below grant is decided by
+    // who signed in, not by where the socket came from.
     state.set_remote(!loopback);
     state.set_actor(identity.session.id.clone());
     state.set_user(identity.session.user_id.clone());
