@@ -16,14 +16,15 @@ fn denial_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Denial> {
         workspace: row.get(3)?,
         reason: row.get(4)?,
         denied_at_ms: row.get(5)?,
+        user_id: row.get(6)?,
     })
 }
 
 fn insert_denial(connection: &rusqlite::Connection, denial: &Denial) -> rusqlite::Result<()> {
     connection.execute(
         "INSERT INTO openbutler_denials
-         (fingerprint, tool, input_preview, workspace, reason, denied_at_ms)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+         (fingerprint, tool, input_preview, workspace, reason, denied_at_ms, user_id)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         rusqlite::params![
             denial.fingerprint,
             denial.tool,
@@ -31,6 +32,7 @@ fn insert_denial(connection: &rusqlite::Connection, denial: &Denial) -> rusqlite
             denial.workspace,
             denial.reason,
             denial.denied_at_ms,
+            denial.user_id,
         ],
     )?;
     Ok(())
@@ -54,36 +56,64 @@ pub(crate) fn record_denial(data_dir: &Path, denial: &Denial) -> Result<(), Stri
     transaction.commit().map_err(|error| error.to_string())
 }
 
-/// The remembered denials, oldest first. An unopenable store answers an
-/// empty list; a broken query does too — the list is display, never a
-/// gate.
-pub(crate) fn list_denials(data_dir: &Path) -> Vec<Denial> {
+/// The remembered denials, oldest first, scoped to one account when
+/// `account` is `Some` (`None` is the unrestricted machine/admin
+/// view). An unopenable store answers an empty list; a broken query
+/// does too — the list is display, never a gate.
+pub(crate) fn list_denials(data_dir: &Path, account: Option<&str>) -> Vec<Denial> {
     let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
         return Vec::new();
     };
-    let Ok(mut statement) = connection.prepare(
-        "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms
-         FROM openbutler_denials ORDER BY id",
-    ) else {
+    let (sql, user) = match account {
+        None => (
+            "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms, user_id
+             FROM openbutler_denials ORDER BY id",
+            None,
+        ),
+        Some(user) => (
+            "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms, user_id
+             FROM openbutler_denials WHERE user_id = ?1 ORDER BY id",
+            Some(user),
+        ),
+    };
+    let Ok(mut statement) = connection.prepare(sql) else {
         return Vec::new();
     };
-    let Ok(rows) = statement.query_map([], denial_row) else {
+    let rows = match user {
+        None => statement.query_map([], denial_row),
+        Some(user) => statement.query_map([user], denial_row),
+    };
+    let Ok(rows) = rows else {
         return Vec::new();
     };
     rows.filter_map(Result::ok).collect()
 }
 
-/// The denial at `offset` (0-based list position), on the writable open
-/// the approval marker then joins. `None` is the caller's "no such
-/// denial" sentence; any other failure surfaces as its message.
-pub(crate) fn denial_at(data_dir: &Path, offset: i64) -> Result<Option<Denial>, String> {
+/// The denial at `offset` (0-based position in the caller's scoped
+/// list), on the writable open the approval marker then joins.
+/// `None` is the caller's "no such denial" sentence; any other
+/// failure surfaces as its message.
+pub(crate) fn denial_at(
+    data_dir: &Path,
+    offset: i64,
+    account: Option<&str>,
+) -> Result<Option<Denial>, String> {
     let connection = crate::ledger::open_writable(data_dir).map_err(|error| error.to_string())?;
-    match connection.query_row(
-        "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms
-         FROM openbutler_denials ORDER BY id LIMIT 1 OFFSET ?1",
-        [offset],
-        denial_row,
-    ) {
+    let outcome = match account {
+        None => connection.query_row(
+            "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms, user_id
+             FROM openbutler_denials ORDER BY id LIMIT 1 OFFSET ?1",
+            [offset],
+            denial_row,
+        ),
+        Some(user) => connection.query_row(
+            "SELECT fingerprint, tool, input_preview, workspace, reason, denied_at_ms, user_id
+             FROM openbutler_denials WHERE user_id = ?1 ORDER BY id LIMIT 1 OFFSET ?2",
+            rusqlite::params![user, offset],
+            denial_row,
+        ),
+    };
+    match outcome {
         Ok(denial) => Ok(Some(denial)),
         Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
         Err(error) => Err(error.to_string()),
@@ -91,22 +121,28 @@ pub(crate) fn denial_at(data_dir: &Path, offset: i64) -> Result<Option<Denial>, 
 }
 
 /// One statement, one marker: `INSERT OR IGNORE` keeps an idempotent
-/// approval beside a denial list that may repeat a fingerprint.
-pub(crate) fn mark_approval(data_dir: &Path, fingerprint: &str) -> Result<(), String> {
+/// approval beside a denial list that may repeat a fingerprint. The
+/// marker is stamped with the denial owner's account, so only that
+/// account's identical retry can consume it.
+pub(crate) fn mark_approval(
+    data_dir: &Path,
+    fingerprint: &str,
+    user_id: &str,
+) -> Result<(), String> {
     let connection = crate::ledger::open_writable(data_dir).map_err(|error| error.to_string())?;
     connection
         .execute(
-            "INSERT OR IGNORE INTO openbutler_approvals (fingerprint) VALUES (?1)",
-            [fingerprint],
+            "INSERT OR IGNORE INTO openbutler_approvals (fingerprint, user_id) VALUES (?1, ?2)",
+            rusqlite::params![fingerprint, user_id],
         )
         .map_err(|error| error.to_string())?;
     Ok(())
 }
 
-/// Takes the marker for this fingerprint, if one is waiting. The marker
-/// stays consumed only if the store says so: a failed commit rolls back,
-/// so a store error answers "no approval".
-pub(crate) fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
+/// Takes the marker for this fingerprint and account, if one is
+/// waiting. The marker stays consumed only if the store says so: a
+/// failed commit rolls back, so a store error answers "no approval".
+pub(crate) fn consume_approval(data_dir: &Path, fingerprint: &str, user_id: &str) -> bool {
     let Ok(connection) = crate::ledger::open_writable(data_dir) else {
         return false;
     };
@@ -114,8 +150,8 @@ pub(crate) fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
         return false;
     };
     let removed = match transaction.execute(
-        "DELETE FROM openbutler_approvals WHERE fingerprint = ?1",
-        [fingerprint],
+        "DELETE FROM openbutler_approvals WHERE fingerprint = ?1 AND user_id = ?2",
+        rusqlite::params![fingerprint, user_id],
     ) {
         Ok(removed) => removed,
         Err(_) => return false,
@@ -126,15 +162,16 @@ pub(crate) fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
     transaction.commit().is_ok()
 }
 
-/// Whether a marker is waiting for this fingerprint, without taking it.
-pub(crate) fn has_approval(data_dir: &Path, fingerprint: &str) -> bool {
+/// Whether a marker is waiting for this fingerprint and account,
+/// without taking it.
+pub(crate) fn has_approval(data_dir: &Path, fingerprint: &str, user_id: &str) -> bool {
     let Ok(Some(connection)) = crate::ledger::open_readonly(data_dir) else {
         return false;
     };
     connection
         .query_row(
-            "SELECT 1 FROM openbutler_approvals WHERE fingerprint = ?1",
-            [fingerprint],
+            "SELECT 1 FROM openbutler_approvals WHERE fingerprint = ?1 AND user_id = ?2",
+            rusqlite::params![fingerprint, user_id],
             |row| row.get::<_, i64>(0),
         )
         .is_ok()
@@ -187,7 +224,7 @@ pub(crate) fn ensure_approvals(data_dir: &Path, fingerprints: &[String]) -> bool
     for fingerprint in fingerprints {
         if transaction
             .execute(
-                "INSERT OR IGNORE INTO openbutler_approvals (fingerprint) VALUES (?1)",
+                "INSERT OR IGNORE INTO openbutler_approvals (fingerprint, user_id) VALUES (?1, '')",
                 [fingerprint],
             )
             .is_err()

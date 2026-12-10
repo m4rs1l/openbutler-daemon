@@ -6,8 +6,28 @@
 use openbutler_protocol::entry::UserEntrySource;
 use serde_json::{Value, json};
 
-use super::{CHAT_NOT_FOUND, DispatchState, Host, prepare_send, record_pick_in_settings, schedule};
+use super::{
+    CHAT_NOT_FOUND, DispatchState, Host, SESSION_NOT_YOURS, prepare_send, record_pick_in_settings,
+    schedule,
+};
 use crate::agent::QueueAction;
+
+/// Ownership scope for the decision actions (`session.approve`,
+/// `session.answer`): resolving another account's pending approval
+/// or question is acting inside its session, so the acting account
+/// must own it. The empty machine account and a `sessions.any`
+/// holder pass unrestricted; a named account passes only for a
+/// session `session_owners` stamps with its id — on every door,
+/// pipe included (the picker's door-based exemption must not
+/// become a cross-account decision path). An unreadable stamp
+/// answers empty and refuses: fail closed.
+fn owns_session(data_dir: &std::path::Path, state: &DispatchState, session_id: &str) -> bool {
+    let user = state.user();
+    if user.is_empty() || state.allows(openbutler_protocol::Capability::SessionsAny.as_str()) {
+        return true;
+    }
+    crate::store::sessions::owner_of(data_dir, session_id) == user
+}
 
 /// `session.send`: validate the message, prepare the turn, accept
 /// first and run in the background — the legacy fire-and-forget.
@@ -43,9 +63,11 @@ pub fn send(
 }
 
 /// `session.approve`: resolve the pending approval (id-guarded; a
-/// stale id no-ops) and answer accepted either way.
+/// stale id no-ops) and answer accepted either way. The session must
+/// belong to the acting account (see `owns_session`).
 pub fn approve(
     host: &Host,
+    data_dir: &std::path::Path,
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
@@ -59,6 +81,9 @@ pub fn approve(
     let Some(session_id) = state.current_session.clone() else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
+    if !owns_session(data_dir, state, &session_id) {
+        return Err(SESSION_NOT_YOURS.to_owned());
+    }
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
@@ -159,9 +184,11 @@ pub fn queue(
 }
 
 /// `session.answer`: resolve the waiting question (id-guarded,
-/// `None` dismisses) and answer accepted.
+/// `None` dismisses) and answer accepted. The session must belong
+/// to the acting account (see `owns_session`).
 pub fn answer(
     host: &Host,
+    data_dir: &std::path::Path,
     state: &mut DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
@@ -175,6 +202,9 @@ pub fn answer(
         return Err("The host has no turn executor.".to_owned());
     };
     if let Some(session_id) = state.current_session.clone() {
+        if !owns_session(data_dir, state, &session_id) {
+            return Err(SESSION_NOT_YOURS.to_owned());
+        }
         let _ = executor.answer(&session_id, &question_id, answer);
     }
     Ok(json!({ "accepted": true }))

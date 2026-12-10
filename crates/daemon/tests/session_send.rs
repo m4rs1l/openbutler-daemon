@@ -463,6 +463,115 @@ fn the_approval_action_validates_and_forwards_through_the_seam() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A member signed in on the local pipe door: the user and member
+/// keys are set, but the connection is not remote — the picker's
+/// door-based ownership exemption applies to it, and the decision
+/// actions must still scope by account.
+fn pipe_member_state(user_id: &str) -> DispatchState {
+    let mut state = common::bound_state();
+    state.set_user(user_id);
+    state.set_role("member");
+    state.set_capabilities([
+        "catalog.read".to_owned(),
+        "notifications".to_owned(),
+        "self".to_owned(),
+        "sessions.read".to_owned(),
+        "sessions.write".to_owned(),
+        "status.read".to_owned(),
+    ]);
+    state
+}
+
+#[test]
+fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
+    let dir = temp_data_dir("approve-ownership");
+    let session_id = seed_chat(&dir);
+    {
+        let connection = openbutler_daemon::ledger::open_writable(&dir).unwrap();
+        connection
+            .execute(
+                "INSERT INTO session_owners (session_id, user_id, created_at_ms)
+                 VALUES (?1, 'usr-MEMBER-A01', 0)",
+                [&session_id],
+            )
+            .unwrap();
+    }
+    let (host, recorder) = host_with_executor();
+    host.reload_settings(&dir).expect("settings load");
+
+    // B reaches the session through the pipe door (load is exempt
+    // there) — but deciding its pending calls is account-scoped.
+    let mut b = pipe_member_state("usr-MEMBER-B01");
+    success_result(call(
+        &host,
+        &dir,
+        &mut b,
+        request("load", "session.load", &[("sessionId", json!(session_id))]),
+    ));
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut b,
+            request(
+                "a1",
+                "session.approve",
+                &[
+                    ("decision", json!("allow")),
+                    ("approvalId", json!("call_1"))
+                ],
+            ),
+        )),
+        "That session belongs to another account."
+    );
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut b,
+            request(
+                "q1",
+                "session.answer",
+                &[
+                    ("questionId", json!("question-abc")),
+                    ("answer", json!("yes"))
+                ],
+            ),
+        )),
+        "That session belongs to another account."
+    );
+    assert!(recorder.approvals.lock().unwrap().is_empty());
+    assert!(recorder.answers.lock().unwrap().is_empty());
+
+    // Control: the owner deciding its own pending calls forwards.
+    let mut a = pipe_member_state("usr-MEMBER-A01");
+    success_result(call(
+        &host,
+        &dir,
+        &mut a,
+        request("load", "session.load", &[("sessionId", json!(session_id))]),
+    ));
+    assert_eq!(
+        success_result(call(
+            &host,
+            &dir,
+            &mut a,
+            request(
+                "a2",
+                "session.approve",
+                &[
+                    ("decision", json!("allow")),
+                    ("approvalId", json!("call_1"))
+                ],
+            ),
+        )),
+        json!({ "accepted": true })
+    );
+    assert_eq!(recorder.approvals.lock().unwrap().len(), 1);
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 // --- session.stop --------------------------------------------------------------
 
 #[test]

@@ -733,7 +733,7 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.approve" => match session_control::approve(host, state, request) {
+        "session.approve" => match session_control::approve(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
@@ -749,7 +749,7 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.answer" => match session_control::answer(host, state, request) {
+        "session.answer" => match session_control::answer(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
@@ -961,7 +961,7 @@ fn route(
         },
         // The denials auto-review recorded, and the one-shot retry a user may
         // grant for exactly one of them.
-        "auto_review.approve" => match approve::manage(host, data_dir, request) {
+        "auto_review.approve" => match approve::manage(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },

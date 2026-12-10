@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -108,6 +108,38 @@ fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), LedgerError> 
     // v15: a per-account approval-mode preference (NULL = inherit the
     // host mode, which is also the ceiling the preference clamps to).
     ensure_column(connection, "users", "approval_mode", "TEXT")?;
+    // v17: auto-review denials and their one-shot approval markers are
+    // account-scoped. A denial carries the account whose session was
+    // denied ('' = the machine's own, ownerless era); a marker is
+    // keyed (fingerprint, user_id) so one account's approval can only
+    // be consumed by that account's identical retry. The approvals
+    // table rebuilds because SQLite cannot alter its primary key; a
+    // fresh file already has the new shape and is left alone.
+    ensure_column(
+        connection,
+        "openbutler_denials",
+        "user_id",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    let approval_columns: Vec<String> = {
+        let mut statement =
+            connection.prepare("SELECT name FROM pragma_table_info('openbutler_approvals')")?;
+        let rows = statement.query_map([], |row| row.get::<_, String>(0))?;
+        rows.filter_map(Result::ok).collect()
+    };
+    if !approval_columns.iter().any(|column| column == "user_id") {
+        connection.execute_batch(
+            "CREATE TABLE openbutler_approvals_v17 (
+                fingerprint TEXT NOT NULL,
+                user_id TEXT NOT NULL DEFAULT '',
+                PRIMARY KEY (fingerprint, user_id)
+            );
+            INSERT INTO openbutler_approvals_v17 (fingerprint, user_id)
+                SELECT fingerprint, '' FROM openbutler_approvals;
+            DROP TABLE openbutler_approvals;
+            ALTER TABLE openbutler_approvals_v17 RENAME TO openbutler_approvals;",
+        )?;
+    }
     // v12: the approval timeout earned its own state. SQLite cannot
     // ALTER a CHECK constraint, so a table still carrying the old list
     // is rebuilt around the new one - rows and indexes carry over; a
@@ -425,9 +457,14 @@ pub fn schema_sql() -> String {
             input_preview TEXT NOT NULL,
             workspace TEXT NOT NULL,
             reason TEXT NOT NULL,
-            denied_at_ms INTEGER NOT NULL
+            denied_at_ms INTEGER NOT NULL,
+            user_id TEXT NOT NULL DEFAULT ''
         );
-        CREATE TABLE IF NOT EXISTS openbutler_approvals (fingerprint TEXT PRIMARY KEY);
+        CREATE TABLE IF NOT EXISTS openbutler_approvals (
+            fingerprint TEXT NOT NULL,
+            user_id TEXT NOT NULL DEFAULT '',
+            PRIMARY KEY (fingerprint, user_id)
+        );
         CREATE TABLE IF NOT EXISTS openbutler_catalog (
             provider_id TEXT PRIMARY KEY,
             line TEXT NOT NULL,

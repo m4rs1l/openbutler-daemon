@@ -11,19 +11,42 @@ use chrono::TimeZone;
 use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
 
-use super::Host;
+use super::{DispatchState, Host};
 use crate::auto_review::approvals;
 use crate::shape::{screen_line, section_line, table_lines};
 
+/// The caller's denial scope: `None` (unrestricted) for the empty
+/// machine account and for a `sessions.any` holder, `Some(user)`
+/// otherwise — a member lists and approves only its own denials,
+/// and the index it types counts inside that scoped list.
+fn caller_scope(state: &DispatchState) -> Option<String> {
+    let user = state.user();
+    if user.is_empty() || state.allows(openbutler_protocol::Capability::SessionsAny.as_str()) {
+        None
+    } else {
+        Some(user.to_owned())
+    }
+}
+
 /// `auto_review.approve` — `{index?}` in, the finished screen out.
-pub fn manage(_host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+pub fn manage(
+    _host: &Host,
+    data_dir: &Path,
+    state: &DispatchState,
+    request: &DaemonRequest,
+) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::integrations::AutoReviewApprovePayload =
         request.parse().map_err(|error| error.to_string())?;
+    let scope = caller_scope(state);
     let index = payload.index;
     match index {
-        None => Ok(list_lines(data_dir)),
+        None => Ok(list_lines(data_dir, scope.as_deref())),
         Some(index) => {
-            let denial = approvals::approve_denial(data_dir, usize::try_from(index).unwrap_or(1))?;
+            let denial = approvals::approve_denial(
+                data_dir,
+                usize::try_from(index).unwrap_or(1),
+                scope.as_deref(),
+            )?;
             Ok(json!({
                 "lines": [screen_line(
                     "success",
@@ -37,8 +60,8 @@ pub fn manage(_host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<
     }
 }
 
-fn list_lines(data_dir: &Path) -> Value {
-    let denials = approvals::list_denials(data_dir);
+fn list_lines(data_dir: &Path, account: Option<&str>) -> Value {
+    let denials = approvals::list_denials(data_dir, account);
     if denials.is_empty() {
         // The source's own empty sentence (cli-main.ts L605).
         return json!({ "lines": [screen_line("info", "No recent auto-review denials.")] });

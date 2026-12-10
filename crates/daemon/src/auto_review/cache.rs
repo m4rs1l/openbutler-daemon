@@ -1,9 +1,11 @@
 //! The reviewer's short memory: the same call, asked twice, is answered once.
 //!
 //! A turn that lists a directory ten times should not pay for ten reviews. The
-//! key is the call's fingerprint (tool, canonical input, workspace) — the same
-//! identity the approval store uses — so only an *identical* call is reused;
-//! nothing is inferred from similarity.
+//! key is the call's fingerprint (tool, canonical input, workspace) scoped by
+//! the account that owns the call — the same identity the approval store
+//! uses — so only an *identical* call from the *same account* is reused;
+//! nothing is inferred from similarity, and a verdict reached in one
+//! account's transcript never answers for another's.
 //!
 //! Only definitive answers are kept: an `Allow` or a `Deny`. An escalation is
 //! never cached, because it means "a human has to decide", and asking the same
@@ -24,6 +26,12 @@ pub const DEFAULT_CAPACITY: usize = 256;
 struct Entry {
     answer: Answer,
     at: Instant,
+}
+
+/// The cache key: account first, so a verdict can never cross from
+/// one account's turn into another's identical call.
+fn scoped_key(account_id: &str, fingerprint: &str) -> String {
+    format!("{account_id}\0{fingerprint}")
 }
 
 struct Inner {
@@ -56,26 +64,30 @@ impl Cache {
         }
     }
 
-    /// The verdict for this fingerprint, if one is still fresh.
-    pub fn get(&self, fingerprint: &str) -> Option<Answer> {
+    /// The verdict for this fingerprint under this account, if one is
+    /// still fresh.
+    pub fn get(&self, account_id: &str, fingerprint: &str) -> Option<Answer> {
+        let key = scoped_key(account_id, fingerprint);
         let mut inner = self.lock();
-        let entry = inner.entries.get(fingerprint)?;
+        let entry = inner.entries.get(&key)?;
         if entry.at.elapsed() >= self.ttl {
-            inner.entries.remove(fingerprint);
-            inner.order.retain(|key| key != fingerprint);
+            inner.entries.remove(&key);
+            inner.order.retain(|existing| existing != &key);
             return None;
         }
         Some(entry.answer.clone())
     }
 
-    /// Remembers a definitive verdict. An escalation is dropped on the floor.
-    pub fn put(&self, fingerprint: &str, answer: Answer) {
+    /// Remembers a definitive verdict under its account. An
+    /// escalation is dropped on the floor.
+    pub fn put(&self, account_id: &str, fingerprint: &str, answer: Answer) {
         if answer == Answer::Escalate {
             return;
         }
+        let key = scoped_key(account_id, fingerprint);
         let mut inner = self.lock();
-        if inner.entries.contains_key(fingerprint) {
-            inner.order.retain(|key| key != fingerprint);
+        if inner.entries.contains_key(&key) {
+            inner.order.retain(|existing| existing != &key);
         }
         while inner.entries.len() >= self.capacity {
             let Some(oldest) = inner.order.pop_front() else {
@@ -83,9 +95,9 @@ impl Cache {
             };
             inner.entries.remove(&oldest);
         }
-        inner.order.push_back(fingerprint.to_owned());
+        inner.order.push_back(key.clone());
         inner.entries.insert(
-            fingerprint.to_owned(),
+            key,
             Entry {
                 answer,
                 at: Instant::now(),
@@ -125,38 +137,50 @@ mod tests {
     #[test]
     fn a_verdict_is_reused_until_it_expires() {
         let cache = Cache::with_limits(Duration::from_millis(60), 8);
-        cache.put("fp", allow());
-        assert_eq!(cache.get("fp"), Some(allow()));
+        cache.put("acct", "fp", allow());
+        assert_eq!(cache.get("acct", "fp"), Some(allow()));
         std::thread::sleep(Duration::from_millis(90));
-        assert_eq!(cache.get("fp"), None, "an expired verdict is not reusable");
+        assert_eq!(
+            cache.get("acct", "fp"),
+            None,
+            "an expired verdict is not reusable"
+        );
     }
 
     #[test]
     fn an_escalation_is_never_remembered() {
         let cache = Cache::with_limits(Duration::from_secs(60), 8);
-        cache.put("fp", Answer::Escalate);
-        assert_eq!(cache.get("fp"), None);
+        cache.put("acct", "fp", Answer::Escalate);
+        assert_eq!(cache.get("acct", "fp"), None);
     }
 
     #[test]
     fn the_oldest_verdict_falls_out_at_capacity() {
         let cache = Cache::with_limits(Duration::from_secs(60), 2);
-        cache.put("a", allow());
-        cache.put("b", deny());
-        cache.put("c", allow());
-        assert_eq!(cache.get("a"), None, "the oldest is evicted");
-        assert_eq!(cache.get("b"), Some(deny()));
-        assert_eq!(cache.get("c"), Some(allow()));
+        cache.put("acct", "a", allow());
+        cache.put("acct", "b", deny());
+        cache.put("acct", "c", allow());
+        assert_eq!(cache.get("acct", "a"), None, "the oldest is evicted");
+        assert_eq!(cache.get("acct", "b"), Some(deny()));
+        assert_eq!(cache.get("acct", "c"), Some(allow()));
     }
 
     #[test]
     fn rewriting_a_key_keeps_one_entry() {
         let cache = Cache::with_limits(Duration::from_secs(60), 2);
-        cache.put("a", allow());
-        cache.put("a", deny());
-        assert_eq!(cache.get("a"), Some(deny()));
+        cache.put("acct", "a", allow());
+        cache.put("acct", "a", deny());
+        assert_eq!(cache.get("acct", "a"), Some(deny()));
         // The rewrite must not have left a second slot occupied.
-        cache.put("b", allow());
-        assert_eq!(cache.get("b"), Some(allow()));
+        cache.put("acct", "b", allow());
+        assert_eq!(cache.get("acct", "b"), Some(allow()));
+    }
+
+    #[test]
+    fn a_verdict_never_crosses_accounts() {
+        let cache = Cache::with_limits(Duration::from_secs(60), 8);
+        cache.put("alice", "fp", allow());
+        assert_eq!(cache.get("bob", "fp"), None);
+        assert_eq!(cache.get("alice", "fp"), Some(allow()));
     }
 }

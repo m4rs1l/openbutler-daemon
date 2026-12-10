@@ -791,6 +791,7 @@ impl TurnRunner {
                                                         if crate::auto_review::approvals::consume_approval(
                                                 &self.data_root,
                                                 &fingerprint,
+                                                &context.account_id,
                                             ) {
                                                 Some(crate::auto_review::reviewer::Answer::Allow)
                                             } else if let Some(answer) =
@@ -837,6 +838,9 @@ impl TurnRunner {
                                                             reason: reason.clone(),
                                                             denied_at_ms: Utc::now()
                                                                 .timestamp_millis(),
+                                                            user_id: context
+                                                                .account_id
+                                                                .clone(),
                                                         },
                                                     );
                                                 push_notice(
@@ -1083,7 +1087,10 @@ impl TurnRunner {
                 continue;
             };
             let context = context.with_stop(Some(Arc::clone(&self.stop)));
-            let context = context.with_origin(origin).with_local_ok(local_ok);
+            let context = context
+                .with_account(owner.clone())
+                .with_origin(origin)
+                .with_local_ok(local_ok);
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
                 continue;
             };
@@ -1097,10 +1104,14 @@ impl TurnRunner {
             );
             // The loop lifts a waiting marker exactly once; a call carrying one
             // is not reviewed again here.
-            if crate::auto_review::approvals::has_approval(&self.data_root, &fingerprint) {
+            if crate::auto_review::approvals::has_approval(
+                &self.data_root,
+                &fingerprint,
+                &context.account_id,
+            ) {
                 continue;
             }
-            if let Some(answer) = host.review_cache().get(&fingerprint) {
+            if let Some(answer) = host.review_cache().get(&context.account_id, &fingerprint) {
                 answers[index] = Some(answer);
                 continue;
             }
@@ -1130,8 +1141,9 @@ impl TurnRunner {
             .review_step_call(request, state, &pending, "review")
             .await;
         if let Some(step) = step {
-            for ((index, _, _, fingerprint), answer) in pending.iter().zip(step) {
-                host.review_cache().put(fingerprint, answer.clone());
+            for ((index, _, context, fingerprint), answer) in pending.iter().zip(step) {
+                host.review_cache()
+                    .put(&context.account_id, fingerprint, answer.clone());
                 answers[*index] = Some(answer);
             }
         }
@@ -1235,9 +1247,10 @@ impl TurnRunner {
         fingerprint: &str,
     ) -> Option<crate::auto_review::reviewer::Answer> {
         let host = self.host.upgrade()?;
-        // The same call, asked twice, is answered once: only an identical
-        // fingerprint is reused, and an escalation is never cached.
-        if let Some(answer) = host.review_cache().get(fingerprint) {
+        // The same call, asked twice by the same account, is answered
+        // once: only an identical fingerprint under the same owner is
+        // reused, and an escalation is never cached.
+        if let Some(answer) = host.review_cache().get(&context.account_id, fingerprint) {
             return Some(answer);
         }
         let (model, timeout) = {
@@ -1290,7 +1303,8 @@ impl TurnRunner {
             gap,
         )
         .await;
-        host.review_cache().put(fingerprint, answer.clone());
+        host.review_cache()
+            .put(&context.account_id, fingerprint, answer.clone());
         Some(answer)
     }
 

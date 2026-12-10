@@ -36,6 +36,12 @@ pub struct Denial {
     pub workspace: String,
     pub reason: String,
     pub denied_at_ms: i64,
+    /// The account whose session was denied; empty for the machine's
+    /// own (ownerless) calls and for pre-account legacy rows. The
+    /// denial belongs to this account: only it (or an unrestricted
+    /// caller) sees it, and an issued approval is stamped with it.
+    #[serde(default)]
+    pub user_id: String,
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -105,39 +111,48 @@ pub fn record_denial(data_dir: &Path, denial: Denial) -> Result<(), String> {
     crate::store::review::record_denial(data_dir, &denial)
 }
 
-/// The remembered denials, oldest first.
-pub fn list_denials(data_dir: &Path) -> Vec<Denial> {
+/// The remembered denials, oldest first, scoped to `account` when
+/// given (`None` is the unrestricted machine/admin view).
+pub fn list_denials(data_dir: &Path, account: Option<&str>) -> Vec<Denial> {
     import_denials_once(data_dir);
-    crate::store::review::list_denials(data_dir)
+    crate::store::review::list_denials(data_dir, account)
 }
 
-/// Marks the denial at `index` (1-based, as the list prints it) approved once.
-/// Returns the denial so the caller can say what was approved.
-pub fn approve_denial(data_dir: &Path, index: usize) -> Result<Denial, String> {
+/// Marks the denial at `index` (1-based in the caller's scoped list,
+/// as the list prints it) approved once. The marker is stamped with
+/// the denial owner's account, whoever approves it. Returns the
+/// denial so the caller can say what was approved.
+pub fn approve_denial(
+    data_dir: &Path,
+    index: usize,
+    account: Option<&str>,
+) -> Result<Denial, String> {
     import_denials_once(data_dir);
     let offset = i64::try_from(index.saturating_sub(1)).unwrap_or(i64::MAX);
-    let Some(denial) = crate::store::review::denial_at(data_dir, offset)? else {
+    let Some(denial) = crate::store::review::denial_at(data_dir, offset, account)? else {
         return Err(format!(
             "There is no denial {index}. List them with `openbutler approve`."
         ));
     };
     import_approvals_once(data_dir);
-    crate::store::review::mark_approval(data_dir, &denial.fingerprint)?;
+    crate::store::review::mark_approval(data_dir, &denial.fingerprint, &denial.user_id)?;
     Ok(denial)
 }
 
-/// Takes the marker for this fingerprint, if one is waiting: the call may run
-/// this once, and the next attempt needs a fresh approval.
-pub fn consume_approval(data_dir: &Path, fingerprint: &str) -> bool {
+/// Takes the marker for this fingerprint and account, if one is
+/// waiting: the call may run this once, and the next attempt needs a
+/// fresh approval. Another account's marker never answers here.
+pub fn consume_approval(data_dir: &Path, fingerprint: &str, user_id: &str) -> bool {
     import_approvals_once(data_dir);
-    crate::store::review::consume_approval(data_dir, fingerprint)
+    crate::store::review::consume_approval(data_dir, fingerprint, user_id)
 }
 
-/// Whether a marker is waiting for this fingerprint, without taking it: the
-/// step review skips a call whose marker the loop will lift exactly once.
-pub fn has_approval(data_dir: &Path, fingerprint: &str) -> bool {
+/// Whether a marker is waiting for this fingerprint and account,
+/// without taking it: the step review skips a call whose marker the
+/// loop will lift exactly once.
+pub fn has_approval(data_dir: &Path, fingerprint: &str, user_id: &str) -> bool {
     import_approvals_once(data_dir);
-    crate::store::review::has_approval(data_dir, fingerprint)
+    crate::store::review::has_approval(data_dir, fingerprint, user_id)
 }
 
 /// One legacy document per store: parsed with the version check, landed
@@ -205,7 +220,8 @@ fn retire(path: &Path) {
 #[cfg(test)]
 mod tests {
     use super::{
-        Denial, approve_denial, consume_approval, fingerprint, list_denials, record_denial,
+        Denial, approve_denial, consume_approval, fingerprint, has_approval, list_denials,
+        record_denial,
     };
     use serde_json::json;
 
@@ -228,6 +244,7 @@ mod tests {
             workspace: "/w".to_owned(),
             reason: "the target was chosen by the agent".to_owned(),
             denied_at_ms: 1_700_000_000_000,
+            user_id: String::new(),
         }
     }
 
@@ -246,20 +263,20 @@ mod tests {
         let dir = dir("once");
         let entry = denial("execute_command", "echo batch-ok");
         record_denial(&dir, entry.clone()).unwrap();
-        assert_eq!(list_denials(&dir), vec![entry.clone()]);
+        assert_eq!(list_denials(&dir, None), vec![entry.clone()]);
 
-        let approved = approve_denial(&dir, 1).unwrap();
+        let approved = approve_denial(&dir, 1, None).unwrap();
         assert_eq!(approved.fingerprint, entry.fingerprint);
         // One marker, one use.
-        assert!(consume_approval(&dir, &entry.fingerprint));
-        assert!(!consume_approval(&dir, &entry.fingerprint));
+        assert!(consume_approval(&dir, &entry.fingerprint, ""));
+        assert!(!consume_approval(&dir, &entry.fingerprint, ""));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]
     fn approving_a_missing_row_is_refused_with_the_remedy() {
         let dir = dir("missing");
-        let error = approve_denial(&dir, 1).unwrap_err();
+        let error = approve_denial(&dir, 1, None).unwrap_err();
         assert!(error.contains("openbutler approve"), "{error}");
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -271,7 +288,7 @@ mod tests {
         let dir = dir("db-denials");
         record_denial(&dir, denial("execute_command", "echo x")).unwrap();
         assert!(!dir.join("auto-review-denials.json").exists());
-        assert_eq!(list_denials(&dir).len(), 1, "the denial is a row now");
+        assert_eq!(list_denials(&dir, None).len(), 1, "the denial is a row now");
     }
 
     /// A legacy denials document imports once on read: rows land, the file
@@ -287,7 +304,7 @@ mod tests {
         )
         .unwrap();
 
-        assert_eq!(list_denials(&dir), vec![entry.clone()]);
+        assert_eq!(list_denials(&dir, None), vec![entry.clone()]);
         assert!(!dir.join("auto-review-denials.json").exists());
         assert!(dir.join("auto-review-denials.migrated").exists());
     }
@@ -298,8 +315,31 @@ mod tests {
     fn a_corrupt_file_is_moved_aside_not_trusted() {
         let dir = dir("corrupt");
         std::fs::write(dir.join("auto-review-denials.json"), "[]\n").unwrap();
-        assert!(list_denials(&dir).is_empty());
+        assert!(list_denials(&dir, None).is_empty());
         assert!(dir.join("auto-review-denials.corrupt").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Account scope: B's scoped list never names A's denial, B cannot
+    /// approve it by index, and a marker issued for A is consumable
+    /// only under A — the unrestricted view still sees and lifts it.
+    #[test]
+    fn a_denial_belongs_to_its_account() {
+        let dir = dir("account-scope");
+        let mut entry = denial("execute_command", "echo batch-ok");
+        entry.user_id = "usr-A".to_owned();
+        record_denial(&dir, entry.clone()).unwrap();
+
+        assert!(list_denials(&dir, Some("usr-B")).is_empty());
+        assert!(approve_denial(&dir, 1, Some("usr-B")).is_err());
+        assert!(!consume_approval(&dir, &entry.fingerprint, "usr-B"));
+
+        let approved = approve_denial(&dir, 1, None).unwrap();
+        assert_eq!(approved.user_id, "usr-A");
+        assert!(!has_approval(&dir, &entry.fingerprint, "usr-B"));
+        assert!(!consume_approval(&dir, &entry.fingerprint, "usr-B"));
+        assert!(consume_approval(&dir, &entry.fingerprint, "usr-A"));
+        assert!(!consume_approval(&dir, &entry.fingerprint, "usr-A"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

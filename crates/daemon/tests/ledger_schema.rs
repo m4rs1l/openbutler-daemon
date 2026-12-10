@@ -273,3 +273,68 @@ fn a_database_stamped_at_the_previous_version_gains_the_workspaces_table() {
         "an upgraded file must gain the workspaces table"
     );
 }
+
+#[test]
+fn a_v16_database_gains_account_scoped_review_rows() {
+    // v17: denials gain user_id; approvals rebuild from
+    // PRIMARY KEY(fingerprint) to (fingerprint, user_id) with legacy
+    // markers preserved under the empty (machine) account.
+    let root = temp_data_dir("schema-review-scope-upgrade");
+    let path = root.join("openbutler.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE openbutler_denials (
+                    id INTEGER PRIMARY KEY,
+                    fingerprint TEXT NOT NULL,
+                    tool TEXT NOT NULL,
+                    input_preview TEXT NOT NULL,
+                    workspace TEXT NOT NULL,
+                    reason TEXT NOT NULL,
+                    denied_at_ms INTEGER NOT NULL
+                );
+                CREATE TABLE openbutler_approvals (fingerprint TEXT PRIMARY KEY);
+                INSERT INTO openbutler_denials
+                    (fingerprint, tool, input_preview, workspace, reason, denied_at_ms)
+                VALUES ('fp1', 'execute_command', 'echo x', '/w', 'no', 1000);
+                INSERT INTO openbutler_approvals (fingerprint) VALUES ('fp1');
+                PRAGMA user_version = 16;",
+            )
+            .unwrap();
+        assert!(!has_column(&connection, "openbutler_denials", "user_id"));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert!(
+        has_column(&connection, "openbutler_denials", "user_id"),
+        "denials gain the owner column"
+    );
+    assert!(
+        has_column(&connection, "openbutler_approvals", "user_id"),
+        "approvals gain the owner column"
+    );
+    let denial_user: String = connection
+        .query_row("SELECT user_id FROM openbutler_denials", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(denial_user, "", "a legacy denial is ownerless");
+    let marker_user: String = connection
+        .query_row("SELECT user_id FROM openbutler_approvals", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(
+        marker_user, "",
+        "a legacy marker stays consumable by the machine account"
+    );
+    // The rebuilt key admits the same fingerprint under two accounts.
+    connection
+        .execute(
+            "INSERT INTO openbutler_approvals (fingerprint, user_id) VALUES ('fp1', 'usr-A')",
+            [],
+        )
+        .unwrap();
+}
