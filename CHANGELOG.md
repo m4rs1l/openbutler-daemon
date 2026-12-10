@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The origin executor ships: `openbutler executor start | status | stop`
+  runs a background serve on the machine that holds the workspace, dials
+  the daemon outbound (local pipe or the registered remote target),
+  authenticates with the stored device session, subscribes as the
+  workspace's origin, and runs offered shell jobs through the local tool
+  path - native wrap, process group, self-protected refusals, bounded
+  output frames, cancel kills the tree, and one terminal `job.result`
+  per job. An e2e test drives the shipped binary with a scripted fake
+  daemon.
+
 ### Changed
 
 - The license moves from MIT to the Apache License, Version 2.0: `LICENSE`

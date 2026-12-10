@@ -69,8 +69,8 @@ one). The suite carries the memory budget as an executable constraint: an
 idle daemon must stay under 32 MiB. Every behavioural change lands with a
 test that fails without it - see CONTRIBUTING.md, including the DCO
 sign-off. The remote executor contract (`job.*` wire frames and origin
-routing) ships in this repository; the origin-side runner lands with
-faz 8b.
+routing) and the origin-side runner (`openbutler executor start`) both
+ship in this repository.
 
 | Tier | Platform | Artefacts | Autostart |
 |---|---|---|---|
