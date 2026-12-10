@@ -16,6 +16,7 @@ fn main() -> ExitCode {
     match args.next().as_deref() {
         Some("run") => run(&mut args),
         Some("supervise") => supervise(),
+        Some("executor") => executor(&mut args),
         _ => {
             println!(
                 "openbutlerd {} (daemon) protocol v{}",
@@ -24,6 +25,57 @@ fn main() -> ExitCode {
             );
             ExitCode::SUCCESS
         }
+    }
+}
+
+/// `openbutlerd executor` — the origin executor's hidden entry (faz8b):
+/// the default mode parks the serve (task1), `--status` and
+/// `--shutdown` answer the CLI's relayed lifecycle verbs. The data
+/// directory comes from the same `OPENBUTLER_DATA_DIR` every other
+/// entry reads; the CLI sets it on the child.
+fn executor(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
+    let data_dir = config::data_dir();
+    let mut mode = "serve";
+    for arg in args {
+        match arg.as_str() {
+            "--status" => mode = "status",
+            "--shutdown" => mode = "shutdown",
+            other => {
+                eprintln!("openbutlerd executor: unknown argument `{other}`");
+                return ExitCode::FAILURE;
+            }
+        }
+    }
+    match mode {
+        "status" => {
+            let status = openbutler_daemon::executor::status(&data_dir);
+            println!("{}", status.sentence());
+            match status {
+                openbutler_daemon::executor::LifecycleStatus::Running(_) => ExitCode::SUCCESS,
+                openbutler_daemon::executor::LifecycleStatus::Stopped => ExitCode::from(2),
+            }
+        }
+        "shutdown" => match openbutler_daemon::executor::shutdown(&data_dir) {
+            Ok(openbutler_daemon::executor::LifecycleStatus::Running(pid)) => {
+                println!("Origin executor stopped (pid {pid}).");
+                ExitCode::SUCCESS
+            }
+            Ok(openbutler_daemon::executor::LifecycleStatus::Stopped) => {
+                println!("Background executor is not running.");
+                ExitCode::from(2)
+            }
+            Err(message) => {
+                eprintln!("openbutlerd: {message}");
+                ExitCode::FAILURE
+            }
+        },
+        _ => match openbutler_daemon::executor::serve(&data_dir) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(message) => {
+                eprintln!("openbutlerd: {message}");
+                ExitCode::FAILURE
+            }
+        },
     }
 }
 
