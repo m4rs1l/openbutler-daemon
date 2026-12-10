@@ -91,6 +91,8 @@ impl ToolBackend for RemoteExecutorBackend {
             input: context.input.clone(),
             cwd: None,
             workspace_root: context.workspace_root.display().to_string(),
+            account: context.account_id.clone(),
+            session_id: context.session_id.clone(),
         };
         Box::pin(async move {
             let value = serde_json::to_value(&request).ok()?;
@@ -230,6 +232,12 @@ impl ToolBackend for RemoteExecutorBackend {
                 }
             }
             match outcome {
+                // A non-shell tool's own result value travels home
+                // verbatim; the shell reconstruction below is only
+                // for origins that streamed chunks without one.
+                Some(outcome) if outcome.result.is_some() => {
+                    outcome.result.map(|boxed| *boxed).unwrap_or(Value::Null)
+                }
                 Some(result) => {
                     let status = match result.state.as_str() {
                         "finished" if result.exit_code == Some(0) => "completed",

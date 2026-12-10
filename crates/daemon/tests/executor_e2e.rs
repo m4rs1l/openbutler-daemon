@@ -13,7 +13,9 @@ use std::time::{Duration, Instant};
 use common::{temp_data_dir, write_credential};
 use openbutler_daemon::executor::{self, LifecycleStatus};
 use openbutler_protocol::envelope::DaemonRequest;
-use openbutler_protocol::job::{JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobOffer, JobOutput, JobResult};
+use openbutler_protocol::job::{
+    JOB_CLASSIFY, JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobOffer, JobOutput, JobResult,
+};
 use serde_json::json;
 
 const TOKEN: &str = "synthetic-session-token";
@@ -55,6 +57,7 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
         std::env::temp_dir().join(format!("ob-test-executor-e2e-ws-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&workspace);
     std::fs::create_dir_all(&workspace).expect("workspace");
+    std::fs::write(workspace.join("hello.txt"), "hello from origin\n").expect("hello file");
 
     let origin_id = openbutler_daemon::config::machine_id(&dir);
     let endpoint = openbutler_daemon::server::socket::endpoint_for(&dir);
@@ -74,6 +77,35 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
             let _ = bound_tx.send(());
             let mut door = common::wait_connected(listener).await;
             common::handshake(&mut door, TOKEN, &origin_id).await;
+
+            // The classify probe first: the shipped serve answers it
+            // from its own catalog scope hooks (inside the workspace).
+            let mut probe = DaemonRequest::new("probe-e2e-1", JOB_CLASSIFY);
+            probe.payload = json!({
+                "tool": "execute_command",
+                "input": { "command": "echo classify-me" },
+                "workspaceRoot": workspace_for_fake.display().to_string(),
+                "account": "usr-TEST000001",
+                "sessionId": "ses-TEST000001",
+            })
+            .as_object()
+            .expect("probe object")
+            .clone();
+            let mut probe_bytes = serde_json::to_vec(&probe).expect("probe encodes");
+            probe_bytes.push(b'\n');
+            door.send_frame(&probe_bytes).await;
+            let answer_frame = tokio::time::timeout(Duration::from_secs(15), door.recv_frame())
+                .await
+                .expect("the classify probe answers while the serve runs")
+                .expect("the door stays open");
+            let answer: DaemonRequest =
+                serde_json::from_slice(&answer_frame).expect("answer frame parses");
+            assert_eq!(answer.id, "probe-e2e-1", "the answer echoes the probe id");
+            assert_eq!(answer.action, JOB_CLASSIFY);
+            assert_eq!(
+                answer.payload["scope"], "workspace",
+                "inside classifies inside"
+            );
 
             let offer = JobOffer {
                 job_id: "job-e2e-ship".to_owned(),
@@ -115,6 +147,58 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
                     other => panic!("unexpected frame from the serve: {other}"),
                 }
             };
+            // A second offer, a non-shell tool: the shipped serve
+            // dispatches it through its catalog and the tool's own
+            // result value rides the terminal frame.
+            let read_offer = JobOffer {
+                job_id: "job-e2e-read".to_owned(),
+                session_id: "ses-TEST000001".to_owned(),
+                seq: 0,
+                tool: "file_read".to_owned(),
+                input: json!({ "path": "hello.txt" }),
+                cwd: None,
+                workspace_root: workspace_for_fake.display().to_string(),
+                timeout_seconds: 15,
+                account: "usr-TEST000001".to_owned(),
+            };
+            let read_value = serde_json::to_value(&read_offer).expect("offer encodes");
+            let mut read_frame = DaemonRequest::new(&read_offer.job_id, JOB_OFFER);
+            read_frame.payload = read_value.as_object().expect("offer object").clone();
+            let mut read_bytes = serde_json::to_vec(&read_frame).expect("frame encodes");
+            read_bytes.push(b'\n');
+            door.send_frame(&read_bytes).await;
+            let read_result: JobResult = loop {
+                let frame = tokio::time::timeout(Duration::from_secs(15), door.recv_frame())
+                    .await
+                    .expect("the read job answers while the serve runs")
+                    .expect("the door stays open");
+                let request: DaemonRequest =
+                    serde_json::from_slice(&frame).expect("a frame parses");
+                match request.action.as_str() {
+                    // Shell-shaped chunking is silent here; only the
+                    // terminal frame carries this job's outcome.
+                    JOB_OUTPUT => {}
+                    JOB_RESULT => {
+                        break serde_json::from_value(serde_json::Value::Object(request.payload))
+                            .expect("a result frame");
+                    }
+                    other => panic!("unexpected frame from the serve: {other}"),
+                }
+            };
+            assert_eq!(
+                read_result.state, "finished",
+                "the read finishes: {read_result:?}"
+            );
+            let read_body = read_result.result.expect("the result value travels home");
+            assert_eq!(read_body["status"], "completed", "{read_body:?}");
+            assert!(
+                read_body["content"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("hello from origin"),
+                "the file content travels in the result value: {read_body:?}"
+            );
+
             // The door closes here: the serve's pump sees EOF and the
             // process exits cleanly.
             drop(door);

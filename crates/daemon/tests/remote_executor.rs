@@ -148,6 +148,7 @@ async fn a_remote_job_classifies_offers_and_completes() {
                 state: "finished".to_owned(),
                 exit_code: Some(0),
                 error: None,
+                result: None,
             })
             .expect("the waiter lives");
     });
@@ -178,6 +179,47 @@ async fn a_remote_job_classifies_offers_and_completes() {
     );
     fake.await.expect("the fake ran");
 
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A non-shell tool's result value travels home verbatim: when the
+/// origin's terminal frame carries a result body, the backend
+/// returns it instead of reconstructing a shell-shaped answer.
+#[tokio::test]
+async fn a_result_value_from_the_origin_returns_verbatim() {
+    let origin = "machine-verbatim-1";
+    let dir = temp_data_dir("remote-verbatim");
+    let (handle, mut rx) = remote_handle();
+    let fake_handle = handle.clone();
+
+    let fake = tokio::spawn(async move {
+        let offer = parse_frame(rx.recv().await.expect("offer"));
+        assert_eq!(offer.action, JOB_OFFER);
+        let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
+        let mut pending = fake_handle.pending.lock().unwrap();
+        let result = pending.remove(&job_id).expect("result lane registered");
+        result
+            .send(JobResult {
+                job_id,
+                state: "finished".to_owned(),
+                exit_code: Some(0),
+                error: None,
+                result: Some(Box::new(json!({
+                    "status": "completed",
+                    "path": "hello.txt",
+                    "content": "from the origin file",
+                }))),
+            })
+            .expect("the waiter lives");
+    });
+
+    let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
+    let outcome = backend.execute(&echo_tool(), context(&dir, origin)).await;
+    assert_eq!(outcome["content"], "from the origin file", "{outcome}");
+    assert_eq!(outcome["path"], "hello.txt", "{outcome}");
+
+    fake.await.expect("the fake ran");
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }

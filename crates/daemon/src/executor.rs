@@ -15,13 +15,18 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use openbutler_protocol::job::{
-    ClassifyAnswer, JOB_CANCEL, JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobOffer, JobOutput, JobResult,
+    ClassifyAnswer, ClassifyRequest, JOB_CANCEL, JOB_CLASSIFY, JOB_OFFER, JOB_OUTPUT, JOB_RESULT,
+    JobOffer, JobOutput, JobResult, ScopeAnswer,
 };
+use openbutler_protocol::session::ExecutionHost;
 use serde::Serialize;
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 
-use crate::tools::execute_command::{ExecuteEnvironment, execute_command};
+use crate::settings::ApprovalMode;
+use crate::tool_runtime::catalog::native_definition;
+use crate::tool_runtime::pipeline::ToolCallContext;
+use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 /// The pinned failure for a workspace whose origin never answers
 /// (spec: remote client executor, faz8a task 5) — produced at route
@@ -788,9 +793,24 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
                 let data_dir = data_dir.to_owned();
                 let out_tx = out_tx.clone();
                 let registry = Arc::clone(&registry);
-                tokio::task::spawn_blocking(move || {
-                    run_offered_job(offer, &data_dir, &out_tx, stop, &registry);
+                tokio::spawn(async move {
+                    run_offered_job(offer, &data_dir, &out_tx, stop, &registry).await;
                 });
+            }
+            JOB_CLASSIFY => {
+                // Scoped-mode routing probes here: the classification
+                // is computed where the files are, with this
+                // machine's own catalog scope hooks.
+                let probe_id = request.id.clone();
+                let Ok(probe) =
+                    serde_json::from_value::<ClassifyRequest>(Value::Object(request.payload))
+                else {
+                    continue;
+                };
+                let answer = classify_probe(&probe, data_dir);
+                if let Some(bytes) = classify_frame(&probe_id, answer) {
+                    let _ = out_tx.send(bytes).await;
+                }
             }
             JOB_CANCEL => {
                 // The sender names the job in the frame id (the daemon's
@@ -805,8 +825,7 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
                     stop.store(true, Ordering::SeqCst);
                 }
             }
-            // job.classify and friends arrive in faz8b task4; anything
-            // else must not kill the loop.
+            // Anything else must not kill the loop.
             _ => {}
         }
     }
@@ -815,12 +834,58 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
-/// One offered job on the origin: the local tool path runs the call
-/// (its shell, its wrap, its process group, its self-protected
-/// refusals), the captured output travels as bounded chunks, and this
-/// task alone sends the one terminal result - then deregisters, so a
-/// late cancel finds nothing to flip.
-fn run_offered_job(
+/// Answers one classify probe with this machine's own catalog scope
+/// hooks — classification is computed where the files are (spec).
+/// An unknown tool or an unbuildable context answers `Unknown`
+/// (fail closed: the gate asks).
+fn classify_probe(probe: &ClassifyRequest, data_dir: &Path) -> ScopeAnswer {
+    let root = std::fs::canonicalize(&probe.workspace_root)
+        .unwrap_or_else(|_| PathBuf::from(&probe.workspace_root));
+    let Some(definition) = native_definition(&probe.tool, &root, None) else {
+        return ScopeAnswer::Unknown;
+    };
+    let scratch = crate::config::session_scratch_root(&probe.account, &probe.session_id);
+    let Ok(context) = ToolCallContext::new(
+        probe.input.clone(),
+        ApprovalMode::Workspace,
+        root,
+        ExecutionHost::Client,
+        scratch,
+        data_dir.to_path_buf(),
+        probe.session_id.clone(),
+        None,
+    ) else {
+        return ScopeAnswer::Unknown;
+    };
+    let context = context.with_account(probe.account.clone());
+    match (definition.scope)(&context) {
+        WorkspaceScope::Workspace => ScopeAnswer::Workspace,
+        WorkspaceScope::Outside => ScopeAnswer::Outside,
+        WorkspaceScope::State => ScopeAnswer::State,
+        WorkspaceScope::Unknown => ScopeAnswer::Unknown,
+    }
+}
+
+/// The classify answer frame, id echoed from the probe it answers.
+fn classify_frame(id: &str, answer: ScopeAnswer) -> Option<Vec<u8>> {
+    let mut frame = openbutler_protocol::envelope::DaemonRequest::new(id, JOB_CLASSIFY);
+    frame.payload = serde_json::to_value(ClassifyAnswer { scope: answer })
+        .ok()?
+        .as_object()?
+        .clone();
+    let mut bytes = serde_json::to_vec(&frame).ok()?;
+    bytes.push(b'\n');
+    Some(bytes)
+}
+
+/// One offered job on the origin: the catalog tool path runs the
+/// call (its shell wrap, process group and self-protected refusals
+/// for `execute_command`; the tool's own local implementation for
+/// the rest), shell output travels as bounded chunks, the tool's
+/// result value rides the terminal frame, and this task alone
+/// sends that one terminal result — then deregisters, so a late
+/// cancel finds nothing to flip.
+async fn run_offered_job(
     offer: JobOffer,
     data_dir: &Path,
     out_tx: &mpsc::Sender<Vec<u8>>,
@@ -831,26 +896,47 @@ fn run_offered_job(
     // machine validates it where the files are. A root that does not
     // exist here never reaches a process.
     let value = match std::fs::canonicalize(&offer.workspace_root) {
-        Ok(root) if root.is_dir() => {
-            let env = ExecuteEnvironment {
-                workspace_root: root,
-                scratch_root: crate::config::session_scratch_root(
-                    &offer.account,
-                    &offer.session_id,
-                ),
-                command_shell: None,
-                session_id: Some(offer.session_id.clone()),
-                data_dir: data_dir.to_path_buf(),
-                stop: Some(stop),
-            };
-            let target = offer.cwd.as_deref().map(PathBuf::from);
-            execute_command(
-                &offer.input,
-                &env,
-                target.as_deref(),
-                Some(offer.timeout_seconds),
-            )
-        }
+        Ok(root) if root.is_dir() => match native_definition(&offer.tool, &root, None) {
+            Some(definition) => {
+                let scratch =
+                    crate::config::session_scratch_root(&offer.account, &offer.session_id);
+                // The offer's cwd rides inside the tool input (the
+                // catalog resolves its target from there).
+                let mut input = offer.input.clone();
+                if let Some(cwd) = &offer.cwd
+                    && input.get("cwd").is_none()
+                    && let Some(object) = input.as_object_mut()
+                {
+                    object.insert("cwd".to_owned(), Value::String(cwd.clone()));
+                }
+                match ToolCallContext::new(
+                    input,
+                    ApprovalMode::Workspace,
+                    root,
+                    ExecutionHost::Client,
+                    scratch,
+                    data_dir.to_path_buf(),
+                    offer.session_id.clone(),
+                    None,
+                ) {
+                    Ok(mut context) => {
+                        context.timeout_seconds = offer.timeout_seconds;
+                        let context = context
+                            .with_account(offer.account.clone())
+                            .with_stop(Some(stop));
+                        (definition.execute)(&context).await
+                    }
+                    Err(message) => serde_json::json!({
+                        "status": "failed",
+                        "error": message,
+                    }),
+                }
+            }
+            None => serde_json::json!({
+                "status": "failed",
+                "error": format!("unknown tool `{}`", offer.tool),
+            }),
+        },
         _ => serde_json::json!({
             "status": "failed",
             "error": "The offered workspace does not exist on this machine.",
@@ -870,7 +956,7 @@ fn run_offered_job(
             let Some(frame) = job_frame(JOB_OUTPUT, &output) else {
                 break;
             };
-            if out_tx.blocking_send(frame).is_err() {
+            if out_tx.send(frame).await.is_err() {
                 registry
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -897,9 +983,10 @@ fn run_offered_job(
             .get("error")
             .and_then(Value::as_str)
             .map(str::to_owned),
+        result: Some(Box::new(value)),
     };
     if let Some(frame) = job_frame(JOB_RESULT, &result) {
-        let _ = out_tx.blocking_send(frame);
+        let _ = out_tx.send(frame).await;
     }
     registry
         .lock()
@@ -952,8 +1039,8 @@ mod tests {
     /// The offered root is declared by the daemon side; this machine
     /// validates it where the files are. A root that does not exist
     /// here answers failed without ever spawning.
-    #[test]
-    fn an_offered_workspace_that_does_not_exist_here_never_runs() {
+    #[tokio::test]
+    async fn an_offered_workspace_that_does_not_exist_here_never_runs() {
         let (tx, mut rx) = mpsc::channel(4);
         let stop = Arc::new(AtomicBool::new(false));
         let registry: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>> =
@@ -973,7 +1060,7 @@ mod tests {
             timeout_seconds: 5,
             account: "usr-TEST000001".to_owned(),
         };
-        run_offered_job(offer, &std::env::temp_dir(), &tx, stop, &registry);
+        run_offered_job(offer, &std::env::temp_dir(), &tx, stop, &registry).await;
         let frame = rx.try_recv().expect("the terminal result frame");
         let request: openbutler_protocol::envelope::DaemonRequest =
             serde_json::from_slice(frame.trim_ascii()).expect("frame parses");
@@ -981,5 +1068,62 @@ mod tests {
         assert_eq!(request.payload["state"], "failed");
         let error = request.payload["error"].as_str().expect("error text");
         assert!(error.contains("does not exist"), "error: {error}");
+    }
+
+    /// Classification is computed where the files are: the catalog
+    /// scope hooks over this machine's own roots answer inside,
+    /// outside, and unknown for an unlisted tool.
+    #[test]
+    fn classify_probe_answers_from_the_local_catalog() {
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_nanos();
+        let root = std::env::temp_dir().join(format!(
+            "ob-executor-classify-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&root).expect("root");
+        let data = std::env::temp_dir().join(format!(
+            "ob-executor-classify-data-{}-{stamp}",
+            std::process::id()
+        ));
+        std::fs::create_dir_all(&data).expect("data dir");
+        let probe = |tool: &str, input: Value| ClassifyRequest {
+            tool: tool.to_owned(),
+            input,
+            cwd: None,
+            workspace_root: root.display().to_string(),
+            account: "usr-TEST000001".to_owned(),
+            session_id: "ses-TEST000001".to_owned(),
+        };
+
+        assert_eq!(
+            classify_probe(
+                &probe("file_read", serde_json::json!({ "path": "hello.txt" })),
+                &data
+            ),
+            ScopeAnswer::Workspace,
+            "an inside read classifies inside"
+        );
+        assert_eq!(
+            classify_probe(
+                &probe(
+                    "execute_command",
+                    serde_json::json!({ "command": "cat ../secret" })
+                ),
+                &data
+            ),
+            ScopeAnswer::Outside,
+            "an escaping shell call classifies outside"
+        );
+        assert_eq!(
+            classify_probe(&probe("no_such_tool", serde_json::json!({})), &data),
+            ScopeAnswer::Unknown,
+            "an unlisted tool never classifies inside"
+        );
+
+        let _ = std::fs::remove_dir_all(&root);
+        let _ = std::fs::remove_dir_all(&data);
     }
 }
