@@ -397,7 +397,10 @@ async fn an_oversized_inbound_frame_closes_the_executor_connection() {
     oversized.extend_from_slice(br#"{"version":2,"id":"big","action":"job.output","pad":""#);
     oversized.extend(std::iter::repeat_n(b'x', 33 * 1024 * 1024));
     oversized.extend_from_slice(b"\"}\n");
-    stream.write_all(&oversized).await.unwrap();
+    // The server refuses at the cap and closes while the rest of the
+    // frame is still in flight - a broken pipe here is the expected
+    // half of the behaviour, not a test failure.
+    let _ = stream.write_all(&oversized).await;
 
     // The peer observes the close; the slot is gone.
     use tokio::io::AsyncReadExt;

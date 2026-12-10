@@ -89,6 +89,19 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
         eprintln!("skipped: bwrap is not installed on this machine");
         return;
     }
+    // Installed is not runnable: runners that restrict unprivileged
+    // user namespaces (Ubuntu's apparmor userns confinement, nested
+    // containers) refuse bwrap outright. Probe once - an unrunnable
+    // bwrap proves nothing about the argv this test pins.
+    let probe = std::process::Command::new("bwrap")
+        .args(["--ro-bind", "/", "/", "true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status();
+    if !probe.is_ok_and(|status| status.success()) {
+        eprintln!("skipped: bwrap cannot run on this machine (user namespaces restricted)");
+        return;
+    }
     let workspace = std::env::temp_dir().join("bwrap-test-workspace");
     std::fs::create_dir_all(&workspace).expect("workspace");
     std::fs::write(workspace.join("visible.txt"), "here").expect("file");
