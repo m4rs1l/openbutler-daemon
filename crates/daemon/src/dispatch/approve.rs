@@ -9,7 +9,6 @@ use std::path::Path;
 
 use chrono::TimeZone;
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::payload::require_integer;
 use serde_json::{Value, json};
 
 use super::Host;
@@ -18,12 +17,9 @@ use crate::shape::{screen_line, section_line, table_lines};
 
 /// `auto_review.approve` — `{index?}` in, the finished screen out.
 pub fn manage(_host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let index = match request.payload.get("index") {
-        None | Some(Value::Null) => None,
-        value => {
-            Some(require_integer(value, "index", 1, 1_000).map_err(|error| error.to_string())?)
-        }
-    };
+    let payload: openbutler_protocol::payloads::integrations::AutoReviewApprovePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let index = payload.index;
     match index {
         None => Ok(list_lines(data_dir)),
         Some(index) => {

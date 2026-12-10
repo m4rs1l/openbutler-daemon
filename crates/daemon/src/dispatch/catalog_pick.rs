@@ -6,7 +6,6 @@
 //! workspace is bound.
 
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::payload::require_string;
 use serde_json::{Value, json};
 
 use super::Host;
@@ -44,8 +43,9 @@ fn unavailable(loading: bool) -> Value {
 /// One provider's models: `id`, display `name`, and the declared context and
 /// output limits where the catalog states them.
 pub fn list_models(host: &Host, request: &DaemonRequest) -> Result<Value, String> {
-    let provider_id = require_string(request.payload.get("provider"), "provider", 128)
-        .map_err(|error| error.to_string())?;
+    let payload: openbutler_protocol::payloads::integrations::CatalogListModelsPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let provider_id = payload.provider;
     let Some(catalog) = host.catalog().filter(|catalog| catalog.is_loaded()) else {
         return Err("the catalog is not available on this host yet.".to_owned());
     };

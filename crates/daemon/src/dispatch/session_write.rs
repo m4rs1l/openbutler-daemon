@@ -357,21 +357,6 @@ pub fn add_entry(
     Ok(())
 }
 
-fn require_variant(
-    request: &openbutler_protocol::DaemonRequest,
-    name: &str,
-    max_bytes: usize,
-) -> Result<String, String> {
-    let message = format!("{name} must be a non-empty string under {max_bytes} bytes.");
-    match request.get(name) {
-        Some(value) => match value.as_str() {
-            Some(text) if !text.is_empty() && text.len() <= max_bytes => Ok(text.to_owned()),
-            _ => Err(message),
-        },
-        None => Err(message),
-    }
-}
-
 /// `runtime.save-reasoning` — session-scoped by design; a repeat value
 /// writes nothing (the source's early return keeps `updatedAt` put).
 pub fn save_reasoning(
@@ -379,7 +364,9 @@ pub fn save_reasoning(
     state: &DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
-    let variant = require_variant(request, "variantId", 256)?;
+    let payload: openbutler_protocol::payloads::integrations::RuntimeSaveReasoningPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let variant = payload.variant_id;
     let id = state
         .current_session
         .as_deref()
@@ -405,10 +392,9 @@ pub fn save_show_reasoning(
     state: &DispatchState,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
-    let Some(Value::Bool(visible)) = request.get("visible") else {
-        return Err("visible must be a boolean.".to_owned());
-    };
-    let visible = *visible;
+    let payload: openbutler_protocol::payloads::integrations::RuntimeSaveShowReasoningPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let visible = payload.visible;
     let id = state
         .current_session
         .as_deref()
@@ -434,10 +420,12 @@ pub fn save_approval_mode(
     host: &Host,
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<(), String> {
-    let mode = match request.get("mode").and_then(Value::as_str) {
-        Some("workspace") => ApprovalMode::Workspace,
-        Some("auto-review") => ApprovalMode::AutoReview,
-        Some("full-access") => ApprovalMode::FullAccess,
+    let payload: openbutler_protocol::payloads::integrations::RuntimeSaveApprovalModePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let mode = match payload.mode.as_str() {
+        "workspace" => ApprovalMode::Workspace,
+        "auto-review" => ApprovalMode::AutoReview,
+        "full-access" => ApprovalMode::FullAccess,
         _ => {
             return Err("mode must be workspace, auto-review, or full-access.".to_owned());
         }

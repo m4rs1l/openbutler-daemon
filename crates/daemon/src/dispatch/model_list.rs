@@ -16,7 +16,6 @@
 use std::collections::BTreeSet;
 
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::payload::{require_integer, require_string};
 use serde_json::{Value, json};
 
 use super::Host;
@@ -25,8 +24,6 @@ use crate::shape::{screen_line, section_line, table_lines};
 
 /// Rows a run prints before asking for a narrower filter (source L89).
 const DEFAULT_LIMIT: u64 = 200;
-/// The source's `Number.isInteger` window for `--limit`.
-const MAX_LIMIT: u64 = 100_000;
 
 /// One row: the provider id, the model id and the display name.
 struct Row {
@@ -37,9 +34,11 @@ struct Row {
 
 /// Builds the answer. `Err` carries a client-visible sentence.
 pub fn list_tool_models(host: &Host, request: &DaemonRequest) -> Result<Value, String> {
-    let wanted_provider = optional_string(request, "provider", 128)?;
-    let filter = optional_string(request, "filter", 256)?;
-    let limit = optional_integer(request, "limit")?.unwrap_or(DEFAULT_LIMIT);
+    let payload: openbutler_protocol::payloads::integrations::CatalogListToolModelsPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let wanted_provider = payload.provider;
+    let filter = payload.filter;
+    let limit = payload.limit.unwrap_or(DEFAULT_LIMIT);
     let limit = if limit == 0 { DEFAULT_LIMIT } else { limit };
 
     // A host with no catalog in hand cannot answer; a download in flight is
@@ -168,26 +167,4 @@ fn configure_first() -> Value {
         "shown": 0,
         "limit": DEFAULT_LIMIT,
     })
-}
-
-fn optional_string(
-    request: &DaemonRequest,
-    key: &'static str,
-    max_bytes: usize,
-) -> Result<Option<String>, String> {
-    match request.payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        value => require_string(value, key, max_bytes)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-    }
-}
-
-fn optional_integer(request: &DaemonRequest, key: &'static str) -> Result<Option<u64>, String> {
-    match request.payload.get(key) {
-        None | Some(Value::Null) => Ok(None),
-        value => require_integer(value, key, 0, MAX_LIMIT)
-            .map(Some)
-            .map_err(|error| error.to_string()),
-    }
 }

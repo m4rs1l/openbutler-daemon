@@ -17,19 +17,19 @@ pub fn set_mode(
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
     // One message covers every rejected value, like the source
-    // check: no typeof branch, four accepted spellings.
-    let mode = request.get("mode").and_then(|value| value.as_str());
-    let canonical = match mode {
-        Some("workspace") => Some(crate::settings::ApprovalMode::Workspace),
-        Some("auto-review") => Some(crate::settings::ApprovalMode::AutoReview),
-        Some("full-access") => Some(crate::settings::ApprovalMode::FullAccess),
+    // check: no typeof branch, four accepted spellings. The typed
+    // parse owns the set; this match maps it to the store's type.
+    let payload: openbutler_protocol::payloads::integrations::PermissionsSetModePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let canonical = match payload.mode.as_str() {
         // The original v1 value migrates to the folder-scoped
         // default on the way into the store.
-        Some("ask") => Some(crate::settings::ApprovalMode::Workspace),
-        _ => None,
-    };
-    let Some(canonical) = canonical else {
-        return Err("mode must be workspace, auto-review, or full-access.".to_owned());
+        "workspace" | "ask" => crate::settings::ApprovalMode::Workspace,
+        "auto-review" => crate::settings::ApprovalMode::AutoReview,
+        "full-access" => crate::settings::ApprovalMode::FullAccess,
+        _ => {
+            return Err("mode must be workspace, auto-review, or full-access.".to_owned());
+        }
     };
     // `applyApprovalMode(mode, persist)`: load → mutate → save,
     // then push to the live runtimes — this build has no runtimes

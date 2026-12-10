@@ -32,7 +32,9 @@ pub fn manage(
     request: &openbutler_protocol::DaemonRequest,
     remote: bool,
 ) -> Result<Value, String> {
-    match request.payload.get("command").and_then(Value::as_str) {
+    let payload: openbutler_protocol::payloads::integrations::McpManagePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    match payload.command.as_deref() {
         None | Some("list") => list(data_dir),
         Some("add") | Some("remove") if remote => Err(REMOTE_REFUSAL.to_owned()),
         Some("add") => add(host, data_dir, &request.payload),

@@ -1352,12 +1352,12 @@ fn route(
             }
         },
         "workspace.acknowledge-root" => {
-            let id = request
-                .payload
-                .get("id")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
+            let payload: openbutler_protocol::payloads::integrations::WorkspaceAcknowledgeRootPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            let id = payload.id;
             let result = crate::WorkspaceStore::new(data_dir)
                 .acknowledge_root_warning(&id, state.user(), crate::auth::now_ms() as i64)
                 .map(|()| json!({ "id": id }))
@@ -2021,37 +2021,15 @@ fn emit_notification(
     state: &DispatchState,
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
-    use openbutler_protocol::notifications::{BODY_MAX, DEDUPE_KEY_MAX, TITLE_MAX};
-    let kind = require(request.payload.get("kind"), "kind", 64)?;
-    let title = require(request.payload.get("title"), "title", TITLE_MAX)?;
-    let body = match request.payload.get("body") {
-        Some(value) if !value.is_null() => require(Some(value), "body", BODY_MAX)?,
-        _ => String::new(),
-    };
-    let level = match request.payload.get("level") {
-        Some(value) if !value.is_null() => require(Some(value), "level", 16)?,
-        _ => "info".to_owned(),
-    };
-    let session = match request.payload.get("session") {
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(require(Some(value), "session", 64)?),
-        None => None,
-    };
-    let dedupe_key = match request.payload.get("dedupeKey") {
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(require(Some(value), "dedupeKey", DEDUPE_KEY_MAX)?),
-        None => None,
-    };
-    let extra = match request.payload.get("extra") {
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(
-            value
-                .as_object()
-                .ok_or_else(|| "extra must be an object.".to_owned())?
-                .clone(),
-        ),
-        None => None,
-    };
+    let payload: openbutler_protocol::payloads::integrations::NotificationsEmitPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let kind = payload.kind;
+    let title = payload.title;
+    let body = payload.body;
+    let level = payload.level;
+    let session = payload.session;
+    let dedupe_key = payload.dedupe_key;
+    let extra = payload.extra;
     let emit = crate::notifications::Emit {
         kind,
         level,
@@ -2082,24 +2060,13 @@ fn list_notifications(
     data_dir: &Path,
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
-    let limit = match request.payload.get("limit") {
-        Some(value) if !value.is_null() => value
-            .as_u64()
-            .ok_or_else(|| "limit must be a whole number.".to_owned())?
-            as usize,
-        _ => 20,
-    };
-    let unread_only = match request.payload.get("unreadOnly") {
-        Some(value) if value.is_boolean() => value.as_bool().unwrap_or(false),
-        Some(_) => return Err("unreadOnly must be true or false.".to_owned()),
-        None => false,
-    };
-    let kind = match request.payload.get("kind") {
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(require(Some(value), "kind", 64)?),
-        None => None,
-    };
-    let (rows, unread) = crate::notifications::list(data_dir, limit, unread_only, kind.as_deref());
+    let payload: openbutler_protocol::payloads::integrations::NotificationsListPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let limit = payload.limit;
+    let unread_only = payload.unread_only;
+    let kind = payload.kind;
+    let (rows, unread) =
+        crate::notifications::list(data_dir, limit as usize, unread_only, kind.as_deref());
     Ok(serde_json::json!({
         "notifications": rows,
         "unread": unread,
@@ -2113,22 +2080,10 @@ fn mark_notifications_read(
     data_dir: &Path,
     request: &DaemonRequest,
 ) -> Result<serde_json::Value, String> {
-    let all = match request.payload.get("all") {
-        Some(serde_json::Value::Bool(flag)) => *flag,
-        Some(_) => return Err("all must be true or false.".to_owned()),
-        None => false,
-    };
-    let id = match request.payload.get("notificationId") {
-        Some(value) if value.is_null() => None,
-        Some(value) => Some(require(Some(value), "notificationId", 64)?),
-        None => None,
-    };
-    if !all && id.is_none() {
-        return Err(
-            "pass notificationId to mark one notification, or all: true to mark the inbox read."
-                .to_owned(),
-        );
-    }
+    let payload: openbutler_protocol::payloads::integrations::NotificationsMarkReadPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let all = payload.all;
+    let id = payload.notification_id;
     let marked = crate::notifications::mark_read(data_dir, if all { None } else { id.as_deref() })?;
     Ok(serde_json::json!({ "marked": marked }))
 }
