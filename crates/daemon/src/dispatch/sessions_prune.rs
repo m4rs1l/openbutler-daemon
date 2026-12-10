@@ -29,7 +29,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
 
-use crate::ledger::{now_ms, parse_duration};
+use crate::ledger::now_ms;
 use crate::shape::{format_bytes, screen_line as line};
 use crate::state::{CUSTODIAN_SESSION_ID, is_session_id, record_path, sessions_directory};
 
@@ -47,20 +47,11 @@ struct Candidate {
 
 /// `sessions.prune`: `{olderThan: "30d", apply?: bool}`.
 pub fn prune(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let older = request
-        .get("olderThan")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let Some(milliseconds) = parse_duration(older) else {
-        return Err(format!(
-            "Invalid duration \"{older}\". Use a value like 30d, 12h, 90m, or 2w."
-        ));
-    };
-    let apply = match request.get("apply") {
-        None => false,
-        Some(Value::Bool(flag)) => *flag,
-        Some(_) => return Err("apply must be a boolean.".to_owned()),
-    };
+    let payload: openbutler_protocol::payloads::identity::SessionsPrunePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let older = payload.older_than;
+    let milliseconds = payload.milliseconds;
+    let apply = payload.apply;
 
     let cutoff_ms = now_ms().saturating_sub(milliseconds);
     let selection = select(data_dir, cutoff_ms)?;

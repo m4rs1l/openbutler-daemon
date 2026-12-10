@@ -12,7 +12,6 @@
 use std::path::Path;
 
 use openbutler_protocol::DaemonRequest;
-use openbutler_protocol::constants::{MAX_PASSWORD_LENGTH, MAX_USERNAME_LENGTH};
 use serde_json::{Value, json};
 
 use crate::auth::UserStore;
@@ -70,9 +69,11 @@ pub fn list(data_dir: &Path) -> Result<Value, String> {
 /// host is its admin whatever the payload asks for — an empty host needs
 /// someone who can manage it, and `create` enforces that rule.
 pub fn add(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
-    let password = super::require(request.get("password"), "password", MAX_PASSWORD_LENGTH * 4)?;
-    let role = super::require(request.get("role"), "role", 64)?;
+    let payload: openbutler_protocol::payloads::identity::UserAddPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let username = payload.username;
+    let password = payload.password;
+    let role = payload.role;
     let store = UserStore::new(data_dir);
     let (summary, role) = if store.is_empty().map_err(|error| error.to_string())? {
         (
@@ -103,7 +104,9 @@ pub fn add(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
 /// requester names itself through the connection, never the payload: a
 /// client cannot ask to remove someone else under another identity.
 pub fn remove(data_dir: &Path, request: &DaemonRequest, requester: &str) -> Result<Value, String> {
-    let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
+    let payload: openbutler_protocol::payloads::identity::UserRemovePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let username = payload.username;
     UserStore::new(data_dir)
         .remove(requester, &username)
         .map_err(|error| error.to_string())?;
@@ -121,8 +124,10 @@ pub fn passwd(
     request: &DaemonRequest,
     requester_user_id: &str,
 ) -> Result<Value, String> {
-    let current = super::require(request.get("current"), "current", MAX_PASSWORD_LENGTH * 4)?;
-    let next = super::require(request.get("next"), "next", MAX_PASSWORD_LENGTH * 4)?;
+    let payload: openbutler_protocol::payloads::identity::UserPasswdPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let current = payload.current;
+    let next = payload.next;
     UserStore::new(data_dir)
         .change_password(requester_user_id, &current, &next)
         .map_err(|error| error.to_string())?;
@@ -137,7 +142,9 @@ pub fn passwd(
 /// Signs an account off: sign-in stops and every device session it holds
 /// is revoked in the same call.
 pub fn disable(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
+    let payload: openbutler_protocol::payloads::identity::UserDisablePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let username = payload.username;
     UserStore::new(data_dir)
         .disable(&username)
         .map_err(|error| error.to_string())?;
@@ -150,7 +157,9 @@ pub fn disable(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String
 
 /// Signs a disabled account back in; the rows were kept.
 pub fn enable(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let username = super::require(request.get("username"), "username", MAX_USERNAME_LENGTH * 4)?;
+    let payload: openbutler_protocol::payloads::identity::UserEnablePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let username = payload.username;
     UserStore::new(data_dir)
         .enable(&username)
         .map_err(|error| error.to_string())?;

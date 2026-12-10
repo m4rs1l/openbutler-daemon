@@ -22,14 +22,8 @@ use serde_json::{Value, json};
 
 use super::Host;
 use crate::settings::schema::{ProviderSecrets, ProviderState};
-use crate::shape::{js_len, screen_line, table_lines};
+use crate::shape::{screen_line, table_lines};
 
-/// One key's size gate — anything longer is not a credential.
-const MAX_KEY_BYTES: usize = 8 * 1024;
-/// One call may carry this many keys (`askKeys` builds them one by one).
-const MAX_KEYS_PER_CALL: usize = 32;
-/// Provider ids are short slugs; the settings schema caps them at 128.
-const MAX_PROVIDER_BYTES: usize = 128;
 /// One row per configured provider, in `providerOrder` then id order —
 /// `describeProviderKeys`, with `…tail` display fragments.
 pub fn list(host: &Host) -> Result<Value, String> {
@@ -95,8 +89,10 @@ pub fn list(host: &Host) -> Result<Value, String> {
 /// Appends keys to a provider (`addProviderKeys`): trimmed, empties
 /// dropped, duplicates skipped, the entry created enabled when missing.
 pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let provider = super::require(request.get("provider"), "provider", MAX_PROVIDER_BYTES)?;
-    let keys = payload_keys(request)?;
+    let payload: openbutler_protocol::payloads::identity::KeysAddPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let provider = payload.provider;
+    let keys = payload.keys;
     classify(host, &provider)?;
     let normalized: Vec<String> = keys
         .into_iter()
@@ -227,7 +223,9 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
 
 /// Drops every key of a provider, keeping the entry (`removeProviderKeys`).
 pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let provider = super::require(request.get("provider"), "provider", MAX_PROVIDER_BYTES)?;
+    let payload: openbutler_protocol::payloads::identity::KeysRemovePayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let provider = payload.provider;
     classify(host, &provider)?;
     let loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
     // The roster is the mirror: hydrated from the store after the
@@ -313,32 +311,6 @@ fn catalog_ids(host: &Host) -> BTreeSet<String> {
         Some(catalog) if catalog.is_loaded() => catalog.list_provider_ids().into_iter().collect(),
         _ => BTreeSet::new(),
     }
-}
-
-/// The payload's `keys`: an array of strings, each under the key cap.
-fn payload_keys(request: &DaemonRequest) -> Result<Vec<String>, String> {
-    let Some(value) = request.get("keys") else {
-        return Err("keys must be an array of strings.".to_owned());
-    };
-    let Some(items) = value.as_array() else {
-        return Err("keys must be an array of strings.".to_owned());
-    };
-    if items.len() > MAX_KEYS_PER_CALL {
-        return Err(format!(
-            "keys must carry at most {MAX_KEYS_PER_CALL} entries."
-        ));
-    }
-    let mut keys = Vec::with_capacity(items.len());
-    for item in items {
-        let Some(text) = item.as_str() else {
-            return Err("keys must be an array of strings.".to_owned());
-        };
-        if js_len(text) > MAX_KEY_BYTES {
-            return Err("a key is longer than a credential can be.".to_owned());
-        }
-        keys.push(text.to_owned());
-    }
-    Ok(keys)
 }
 
 /// The last four characters — the source's `key.slice(-4)`.

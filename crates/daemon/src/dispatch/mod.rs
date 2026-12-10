@@ -767,12 +767,13 @@ fn route(
         "stop" => {
             // The source's `typeof` gate (daemon-host.ts L3192): any value
             // that is not a boolean is refused, null included; an absent
-            // flag is an ordinary stop.
-            let restarting = match request.payload.get("restart") {
-                None => false,
-                Some(serde_json::Value::Bool(flag)) => *flag,
-                Some(_) => return failure(request, "restart must be a boolean.".to_owned()),
-            };
+            // flag is an ordinary stop. The typed parse keeps the gate.
+            let payload: openbutler_protocol::payloads::identity::StopPayload =
+                match request.parse() {
+                    Ok(payload) => payload,
+                    Err(error) => return failure(request, error.to_string()),
+                };
+            let restarting = payload.restart;
             // The replacement comes up at this host's exit: it waits on
             // the start lock this host holds and boots the moment the
             // shutdown releases it. A failed spawn is a refusal, never a

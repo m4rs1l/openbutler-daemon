@@ -21,15 +21,14 @@ use crate::settings::schema::DaemonSettings;
 
 /// Saves or clears `daemon.listen` and answers the stored value.
 pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let listen = match request.get("listen") {
-        Some(Value::Null) => None,
-        Some(Value::String(text)) => {
-            parse_listen_target(text).map_err(|error| error.to_string())?;
-            Some(text.clone())
+    let payload: openbutler_protocol::payloads::identity::SetListenPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let listen = match payload.listen {
+        Some(text) => {
+            parse_listen_target(&text).map_err(|error| error.to_string())?;
+            Some(text)
         }
-        // No source sentence exists (the source had no such action): one
-        // message covers a missing and a non-string value.
-        _ => return Err("listen must be a host:port address or null.".to_owned()),
+        None => None,
     };
     let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
     loaded.store.daemon = listen.clone().map(|value| DaemonSettings { listen: value });
