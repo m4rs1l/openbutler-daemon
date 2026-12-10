@@ -109,12 +109,15 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
     std::fs::create_dir_all(&state).expect("state");
     std::fs::write(state.join("secret.txt"), "hidden").expect("file");
 
-    let show = |path: &Path| -> String {
+    // `show` takes the path as the sandbox sees it: the workspace is
+    // bound at /workspace, while the state dir keeps its host path
+    // (hidden behind /tmp's tmpfs and never bound).
+    let show = |sandbox_path: &str| -> String {
         let argv = bwrap_shell_argv(
             "/bin/sh",
             &[
                 "-c".to_owned(),
-                format!("cat {} 2>/dev/null || echo ABSENT", path.display()),
+                format!("cat {sandbox_path} 2>/dev/null || echo ABSENT"),
             ],
             &workspace,
             &workspace,
@@ -127,13 +130,9 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
         String::from_utf8_lossy(&output.stdout).trim().to_owned()
     };
 
+    assert_eq!(show("/workspace/visible.txt"), "here", "the workspace shows");
     assert_eq!(
-        show(&workspace.join("visible.txt")),
-        "here",
-        "the workspace shows"
-    );
-    assert_eq!(
-        show(&state.join("secret.txt")),
+        show(&state.join("secret.txt").display().to_string()),
         "ABSENT",
         "the state directory does not exist inside the sandbox"
     );
