@@ -569,12 +569,19 @@ fn save_show_reasoning_toggles_with_the_chat() {
 }
 
 #[test]
-fn save_approval_mode_lands_in_settings_and_the_live_copy() {
+fn save_approval_mode_stores_the_callers_preference() {
+    use openbutler_daemon::auth::UserStore;
+    use openbutler_daemon::settings::ApprovalMode;
+
     let dir = temp_data_dir("sw-mode");
     std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
+    let store = UserStore::new(&dir);
+    let admin = store.create("owner", "correct horse battery").unwrap();
     let host = Host::new();
     host.reload_settings(&dir).unwrap();
-    let mut state = common::attached_state();
+    // A signed-in account's runtime save lands in its own preference
+    // row; the host mode (the ceiling) is the admin door's to move.
+    let mut state = account_state(&store, &admin.id);
 
     let response = call(
         &host,
@@ -603,24 +610,53 @@ fn save_approval_mode_lands_in_settings_and_the_live_copy() {
     );
     assert_eq!(success_result(response), json!({ "saved": true }));
 
+    assert_eq!(
+        store.approval_preference(&admin.id).unwrap(),
+        Some(ApprovalMode::FullAccess),
+        "the caller's row carries the preference"
+    );
     let yaml = std::fs::read_to_string(dir.join("settings.yaml")).unwrap();
-    assert!(yaml.contains("approvalMode: full-access"), "yaml: {yaml}");
+    assert!(
+        yaml.contains("approvalMode: workspace") && !yaml.contains("full-access"),
+        "the host mode is untouched: {yaml}"
+    );
     let settings = host.settings();
     let loaded = settings.as_ref().expect("settings stay loaded");
     assert_eq!(
         format!("{:?}", loaded.store.approval_mode),
-        "FullAccess",
-        "the live copy reloaded"
+        "Workspace",
+        "the live host copy is untouched"
     );
 }
 
-/// The approval mode is host-owned state: a member (sessions.write,
-/// no settings.manage) must not move it — the runtime twin of the
-/// admin `permissions.set-mode` door refuses member and leaves the
-/// persisted mode untouched.
+/// A signed-in account's state, loaded the way admission loads it:
+/// remote door, account from the store, keys from the role rows.
+fn account_state(store: &openbutler_daemon::auth::UserStore, user_id: &str) -> DispatchState {
+    let mut state = DispatchState::new();
+    state.set_remote(true);
+    state.set_user(user_id);
+    state.binding_key = Some(common::WORKSPACE_KEY.to_owned());
+    let (role, caps) = store.role_and_capabilities(user_id).unwrap();
+    state.set_role(&role);
+    state.set_capabilities(caps);
+    state
+}
+
+/// A signed-in member's state (the member caps are the point of the
+/// tests below, so pin them here).
+fn member_state(store: &openbutler_daemon::auth::UserStore, member_id: &str) -> DispatchState {
+    let state = account_state(store, member_id);
+    assert_eq!(state.role(), "member");
+    state
+}
+
+/// The runtime door scoped by caller: a member's save lands only in
+/// its own preference row — the persisted host mode and the live
+/// copy stay exactly as the host owner left them.
 #[test]
-fn a_member_cannot_set_the_host_approval_mode() {
+fn a_member_saves_only_its_own_approval_preference() {
     use openbutler_daemon::auth::UserStore;
+    use openbutler_daemon::settings::ApprovalMode;
 
     let dir = temp_data_dir("sw-mode-member");
     std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
@@ -634,17 +670,7 @@ fn a_member_cannot_set_the_host_approval_mode() {
 
     let host = Host::new();
     host.reload_settings(&dir).unwrap();
-
-    let mut state = DispatchState::new();
-    state.set_remote(true);
-    state.set_user(&member_id);
-    state.binding_key = Some(common::WORKSPACE_KEY.to_owned());
-    let (role, caps) = store.role_and_capabilities(&member_id).unwrap();
-    assert_eq!(role, "member");
-    assert!(caps.iter().any(|c| c == "sessions.write"));
-    assert!(!caps.iter().any(|c| c == "settings.manage"));
-    state.set_role(&role);
-    state.set_capabilities(caps);
+    let mut state = member_state(&store, &member_id);
 
     let response = call(
         &host,
@@ -656,12 +682,17 @@ fn a_member_cannot_set_the_host_approval_mode() {
             &[("mode", json!("full-access"))],
         ),
     );
-    assert_eq!(failure_text(response), "Permission denied.");
+    assert_eq!(success_result(response), json!({ "saved": true }));
 
+    assert_eq!(
+        store.approval_preference(&member_id).unwrap(),
+        Some(ApprovalMode::FullAccess),
+        "the preference landed on the member's own row"
+    );
     let yaml = std::fs::read_to_string(dir.join("settings.yaml")).unwrap();
     assert!(
         yaml.contains("approvalMode: workspace") && !yaml.contains("full-access"),
-        "the persisted mode is untouched: {yaml}"
+        "the host mode is untouched: {yaml}"
     );
     assert_eq!(
         format!(
@@ -673,8 +704,105 @@ fn a_member_cannot_set_the_host_approval_mode() {
                 .approval_mode
         ),
         "Workspace",
-        "the live copy is untouched"
+        "the live host copy is untouched"
     );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The ceiling end to end: turn resolution reads the session owner's
+/// preference clamped under the host mode — inherit first, a
+/// full-access preference is inert while the host runs workspace,
+/// takes effect only once the host itself runs full-access, and a
+/// stricter preference always honoured below the ceiling binds.
+#[test]
+fn turn_context_clamps_the_account_preference_under_the_host_mode() {
+    use openbutler_daemon::agent::context::resolve_turn_context;
+    use openbutler_daemon::auth::UserStore;
+    use openbutler_daemon::settings::ApprovalMode;
+
+    let dir = temp_data_dir("sw-mode-ceiling");
+    std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
+    let store = UserStore::new(&dir);
+    store.create("owner", "correct horse battery").unwrap();
+    store.add("guest", "member password 1", "member").unwrap();
+    let member_id = store
+        .verify("guest", "member password 1")
+        .unwrap()
+        .expect("member id");
+
+    // One session owned by the member.
+    let chat_id = session_id(41);
+    write_session(
+        &dir,
+        &chat_id,
+        &pretty_session(&chat_id, None, "member chat", true),
+    );
+    let conn = rusqlite::Connection::open(dir.join("openbutler.db")).unwrap();
+    conn.execute(
+        "INSERT INTO session_owners (session_id, user_id, created_at_ms) VALUES (?1, ?2, 0)",
+        rusqlite::params![chat_id, member_id],
+    )
+    .unwrap();
+    drop(conn);
+    let meta = openbutler_daemon::state::load_session(&dir, &chat_id)
+        .expect("seeded record")
+        .meta;
+
+    let host = Host::new();
+    host.reload_settings(&dir).unwrap();
+    let effective = |host: &Host| {
+        resolve_turn_context(host, &dir, &meta)
+            .unwrap()
+            .approval_mode
+    };
+
+    assert_eq!(
+        effective(&host),
+        ApprovalMode::Workspace,
+        "inherits the host mode"
+    );
+
+    let mut member = member_state(&store, &member_id);
+    let save = |state: &mut DispatchState, mode: &str| {
+        let response = call(
+            &host,
+            &dir,
+            state,
+            request("s", "runtime.save-approval-mode", &[("mode", json!(mode))]),
+        );
+        assert_eq!(success_result(response), json!({ "saved": true }));
+    };
+    save(&mut member, "full-access");
+    assert_eq!(
+        effective(&host),
+        ApprovalMode::Workspace,
+        "a full-access preference is inert under a workspace ceiling"
+    );
+
+    // The admin door raises the host ceiling itself; the member's
+    // stored preference now takes effect.
+    let admin_id = store
+        .verify("owner", "correct horse battery")
+        .unwrap()
+        .expect("admin id");
+    let mut admin = account_state(&store, &admin_id);
+    let raised = call(
+        &host,
+        &dir,
+        &mut admin,
+        request(
+            "g",
+            "permissions.set-mode",
+            &[("mode", json!("full-access"))],
+        ),
+    );
+    assert_eq!(success_result(raised)["mode"], json!("full-access"));
+    assert_eq!(effective(&host), ApprovalMode::FullAccess);
+
+    // A stricter preference binds below the raised ceiling.
+    save(&mut member, "workspace");
+    assert_eq!(effective(&host), ApprovalMode::Workspace);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

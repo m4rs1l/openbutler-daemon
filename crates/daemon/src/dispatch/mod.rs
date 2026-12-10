@@ -724,7 +724,7 @@ fn route(
             }
         }
         "runtime.save-approval-mode" => {
-            match session_write::save_approval_mode(data_dir, host, request) {
+            match session_write::save_approval_mode(data_dir, host, state, request) {
                 Ok(()) => success(request, json!({ "saved": true })),
                 Err(error) => failure(request, error),
             }

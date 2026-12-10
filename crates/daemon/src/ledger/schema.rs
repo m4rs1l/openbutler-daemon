@@ -18,7 +18,7 @@ use openbutler_protocol::Capability;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
@@ -105,6 +105,9 @@ fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), LedgerError> 
         "UPDATE workspaces SET local_ok = 1 WHERE origin = ?1",
         [&daemon_origin],
     )?;
+    // v15: a per-account approval-mode preference (NULL = inherit the
+    // host mode, which is also the ceiling the preference clamps to).
+    ensure_column(connection, "users", "approval_mode", "TEXT")?;
     // v12: the approval timeout earned its own state. SQLite cannot
     // ALTER a CHECK constraint, so a table still carrying the old list
     // is rebuilt around the new one - rows and indexes carry over; a

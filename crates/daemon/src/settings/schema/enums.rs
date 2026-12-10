@@ -40,6 +40,39 @@ impl ApprovalMode {
             ApprovalMode::FullAccess => "full-access",
         }
     }
+
+    /// Parses a stored/wire spelling; the legacy `ask` value migrates
+    /// to `workspace`, nothing else is coerced.
+    pub fn parse(text: &str) -> Option<Self> {
+        match text {
+            "workspace" | "ask" => Some(ApprovalMode::Workspace),
+            "auto-review" => Some(ApprovalMode::AutoReview),
+            "full-access" => Some(ApprovalMode::FullAccess),
+            _ => None,
+        }
+    }
+
+    /// Permissiveness rank for ceiling comparisons: workspace asks
+    /// most, full-access least.
+    pub fn rank(self) -> u8 {
+        match self {
+            ApprovalMode::Workspace => 0,
+            ApprovalMode::AutoReview => 1,
+            ApprovalMode::FullAccess => 2,
+        }
+    }
+
+    /// The effective mode for one account: its stored preference
+    /// clamped to this host mode (the ceiling and the default). A
+    /// preference may tighten below the host mode, never loosen
+    /// past it — full-access takes effect only where the host
+    /// itself already runs full-access.
+    pub fn effective_under(self, preference: Option<ApprovalMode>) -> Self {
+        match preference {
+            Some(preferred) if preferred.rank() <= self.rank() => preferred,
+            _ => self,
+        }
+    }
 }
 
 /// `/^[A-Za-z0-9:_-]{1,128}$/` — a model variant id.

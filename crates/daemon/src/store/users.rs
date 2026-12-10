@@ -353,6 +353,47 @@ impl UserStore {
         Ok((role, capabilities))
     }
 
+    /// The account's own approval-mode preference; `None` inherits the
+    /// host mode, which is also the ceiling the preference clamps
+    /// under at turn resolution. An unknown or empty account answers
+    /// `None`.
+    pub fn approval_preference(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<crate::settings::ApprovalMode>, AuthError> {
+        if user_id.is_empty() {
+            return Ok(None);
+        }
+        let connection = self.open()?;
+        let stored: Option<Option<String>> = connection
+            .query_row(
+                "SELECT approval_mode FROM users WHERE id = ?1",
+                [user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_error)?;
+        Ok(stored
+            .flatten()
+            .and_then(|text| crate::settings::ApprovalMode::parse(&text)))
+    }
+
+    /// Stores the account's preference; answers whether its row existed.
+    pub fn set_approval_preference(
+        &self,
+        user_id: &str,
+        mode: crate::settings::ApprovalMode,
+    ) -> Result<bool, AuthError> {
+        let connection = self.open()?;
+        let updated = connection
+            .execute(
+                "UPDATE users SET approval_mode = ?2 WHERE id = ?1",
+                params![user_id, mode.as_str()],
+            )
+            .map_err(db_error)?;
+        Ok(updated > 0)
+    }
+
     /// The username behind a user id — what admission states for a returning
     /// connection. An unknown id is `UserNotFound`; the caller decides the
     /// fallback it shows.

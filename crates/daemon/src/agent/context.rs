@@ -243,7 +243,18 @@ pub fn resolve_turn_context(
         &meta.provider_id,
     );
     let workspace_root = meta.workspace_root.clone();
-    let approval_mode = loaded.store.approval_mode;
+    // The effective mode is the session owner's stored preference
+    // clamped under the host mode (the ceiling): a preference may
+    // tighten below the host mode, never loosen past it.
+    let owner = crate::store::sessions::owner_of(data_dir, &meta.id);
+    let preference = if owner.is_empty() {
+        None
+    } else {
+        crate::auth::UserStore::new(data_dir)
+            .approval_preference(&owner)
+            .unwrap_or(None)
+    };
+    let approval_mode = loaded.store.approval_mode.effective_under(preference);
     let command_shell = loaded.store.command_shell.clone();
     let approval_timeout_seconds = loaded.store.approval_timeout_seconds;
     drop(settings);
