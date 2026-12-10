@@ -410,7 +410,8 @@ pub async fn wait_connected(server: tokio::net::windows::named_pipe::NamedPipeSe
 pub async fn bind_pipe(
     endpoint: &openbutler_daemon::server::socket::ResolvedEndpoint,
 ) -> tokio::net::UnixListener {
-    let path = std::path::Path::new(&endpoint.socket_name());
+    let name = endpoint.socket_name();
+    let path = std::path::Path::new(&name);
     let _ = fs::remove_file(path);
     tokio::net::UnixListener::bind(path).expect("bind the socket")
 }

@@ -77,7 +77,8 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       # The native boundary test runs the real bwrap sandbox on Linux;
       # bubblewrap is not installed on the runner by default.
-      - run: sudo apt-get update && sudo apt-get install -y bubblewrap
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y bubblewrap
       - run: cargo test
 
   build:
