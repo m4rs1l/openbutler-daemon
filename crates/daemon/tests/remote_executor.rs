@@ -617,3 +617,81 @@ async fn a_revoked_accounts_pump_dies_and_its_origin_cannot_be_stolen() {
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+/// Enrollment credential end to end over the pipe: the first claim
+/// mints it into the ack, a later claim from the same account
+/// without it is refused (the live pump untouched), and presenting
+/// it subscribes again.
+#[tokio::test]
+async fn an_origin_claim_requires_the_enrolled_credential() {
+    use openbutler_daemon::auth::UserStore;
+
+    let data_dir = temp_data_dir("remote-cred");
+    let store = UserStore::new(&data_dir);
+    store.create("owner", "correct horse battery").unwrap();
+    store.add("guest", "member password 1", "member").unwrap();
+    let member_id = store
+        .verify("guest", "member password 1")
+        .unwrap()
+        .expect("member id");
+
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+    let origin = "machine-cred-1";
+    let endpoint = server::socket::endpoint_for(&data_dir);
+
+    let login = |device: &str| {
+        format!(
+            r#"{{"version":2,"id":"login-{device}","action":"login","username":"guest","password":"member password 1","device":"{device}"}}"#
+        )
+    };
+    let subscribe = |credential: Option<&str>| {
+        let cred = credential
+            .map(|c| format!(r#","originCredential":"{c}""#))
+            .unwrap_or_default();
+        format!(
+            r#"{{"version":2,"id":"sub-cred","action":"executor.subscribe","originId":"{origin}"{cred}}}"#
+        )
+    };
+
+    // First claim enrolls: the ack carries the minted credential once.
+    let login1 = exchange(&mut stream, &login("poc-cred-1")).await;
+    assert!(login1.contains("token"), "member login: {login1}");
+    let ack = exchange(&mut stream, &subscribe(None)).await;
+    assert!(ack.contains("subscribed"), "first claim acks: {ack}");
+    let ack_value: serde_json::Value = serde_json::from_str(&ack).expect("ack parses");
+    let credential = ack_value["result"]["originCredential"]
+        .as_str()
+        .expect("the minted credential travels in the ack")
+        .to_owned();
+    assert_eq!(
+        registry().binding(origin).map(|b| b.account_id),
+        Some(member_id.clone())
+    );
+
+    // Same account, new connection, no credential: refused, and the
+    // live claim (first pump) is untouched.
+    let mut second = client::connect(&endpoint).await;
+    let login2 = exchange(&mut second, &login("poc-cred-2")).await;
+    assert!(login2.contains("token"), "member login 2: {login2}");
+    let refused = exchange(&mut second, &subscribe(None)).await;
+    assert!(
+        refused.contains("credential was refused"),
+        "a credential-less re-claim refuses: {refused}"
+    );
+    assert_eq!(
+        registry().binding(origin).map(|b| b.account_id),
+        Some(member_id.clone()),
+        "the enrolled claim survives"
+    );
+
+    // Presenting the enrolled credential subscribes again.
+    let mut third = client::connect(&endpoint).await;
+    let login3 = exchange(&mut third, &login("poc-cred-3")).await;
+    assert!(login3.contains("token"), "member login 3: {login3}");
+    let ack3 = exchange(&mut third, &subscribe(Some(&credential))).await;
+    assert!(ack3.contains("subscribed"), "credential claim acks: {ack3}");
+
+    stop(&host, served).await;
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

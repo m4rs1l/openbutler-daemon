@@ -60,12 +60,18 @@ fn cancel_frame(job_id: &str) -> Vec<u8> {
 }
 
 fn offer(job_id: &str, command: &str, workspace: &Path, timeout_seconds: u64) -> JobOffer {
+    let input = json!({ "command": command });
     JobOffer {
         job_id: job_id.to_owned(),
         session_id: "ses-TEST000001".to_owned(),
         seq: 0,
         tool: "execute_command".to_owned(),
-        input: json!({ "command": command }),
+        fingerprint: openbutler_daemon::auto_review::approvals::fingerprint(
+            "execute_command",
+            &input,
+            &workspace.display().to_string(),
+        ),
+        input,
         cwd: None,
         workspace_root: workspace.display().to_string(),
         timeout_seconds,

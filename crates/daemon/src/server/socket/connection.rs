@@ -412,23 +412,6 @@ where
             let probe_jobs: Arc<
                 Mutex<HashMap<String, oneshot::Sender<openbutler_protocol::job::ClassifyAnswer>>>,
             > = Arc::new(Mutex::new(HashMap::new()));
-            // The ack rides the same envelope every door uses; computed
-            // before the subscribe so a serialization failure (which
-            // cannot happen for a Value payload) leaves no slot behind.
-            let ack = serde_json::to_vec(&dispatch::envelope_success(
-                &request.id,
-                serde_json::json!({ "subscribed": true }),
-            ))
-            .map(|mut bytes| {
-                bytes.push(b'\n');
-                bytes
-            });
-            let Ok(ack) = ack else {
-                drop(dispatch_state);
-                drop(roster);
-                drop_connection(outbound, writer_task).await;
-                return;
-            };
             // The claim binds to the admission identity: the remote
             // account and device session that authenticated this
             // connection, or the empty machine account on the trusted
@@ -443,6 +426,60 @@ where
                     session_id: String::new(),
                 },
             };
+            let claim_account = binding.account_id.clone();
+            // Durable enrollment, checked before the live slot: the
+            // first claim mints the per-origin credential (returned
+            // in the ack, stored hashed); later claims must present
+            // it. A refusal here never reaches the registry.
+            let origin_store = crate::store::executor_origins::ExecutorOriginStore::new(&data_dir);
+            let presented = request
+                .payload
+                .get("originCredential")
+                .and_then(Value::as_str);
+            let (enrolled_credential, claim_refusal) =
+                match origin_store.claim(&origin, &claim_account, presented) {
+                    Ok(crate::store::executor_origins::ClaimOutcome::Enrolled(credential)) => {
+                        (Some(credential), None)
+                    }
+                    Ok(crate::store::executor_origins::ClaimOutcome::Existing) => (None, None),
+                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedAccount) => (
+                        None,
+                        Some("That origin is already claimed by another account."),
+                    ),
+                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedCredential) => {
+                        (None, Some("The origin credential was refused."))
+                    }
+                    Err(_) => (None, Some("The origin could not be claimed.")),
+                };
+            if let Some(sentence) = claim_refusal {
+                let _ = reply(&outbound, dispatch::envelope_failure(&request.id, sentence)).await;
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            }
+            // The ack rides the same envelope every door uses; computed
+            // before the subscribe so a serialization failure (which
+            // cannot happen for a Value payload) leaves no slot behind
+            // (and a just-minted enrollment is rolled back below).
+            let mut ack_payload = serde_json::json!({ "subscribed": true });
+            if let Some(credential) = &enrolled_credential {
+                ack_payload["originCredential"] = serde_json::json!(credential);
+            }
+            let ack = serde_json::to_vec(&dispatch::envelope_success(&request.id, ack_payload))
+                .map(|mut bytes| {
+                    bytes.push(b'\n');
+                    bytes
+                });
+            let Ok(ack) = ack else {
+                if enrolled_credential.is_some() {
+                    let _ = origin_store.revoke(&origin, &claim_account);
+                }
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            };
             let outcome = crate::executor::registry().subscribe(
                 &origin,
                 OriginHandle {
@@ -454,6 +491,9 @@ where
                 binding,
             );
             if outcome == SubscribeOutcome::Refused {
+                if enrolled_credential.is_some() {
+                    let _ = origin_store.revoke(&origin, &claim_account);
+                }
                 let _ = reply(
                     &outbound,
                     dispatch::envelope_failure(
@@ -469,6 +509,9 @@ where
             }
             if outbound.send_confirmed(ack).await.is_err() {
                 crate::executor::registry().drop_origin_if_current(&origin, &mine);
+                if enrolled_credential.is_some() {
+                    let _ = origin_store.revoke(&origin, &claim_account);
+                }
                 drop(dispatch_state);
                 drop(roster);
                 drop_connection(outbound, writer_task).await;

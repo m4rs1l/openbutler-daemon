@@ -641,6 +641,54 @@ fn read_credential_token(data_dir: &Path) -> Option<String> {
     (!token.is_empty()).then_some(token)
 }
 
+/// The stored per-origin credential for `origin`, if this machine
+/// enrolled it (minted by the daemon at first claim, persisted from
+/// the subscribe ack).
+fn read_origin_credential(data_dir: &Path, origin: &str) -> Option<String> {
+    let text = std::fs::read_to_string(data_dir.join("executor-credential.json")).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    if value.get("originId").and_then(Value::as_str) != Some(origin) {
+        return None;
+    }
+    value
+        .get("credential")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .filter(|credential| !credential.is_empty())
+}
+
+/// Persists a freshly minted origin credential beside the session
+/// credential it arrived with.
+fn persist_origin_credential(
+    data_dir: &Path,
+    origin: &str,
+    credential: &str,
+) -> Result<(), String> {
+    let text = serde_json::json!({ "originId": origin, "credential": credential }).to_string();
+    let path = data_dir.join("executor-credential.json");
+    write_secret_file(&path, &text)
+        .map_err(|error| format!("The origin credential could not be stored: {error}"))
+}
+
+fn write_secret_file(path: &Path, text: &str) -> std::io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::OpenOptionsExt;
+        let mut file = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)?;
+        file.write_all(text.as_bytes())
+    }
+    #[cfg(not(unix))]
+    {
+        std::fs::write(path, text)
+    }
+}
+
 /// The door this machine dials: the registered target's WebSocket when
 /// one exists (the connection rule), the local pipe otherwise.
 async fn dial_door(data_dir: &Path) -> Result<Door, String> {
@@ -728,13 +776,18 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
     }
 
     // Subscribe with this machine's origin: the id the workspace records
-    // carry, so the router's match lands on this connection.
+    // carry, so the router's match lands on this connection. The
+    // per-origin credential minted at first enrollment travels with
+    // it on every later claim.
     let origin = crate::config::machine_id(data_dir);
-    let subscribe = openbutler_protocol::envelope::DaemonRequest::new(
+    let mut subscribe = openbutler_protocol::envelope::DaemonRequest::new(
         uuid::Uuid::new_v4().simple().to_string(),
         openbutler_protocol::job::EXECUTOR_SUBSCRIBE,
     )
-    .with("originId", origin);
+    .with("originId", origin.clone());
+    if let Some(credential) = read_origin_credential(data_dir, &origin) {
+        subscribe = subscribe.with("originCredential", credential);
+    }
     door.send_frame(&wire_frame(&subscribe)).await?;
     let answer = door
         .recv_frame()
@@ -745,7 +798,15 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
             .map_err(|_| "The daemon sent an unreadable subscribe answer.".to_owned())?;
     match response {
         openbutler_protocol::envelope::DaemonResponse::Success { result, .. }
-            if result.get("subscribed").and_then(Value::as_bool) == Some(true) => {}
+            if result.get("subscribed").and_then(Value::as_bool) == Some(true) =>
+        {
+            // First enrollment: the ack carries the new per-origin
+            // credential — persist it before the pump starts, or the
+            // next claim can never present it.
+            if let Some(credential) = result.get("originCredential").and_then(Value::as_str) {
+                persist_origin_credential(data_dir, &origin, credential)?;
+            }
+        }
         openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
             return Err(error);
         }
@@ -894,53 +955,68 @@ async fn run_offered_job(
 ) {
     // The offered root is a declaration from the daemon side; this
     // machine validates it where the files are. A root that does not
-    // exist here never reaches a process.
-    let value = match std::fs::canonicalize(&offer.workspace_root) {
-        Ok(root) if root.is_dir() => match native_definition(&offer.tool, &root, None) {
-            Some(definition) => {
-                let scratch =
-                    crate::config::session_scratch_root(&offer.account, &offer.session_id);
-                // The offer's cwd rides inside the tool input (the
-                // catalog resolves its target from there).
-                let mut input = offer.input.clone();
-                if let Some(cwd) = &offer.cwd
-                    && input.get("cwd").is_none()
-                    && let Some(object) = input.as_object_mut()
-                {
-                    object.insert("cwd".to_owned(), Value::String(cwd.clone()));
-                }
-                match ToolCallContext::new(
-                    input,
-                    ApprovalMode::Workspace,
-                    root,
-                    ExecutionHost::Client,
-                    scratch,
-                    data_dir.to_path_buf(),
-                    offer.session_id.clone(),
-                    None,
-                ) {
-                    Ok(mut context) => {
-                        context.timeout_seconds = offer.timeout_seconds;
-                        let context = context
-                            .with_account(offer.account.clone())
-                            .with_stop(Some(stop));
-                        (definition.execute)(&context).await
-                    }
-                    Err(message) => serde_json::json!({
-                        "status": "failed",
-                        "error": message,
-                    }),
-                }
-            }
-            None => serde_json::json!({
-                "status": "failed",
-                "error": format!("unknown tool `{}`", offer.tool),
-            }),
-        },
-        _ => serde_json::json!({
+    // exist here never reaches a process. The approved call's
+    // fingerprint is recomputed before spawning: drift between what
+    // was approved and what arrived fails the job untouched.
+    let drifted = !offer.fingerprint.is_empty()
+        && crate::auto_review::approvals::fingerprint(
+            &offer.tool,
+            &offer.input,
+            &offer.workspace_root,
+        ) != offer.fingerprint;
+    let value = if drifted {
+        serde_json::json!({
             "status": "failed",
-            "error": "The offered workspace does not exist on this machine.",
-        }),
+            "error": "The offered call drifted from its approved form.",
+        })
+    } else {
+        match std::fs::canonicalize(&offer.workspace_root) {
+            Ok(root) if root.is_dir() => match native_definition(&offer.tool, &root, None) {
+                Some(definition) => {
+                    let scratch =
+                        crate::config::session_scratch_root(&offer.account, &offer.session_id);
+                    // The offer's cwd rides inside the tool input (the
+                    // catalog resolves its target from there).
+                    let mut input = offer.input.clone();
+                    if let Some(cwd) = &offer.cwd
+                        && input.get("cwd").is_none()
+                        && let Some(object) = input.as_object_mut()
+                    {
+                        object.insert("cwd".to_owned(), Value::String(cwd.clone()));
+                    }
+                    match ToolCallContext::new(
+                        input,
+                        ApprovalMode::Workspace,
+                        root,
+                        ExecutionHost::Client,
+                        scratch,
+                        data_dir.to_path_buf(),
+                        offer.session_id.clone(),
+                        None,
+                    ) {
+                        Ok(mut context) => {
+                            context.timeout_seconds = offer.timeout_seconds;
+                            let context = context
+                                .with_account(offer.account.clone())
+                                .with_stop(Some(stop));
+                            (definition.execute)(&context).await
+                        }
+                        Err(message) => serde_json::json!({
+                            "status": "failed",
+                            "error": message,
+                        }),
+                    }
+                }
+                None => serde_json::json!({
+                    "status": "failed",
+                    "error": format!("unknown tool `{}`", offer.tool),
+                }),
+            },
+            _ => serde_json::json!({
+                "status": "failed",
+                "error": "The offered workspace does not exist on this machine.",
+            }),
+        }
     };
 
     let mut seq: u64 = 0;
@@ -1059,6 +1135,7 @@ mod tests {
             workspace_root: missing,
             timeout_seconds: 5,
             account: "usr-TEST000001".to_owned(),
+            fingerprint: String::new(),
         };
         run_offered_job(offer, &std::env::temp_dir(), &tx, stop, &registry).await;
         let frame = rx.try_recv().expect("the terminal result frame");

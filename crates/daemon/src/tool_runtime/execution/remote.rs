@@ -142,6 +142,13 @@ impl ToolBackend for RemoteExecutorBackend {
             workspace_root: ctx.workspace_root.display().to_string(),
             timeout_seconds: ctx.timeout_seconds,
             account: ctx.account_id.clone(),
+            // The exact approved call's fingerprint: the origin
+            // recomputes it before spawning and fails drifted offers.
+            fingerprint: crate::auto_review::approvals::fingerprint(
+                definition.name,
+                &ctx.input,
+                &ctx.workspace_root.display().to_string(),
+            ),
         };
         let timeout_seconds = ctx.timeout_seconds;
         Box::pin(async move {

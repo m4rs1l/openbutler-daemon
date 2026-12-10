@@ -107,16 +107,22 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
                 "inside classifies inside"
             );
 
+            let echo_input = json!({ "command": format!("echo {SENTINEL}") });
             let offer = JobOffer {
                 job_id: "job-e2e-ship".to_owned(),
                 session_id: "ses-TEST000001".to_owned(),
                 seq: 0,
                 tool: "execute_command".to_owned(),
-                input: json!({ "command": format!("echo {SENTINEL}") }),
+                input: echo_input.clone(),
                 cwd: None,
                 workspace_root: workspace_for_fake.display().to_string(),
                 timeout_seconds: 15,
                 account: "usr-TEST000001".to_owned(),
+                fingerprint: openbutler_daemon::auto_review::approvals::fingerprint(
+                    "execute_command",
+                    &echo_input,
+                    &workspace_for_fake.display().to_string(),
+                ),
             };
             let value = serde_json::to_value(&offer).expect("offer encodes");
             let mut frame = DaemonRequest::new(&offer.job_id, JOB_OFFER);
@@ -147,19 +153,73 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
                     other => panic!("unexpected frame from the serve: {other}"),
                 }
             };
+            // A drifted offer (fingerprint does not match the call it
+            // carries) never spawns: failed terminal frame, no output.
+            let drift_offer = JobOffer {
+                job_id: "job-e2e-drift".to_owned(),
+                session_id: "ses-TEST000001".to_owned(),
+                seq: 0,
+                tool: "execute_command".to_owned(),
+                input: json!({ "command": "echo DRIFTED" }),
+                cwd: None,
+                workspace_root: workspace_for_fake.display().to_string(),
+                timeout_seconds: 15,
+                account: "usr-TEST000001".to_owned(),
+                fingerprint: "0".repeat(64),
+            };
+            let drift_value = serde_json::to_value(&drift_offer).expect("offer encodes");
+            let mut drift_frame = DaemonRequest::new(&drift_offer.job_id, JOB_OFFER);
+            drift_frame.payload = drift_value.as_object().expect("offer object").clone();
+            let mut drift_bytes = serde_json::to_vec(&drift_frame).expect("frame encodes");
+            drift_bytes.push(b'\n');
+            door.send_frame(&drift_bytes).await;
+            // No output frame can precede it: the drifted offer never
+            // spawns, so the very next frame is the terminal result.
+            let drift_frame = tokio::time::timeout(Duration::from_secs(15), door.recv_frame())
+                .await
+                .expect("the drifted job answers while the serve runs")
+                .expect("the door stays open");
+            let drift_request: DaemonRequest =
+                serde_json::from_slice(&drift_frame).expect("a frame parses");
+            assert_eq!(
+                drift_request.action, JOB_RESULT,
+                "a drifted offer answers with its terminal frame only"
+            );
+            let drift_result: JobResult =
+                serde_json::from_value(serde_json::Value::Object(drift_request.payload))
+                    .expect("a result frame");
+            assert_eq!(
+                drift_result.state, "failed",
+                "drift fails the job: {drift_result:?}"
+            );
+            assert!(
+                drift_result
+                    .error
+                    .as_deref()
+                    .unwrap_or_default()
+                    .contains("drifted"),
+                "the drift sentence travels: {drift_result:?}"
+            );
+
             // A second offer, a non-shell tool: the shipped serve
             // dispatches it through its catalog and the tool's own
             // result value rides the terminal frame.
+            let read_input = json!({ "path": "hello.txt" });
             let read_offer = JobOffer {
                 job_id: "job-e2e-read".to_owned(),
                 session_id: "ses-TEST000001".to_owned(),
                 seq: 0,
                 tool: "file_read".to_owned(),
-                input: json!({ "path": "hello.txt" }),
+                input: read_input.clone(),
                 cwd: None,
                 workspace_root: workspace_for_fake.display().to_string(),
                 timeout_seconds: 15,
                 account: "usr-TEST000001".to_owned(),
+                fingerprint: openbutler_daemon::auto_review::approvals::fingerprint(
+                    "file_read",
+                    &read_input,
+                    &workspace_for_fake.display().to_string(),
+                ),
             };
             let read_value = serde_json::to_value(&read_offer).expect("offer encodes");
             let mut read_frame = DaemonRequest::new(&read_offer.job_id, JOB_OFFER);
