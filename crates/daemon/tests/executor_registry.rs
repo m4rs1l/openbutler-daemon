@@ -9,11 +9,18 @@ use std::sync::{Arc, Mutex};
 
 use common::temp_data_dir;
 use openbutler_daemon::dispatch::Host;
-use openbutler_daemon::executor::{OriginHandle, OriginRegistry};
+use openbutler_daemon::executor::{OriginBinding, OriginHandle, OriginRegistry, SubscribeOutcome};
 use openbutler_daemon::server;
 use openbutler_protocol::{DAEMON_PROTOCOL_VERSION, DaemonResponse, validate_response};
 use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
+
+fn binding(account: &str) -> OriginBinding {
+    OriginBinding {
+        account_id: account.to_owned(),
+        session_id: format!("ses-{account}"),
+    }
+}
 
 /// A handle over a bare channel: enough to prove registry behaviour
 /// without a socket.
@@ -32,10 +39,18 @@ fn handle(tx: mpsc::UnboundedSender<Vec<u8>>) -> OriginHandle {
 fn subscribe_then_get_finds_the_handle_and_drop_clears_it() {
     let registry = OriginRegistry::default();
     let (tx, _rx) = mpsc::unbounded_channel();
-    registry.subscribe("machine-a", handle(tx));
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx), binding("owner-1")),
+        SubscribeOutcome::Fresh
+    );
     assert!(
         registry.get("machine-a").is_some(),
         "a live subscription is findable"
+    );
+    assert_eq!(
+        registry.binding("machine-a").map(|b| b.account_id),
+        Some("owner-1".to_owned()),
+        "the claim is bound to its account"
     );
     registry.drop_origin("machine-a");
     assert!(
@@ -49,8 +64,15 @@ async fn a_second_subscribe_for_the_same_origin_wins_and_closes_the_first() {
     let registry = OriginRegistry::default();
     let (tx1, mut rx1) = mpsc::unbounded_channel();
     let (tx2, mut rx2) = mpsc::unbounded_channel();
-    registry.subscribe("machine-a", handle(tx1));
-    registry.subscribe("machine-a", handle(tx2));
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx1), binding("owner-1")),
+        SubscribeOutcome::Fresh
+    );
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx2), binding("owner-1")),
+        SubscribeOutcome::Replaced,
+        "a same-account reconnect replaces its own slot"
+    );
 
     // Newest wins: the registry answers with the second handle, proved
     // by probing through it (the senders themselves are not comparable).
@@ -64,6 +86,42 @@ async fn a_second_subscribe_for_the_same_origin_wins_and_closes_the_first() {
     assert!(
         rx1.recv().await.is_none(),
         "the displaced sender was dropped by the replacement"
+    );
+}
+
+#[tokio::test]
+async fn a_foreign_account_cannot_displace_a_claimed_origin() {
+    let registry = OriginRegistry::default();
+    let (tx1, mut rx1) = mpsc::unbounded_channel();
+    let (tx2, _rx2) = mpsc::unbounded_channel();
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx1), binding("owner-1")),
+        SubscribeOutcome::Fresh
+    );
+
+    // Another account's claim is refused and the live slot is untouched:
+    // jobs keep flowing to the original pump, never to the claimant.
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx2), binding("owner-2")),
+        SubscribeOutcome::Refused
+    );
+    assert_eq!(
+        registry.binding("machine-a").map(|b| b.account_id),
+        Some("owner-1".to_owned()),
+        "the foreign claim leaves the binding intact"
+    );
+    let got = registry.get("machine-a").expect("original slot survives");
+    got.to_origin
+        .send(vec![3])
+        .expect("probe reaches the original pump");
+    assert_eq!(rx1.recv().await, Some(vec![3]));
+
+    // Once the owner drops, the origin is claimable again.
+    registry.drop_origin("machine-a");
+    let (tx3, _rx3) = mpsc::unbounded_channel();
+    assert_eq!(
+        registry.subscribe("machine-a", handle(tx3), binding("owner-2")),
+        SubscribeOutcome::Fresh
     );
 }
 

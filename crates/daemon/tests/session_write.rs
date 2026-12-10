@@ -614,6 +614,71 @@ fn save_approval_mode_lands_in_settings_and_the_live_copy() {
     );
 }
 
+/// The approval mode is host-owned state: a member (sessions.write,
+/// no settings.manage) must not move it — the runtime twin of the
+/// admin `permissions.set-mode` door refuses member and leaves the
+/// persisted mode untouched.
+#[test]
+fn a_member_cannot_set_the_host_approval_mode() {
+    use openbutler_daemon::auth::UserStore;
+
+    let dir = temp_data_dir("sw-mode-member");
+    std::fs::write(dir.join("settings.yaml"), "approvalMode: workspace\n").unwrap();
+    let store = UserStore::new(&dir);
+    store.create("owner", "correct horse battery").unwrap();
+    store.add("guest", "member password 1", "member").unwrap();
+    let member_id = store
+        .verify("guest", "member password 1")
+        .unwrap()
+        .expect("member id");
+
+    let host = Host::new();
+    host.reload_settings(&dir).unwrap();
+
+    let mut state = DispatchState::new();
+    state.set_remote(true);
+    state.set_user(&member_id);
+    state.binding_key = Some(common::WORKSPACE_KEY.to_owned());
+    let (role, caps) = store.role_and_capabilities(&member_id).unwrap();
+    assert_eq!(role, "member");
+    assert!(caps.iter().any(|c| c == "sessions.write"));
+    assert!(!caps.iter().any(|c| c == "settings.manage"));
+    state.set_role(&role);
+    state.set_capabilities(caps);
+
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "1",
+            "runtime.save-approval-mode",
+            &[("mode", json!("full-access"))],
+        ),
+    );
+    assert_eq!(failure_text(response), "Permission denied.");
+
+    let yaml = std::fs::read_to_string(dir.join("settings.yaml")).unwrap();
+    assert!(
+        yaml.contains("approvalMode: workspace") && !yaml.contains("full-access"),
+        "the persisted mode is untouched: {yaml}"
+    );
+    assert_eq!(
+        format!(
+            "{:?}",
+            host.settings()
+                .as_ref()
+                .expect("settings stay loaded")
+                .store
+                .approval_mode
+        ),
+        "Workspace",
+        "the live copy is untouched"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn flush_passes_for_an_open_chat_and_reports_a_missing_one() {
     let dir = temp_data_dir("sw-flush");

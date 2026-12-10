@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use common::temp_data_dir;
 use openbutler_daemon::dispatch::Host;
-use openbutler_daemon::executor::{MISSING_ORIGIN_SENTENCE, OriginHandle, registry};
+use openbutler_daemon::executor::{MISSING_ORIGIN_SENTENCE, OriginBinding, OriginHandle, registry};
 use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::server;
 use openbutler_daemon::settings::ApprovalMode;
@@ -72,6 +72,13 @@ fn context(dir: &Path, origin: &str) -> ToolCallContext {
     .with_origin(origin)
 }
 
+fn test_binding() -> OriginBinding {
+    OriginBinding {
+        account_id: "remote-test-account".to_owned(),
+        session_id: "ses-remote-test".to_owned(),
+    }
+}
+
 /// A handle plus its receive lane; the maps are shared with the fake.
 fn remote_handle() -> (OriginHandle, mpsc::UnboundedReceiver<Vec<u8>>) {
     let (tx, rx) = mpsc::unbounded_channel();
@@ -97,7 +104,7 @@ async fn a_remote_job_classifies_offers_and_completes() {
     let dir = temp_data_dir("remote-happy");
     let (handle, mut rx) = remote_handle();
     let fake_handle = handle.clone();
-    registry().subscribe(origin, handle);
+    registry().subscribe(origin, handle, test_binding());
 
     let fake = tokio::spawn(async move {
         // The classify probe: answer from the origin's own files.
@@ -181,7 +188,7 @@ async fn a_state_classify_refuses_before_any_offer() {
     let dir = temp_data_dir("remote-state");
     let (handle, mut rx) = remote_handle();
     let fake_handle = handle.clone();
-    registry().subscribe(origin, handle);
+    registry().subscribe(origin, handle, test_binding());
 
     let fake = tokio::spawn(async move {
         let probe = parse_frame(rx.recv().await.expect("classify probe"));
@@ -223,7 +230,7 @@ async fn a_disconnect_before_the_classify_answer_fails_with_the_pinned_sentence(
     let origin = "machine-gone-1";
     let dir = temp_data_dir("remote-gone");
     let (handle, rx) = remote_handle();
-    registry().subscribe(origin, handle);
+    registry().subscribe(origin, handle, test_binding());
 
     // The origin takes the probe and never answers: its lane closes.
     drop(rx);
@@ -470,4 +477,101 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The claim binds to the admitting account: a second account cannot
+/// steal a live origin, and revoking the owning member kills its pump
+/// at the next job frame (the lease re-verification), unregistering
+/// the origin instead of leaving a revoked executor receiving jobs.
+#[tokio::test]
+async fn a_revoked_accounts_pump_dies_and_its_origin_cannot_be_stolen() {
+    use openbutler_daemon::auth::UserStore;
+    use tokio::io::AsyncWriteExt;
+
+    let data_dir = temp_data_dir("remote-reval");
+    let store = UserStore::new(&data_dir);
+    store.create("owner", "correct horse battery").unwrap();
+    store.add("guest", "member password 1", "member").unwrap();
+    let member_id = store
+        .verify("guest", "member password 1")
+        .unwrap()
+        .expect("member id");
+
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+    let origin = "machine-reval-1";
+
+    // The member logs in over the pipe and subscribes its origin.
+    let login = exchange(
+        &mut stream,
+        r#"{"version":2,"id":"login-member","action":"login","username":"guest","password":"member password 1","device":"poc-reval"}"#,
+    )
+    .await;
+    assert!(login.contains("token"), "member login: {login}");
+    let ack = exchange(
+        &mut stream,
+        &format!(
+            r#"{{"version":2,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
+    assert_eq!(
+        registry().binding(origin).map(|b| b.account_id),
+        Some(member_id.clone()),
+        "the claim binds to the admitting account"
+    );
+
+    // A different account cannot steal the claimed origin.
+    let endpoint = server::socket::endpoint_for(&data_dir);
+    let mut other = client::connect(&endpoint).await;
+    let login2 = exchange(
+        &mut other,
+        r#"{"version":2,"id":"login-admin","action":"login","username":"owner","password":"correct horse battery","device":"poc-reval-2"}"#,
+    )
+    .await;
+    assert!(login2.contains("token"), "admin login: {login2}");
+    let refused = exchange(
+        &mut other,
+        &format!(
+            r#"{{"version":2,"id":"sub2","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(
+        refused.contains("already claimed"),
+        "cross-account claim refuses: {refused}"
+    );
+    assert_eq!(
+        registry().binding(origin).map(|b| b.account_id),
+        Some(member_id.clone()),
+        "the original claim survives the steal attempt"
+    );
+
+    // Revoke the member: disable deletes its device sessions, so the
+    // pump's re-verification fails at the next job frame and the pump
+    // unregisters instead of answering classify probes for it.
+    store.disable("guest").expect("disable member");
+    let mut payload =
+        br#"{"version":2,"id":"probe-1","action":"job.classify","payload":{"scope":"workspace"}}"#
+            .to_vec();
+    payload.push(b'\n');
+    stream.write_all(&payload).await.unwrap();
+    for _ in 0..100 {
+        if registry().get(origin).is_none() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+    assert!(
+        registry().get(origin).is_none(),
+        "the revoked pump unregistered"
+    );
+    assert!(
+        registry().binding(origin).is_none(),
+        "the binding released with the pump"
+    );
+
+    stop(&host, served).await;
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&data_dir);
 }

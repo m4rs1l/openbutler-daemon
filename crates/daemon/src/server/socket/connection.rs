@@ -31,7 +31,7 @@ use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::auth::{AuthService, ClientSession};
 use crate::dispatch::{self, Host};
-use crate::executor::OriginHandle;
+use crate::executor::{OriginBinding, OriginHandle, SubscribeOutcome};
 use crate::store::device_sessions::expires_at_iso;
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
@@ -412,15 +412,6 @@ where
             let probe_jobs: Arc<
                 Mutex<HashMap<String, oneshot::Sender<openbutler_protocol::job::ClassifyAnswer>>>,
             > = Arc::new(Mutex::new(HashMap::new()));
-            crate::executor::registry().subscribe(
-                &origin,
-                OriginHandle {
-                    to_origin: tx,
-                    pending: pending_jobs.clone(),
-                    outputs: output_jobs.clone(),
-                    probes: probe_jobs.clone(),
-                },
-            );
             // The ack rides the same envelope every door uses; computed
             // before the subscribe so a serialization failure (which
             // cannot happen for a Value payload) leaves no slot behind.
@@ -433,12 +424,49 @@ where
                 bytes
             });
             let Ok(ack) = ack else {
-                crate::executor::registry().drop_origin_if_current(&origin, &mine);
                 drop(dispatch_state);
                 drop(roster);
                 drop_connection(outbound, writer_task).await;
                 return;
             };
+            // The claim binds to the admission identity: the remote
+            // account and device session that authenticated this
+            // connection, or the empty machine account on the trusted
+            // pipe. Another account's live claim is never displaced.
+            let binding = match &remote_identity {
+                Some(identity) => OriginBinding {
+                    account_id: identity.session.user_id.clone(),
+                    session_id: identity.session.id.clone(),
+                },
+                None => OriginBinding {
+                    account_id: String::new(),
+                    session_id: String::new(),
+                },
+            };
+            let outcome = crate::executor::registry().subscribe(
+                &origin,
+                OriginHandle {
+                    to_origin: tx,
+                    pending: pending_jobs.clone(),
+                    outputs: output_jobs.clone(),
+                    probes: probe_jobs.clone(),
+                },
+                binding,
+            );
+            if outcome == SubscribeOutcome::Refused {
+                let _ = reply(
+                    &outbound,
+                    dispatch::envelope_failure(
+                        &request.id,
+                        "That origin is already claimed by another account.",
+                    ),
+                )
+                .await;
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            }
             if outbound.send_confirmed(ack).await.is_err() {
                 crate::executor::registry().drop_origin_if_current(&origin, &mine);
                 drop(dispatch_state);
@@ -447,7 +475,15 @@ where
                 return;
             }
             // The pump: commands out, job results in, until the socket
-            // ends or a newer subscribe displaces this origin.
+            // ends or a newer subscribe displaces this origin. The
+            // admission session is re-verified on every inbound job
+            // frame and on this lease tick, so a disabled, removed or
+            // revoked account's subscription ends within one lease even
+            // while idle — the main loop's per-frame verify, carried
+            // into the pump (a machine-local pipe subscription holds no
+            // session to re-verify and is trusted by the door itself).
+            let mut lease = tokio::time::interval(Duration::from_secs(30));
+            lease.tick().await;
             loop {
                 tokio::select! {
                     changed = close_rx.changed() => {
@@ -455,8 +491,16 @@ where
                             break;
                         }
                     }
+                    _ = lease.tick() => {
+                        if !pump_session_valid(&auth, &remote_identity).await {
+                            break;
+                        }
+                    }
                     frame = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending) => {
                         let Some(frame) = frame else { break };
+                        if !pump_session_valid(&auth, &remote_identity).await {
+                            break;
+                        }
                         // Only job frames belong to the pump; anything
                         // else is not this connection's business.
                         if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame) {
@@ -661,6 +705,19 @@ fn opens_with_admission(frame: &[u8]) -> bool {
             FirstFrame::Login { .. } | FirstFrame::Auth { .. }
         )
     })
+}
+
+/// Whether a pump's admission session still verifies — the main loop's
+/// per-frame check, reused at the pump's lease ticks and inbound job
+/// frames. A machine-local subscription (no signed-in identity) holds
+/// no session and needs none.
+async fn pump_session_valid(auth: &AuthService, identity: &Option<RemoteIdentity>) -> bool {
+    match identity {
+        Some(identity) => {
+            matches!(auth.verify(&identity.token).await, Ok(Some(current)) if current.id == identity.session.id)
+        }
+        None => true,
+    }
 }
 
 /// The admission verdict for one opening frame: answer with the fixed

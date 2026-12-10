@@ -7,7 +7,9 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use openbutler_daemon::executor::{OriginHandle, OriginRegistry, RouteDecision, route_origin};
+use openbutler_daemon::executor::{
+    OriginBinding, OriginHandle, OriginRegistry, RouteDecision, route_origin,
+};
 use openbutler_daemon::settings::ApprovalMode;
 use openbutler_daemon::tool_runtime::pipeline::ToolCallContext;
 use openbutler_protocol::session::ExecutionHost;
@@ -28,6 +30,10 @@ fn subscribed(origin: &str) -> (OriginRegistry, mpsc::UnboundedReceiver<Vec<u8>>
                 HashMap::<String, mpsc::UnboundedSender<_>>::new(),
             )),
             probes: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
+        },
+        OriginBinding {
+            account_id: "routing-test".to_owned(),
+            session_id: "ses-routing-test".to_owned(),
         },
     );
     (registry, rx)

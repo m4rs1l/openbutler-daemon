@@ -3,9 +3,11 @@
 //! In-memory only (spec: remote client executor, faz8a task 3): the
 //! registry never persists and never holds secrets — a slot exists
 //! exactly while the origin's connection does. One live executor per
-//! origin: a newer subscribe displaces the older handle, which closes
-//! its channel, so the displaced pump exits on its next receive
-//! instead of stealing jobs.
+//! origin: a newer subscribe from the **same account** displaces the
+//! older handle, which closes its channel, so the displaced pump exits
+//! on its next receive instead of stealing jobs. A subscribe from a
+//! different account never displaces: the claim the connection proved
+//! at admission owns the origin until its pump ends.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,61 +51,121 @@ pub struct OriginHandle {
     pub probes: Arc<Mutex<HashMap<String, oneshot::Sender<ClassifyAnswer>>>>,
 }
 
-/// One slot per origin id.
+/// Who claimed an origin: the account whose authenticated connection
+/// subscribed it, and that connection's device session. A machine-local
+/// (pipe) subscription without sign-in carries the empty account — the
+/// pipe's OS-level trust is its identity, and it binds like any other
+/// account so a remote claim cannot displace it (or vice versa).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginBinding {
+    pub account_id: String,
+    pub session_id: String,
+}
+
+/// The verdict of one subscribe attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SubscribeOutcome {
+    /// No slot existed for this origin.
+    Fresh,
+    /// A live slot from the same account was displaced (reconnect).
+    Replaced,
+    /// Another account holds this origin: the claim is refused and the
+    /// existing slot and binding are untouched.
+    Refused,
+}
+
+#[derive(Debug, Default)]
+struct RegistryInner {
+    slots: HashMap<String, OriginHandle>,
+    bindings: HashMap<String, OriginBinding>,
+}
+
+/// One slot per origin id, each bound to the account that claimed it.
 #[derive(Debug, Default)]
 pub struct OriginRegistry {
-    slots: Mutex<HashMap<String, OriginHandle>>,
+    inner: Mutex<RegistryInner>,
 }
 
 impl OriginRegistry {
-    /// Registers `handle` for `origin`, displacing any older slot: the
-    /// displaced handle drops here, its channel closes, and the old
-    /// pump ends — newest wins, never two live executors for one
-    /// origin.
-    pub fn subscribe(&self, origin: &str, handle: OriginHandle) {
+    /// Registers `handle` for `origin` under `binding`, displacing any
+    /// older slot **from the same account**: the displaced handle drops
+    /// here, its channel closes, and the old pump ends — never two live
+    /// executors for one origin. A claim from a different account is
+    /// [`SubscribeOutcome::Refused`] and leaves the slot untouched.
+    pub fn subscribe(
+        &self,
+        origin: &str,
+        handle: OriginHandle,
+        binding: OriginBinding,
+    ) -> SubscribeOutcome {
         let displaced = {
-            let mut slots = self
-                .slots
+            let mut inner = self
+                .inner
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            slots.insert(origin.to_owned(), handle)
+            if let Some(existing) = inner.bindings.get(origin)
+                && existing.account_id != binding.account_id
+            {
+                return SubscribeOutcome::Refused;
+            }
+            let displaced = inner.slots.insert(origin.to_owned(), handle);
+            inner.bindings.insert(origin.to_owned(), binding);
+            displaced
         };
         // Dropping outside the lock: the channel closes as soon as the
         // displaced pump observes it, with no lock held across that.
-        drop(displaced);
+        match displaced {
+            Some(old) => {
+                drop(old);
+                SubscribeOutcome::Replaced
+            }
+            None => SubscribeOutcome::Fresh,
+        }
     }
 
     /// The live handle for `origin`, if an executor is subscribed.
     pub fn get(&self, origin: &str) -> Option<OriginHandle> {
-        let slots = self
-            .slots
+        let inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.get(origin).cloned()
+        inner.slots.get(origin).cloned()
     }
 
-    /// Removes the slot when the origin's connection ends.
-    pub fn drop_origin(&self, origin: &str) {
-        let mut slots = self
-            .slots
+    /// The account bound to `origin`, if claimed.
+    pub fn binding(&self, origin: &str) -> Option<OriginBinding> {
+        let inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        slots.remove(origin);
+        inner.bindings.get(origin).cloned()
+    }
+
+    /// Removes the slot (and its binding) when the origin's connection ends.
+    pub fn drop_origin(&self, origin: &str) {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        inner.slots.remove(origin);
+        inner.bindings.remove(origin);
     }
 
     /// Removes the slot only while it is still `sender`'s — the pump's
     /// exit path. A newer subscribe must never lose its slot to an
     /// older connection's teardown (re-subscribe during disconnect).
     pub fn drop_origin_if_current(&self, origin: &str, sender: &mpsc::UnboundedSender<Vec<u8>>) {
-        let mut slots = self
-            .slots
+        let mut inner = self
+            .inner
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if slots
+        if inner
+            .slots
             .get(origin)
             .is_some_and(|handle| handle.to_origin.same_channel(sender))
         {
-            slots.remove(origin);
+            inner.slots.remove(origin);
+            inner.bindings.remove(origin);
         }
     }
 }
