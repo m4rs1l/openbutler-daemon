@@ -77,6 +77,7 @@ pub async fn bind_plane(port: u16) -> Result<(tokio::net::TcpListener, u16), Str
     Ok((listener, bound))
 }
 
+pub(crate) use admission::{ensure_plane_token, read_plane_token};
 /// The operator's stop, written when a host is stopped on purpose so the
 /// health pass does not undo the decision. `start`/`restart` clear it: a
 /// decision to run again supersedes the decision to stay down.
@@ -129,6 +130,10 @@ pub async fn serve_listener(
     }
     let logger = crate::logging::Logger::for_data_dir(&data_dir);
     host.set_logger(logger.clone());
+    // The machine credential exists before the first knock can
+    // arrive; without one the loopback machine arm stays shut and
+    // only named logins ride this plane.
+    let plane_token = ensure_plane_token(&data_dir);
     {
         let mut fields = serde_json::Map::new();
         fields.insert(
@@ -168,13 +173,22 @@ pub async fn serve_listener(
             .accept()
             .await
             .map_err(|error| format!("the control plane lost its listener: {error}"))?;
-        // Loopback is the machine itself, the way the host pipe is: the
-        // operating system already proved who is asking.
+        // Loopback is necessary for the machine credential below but
+        // never sufficient: the peer address proves no OS user, so
+        // admission still demands the credential file's token.
         let loopback = peer.ip().is_loopback();
         let data_dir = data_dir.clone();
         let host = host.clone();
+        let plane_token = plane_token.clone();
         tokio::spawn(async move {
-            let _ = admission::handle_connection(stream, host, data_dir, loopback).await;
+            let _ = admission::handle_connection(
+                stream,
+                host,
+                data_dir,
+                loopback,
+                plane_token.as_deref(),
+            )
+            .await;
         });
     }
 }
@@ -250,8 +264,20 @@ mod tests {
         let dir = temp_data_dir("knock-e2e");
         let (listener, bound) = bind_plane(0).await.expect("the plane binds");
         let served = tokio::spawn(serve_listener(listener, dir.clone()));
-        let client =
-            crate::sandbox::client::SandboxClient::with_url(format!("ws://127.0.0.1:{bound}"));
+        // The plane generates its machine credential at startup; the
+        // client presents exactly that file's token.
+        let mut token = None;
+        for _ in 0..100 {
+            token = read_plane_token(&dir);
+            if token.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+        let client = crate::sandbox::client::SandboxClient::with_token(
+            format!("ws://127.0.0.1:{bound}"),
+            token.expect("the plane generated its credential"),
+        );
         let mut payload = serde_json::Map::new();
         payload.insert("op".to_owned(), serde_json::json!("inspect"));
         payload.insert(
@@ -268,42 +294,6 @@ mod tests {
             "the knock reached the handler: {text}"
         );
         served.abort();
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    /// The machine's own door: loopback admits without a session - the
-    /// peer address is the identity, the same trust the host pipe carries.
-    /// A remote peer with the same marker is refused unchanged. The
-    /// frame is the client's own `knock_frame()`, so the client and
-    /// this admission test can never drift apart again (an empty token
-    /// does not classify as `auth` and the real knock was refused).
-    #[tokio::test]
-    async fn loopback_admits_the_machine_and_a_remote_peer_still_authenticates() {
-        let dir = temp_data_dir("loopback");
-        let auth = AuthService::new(dir.clone(), crate::auth::SignInGate::default());
-        let frame = crate::sandbox::client::knock_frame().into_bytes();
-
-        match admit(&auth, &frame, &dir, true).await {
-            Admitted::Ok { identity, .. } => {
-                assert_eq!(identity.session.id, "local", "the machine's own id");
-                assert!(
-                    identity.session.user_id.is_empty(),
-                    "no account rides a loopback connection"
-                );
-            }
-            Admitted::Denied { nack } => panic!("loopback must admit: {nack:?}"),
-        }
-
-        match admit(&auth, &frame, &dir, false).await {
-            Admitted::Denied { nack } => {
-                let text = serde_json::to_string(&nack).unwrap();
-                assert!(
-                    text.contains("Sign-in needed"),
-                    "a remote empty token is refused: {text}"
-                );
-            }
-            Admitted::Ok { .. } => panic!("a remote peer must authenticate"),
-        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 

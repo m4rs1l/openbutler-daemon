@@ -26,9 +26,7 @@ use std::sync::OnceLock;
 use crate::tool_runtime::pipeline::{DEFAULT_TOOL_TIMEOUT_SECONDS, MAX_TOOL_TIMEOUT_SECONDS};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
-use classify::classify_token;
 use spawn::run_shell;
-use tokens::path_tokens;
 
 const MAX_COMMAND_CHARS: usize = 10_000;
 
@@ -78,16 +76,17 @@ pub fn execute_command(
         None => resolve_command_directory(input.get("cwd"), &env.workspace_root),
     };
     // Execution-time refusals (spec: self-protected enforcement point 4):
-    // full access never reaches a state path - the cwd and the command's
-    // own path tokens refuse outright, not merely approval-gated.
+    // full access never reaches a state path. The guard runs the full
+    // command scope — cd chains (canonicalized per step), path patterns
+    // and token classification against the effective directory — so a
+    // `cd` through a junction and a bare read there refuse exactly like
+    // the gate would classify them. Outside stays runnable: full access
+    // is the owner's standing answer for everything but the state set.
     if let Err(message) = crate::self_protected::refuse_state_path_in(&env.data_dir, &target) {
         return json!({ "status": "error", "error": message });
     }
-    let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
-    for token in path_tokens(&command) {
-        if classify_token(&token, &target, &roots, &env.data_dir) == WorkspaceScope::State {
-            return json!({ "status": "error", "error": crate::self_protected::REFUSAL });
-        }
+    if command_scope(&command, &target, env) == WorkspaceScope::State {
+        return json!({ "status": "error", "error": crate::self_protected::REFUSAL });
     }
     let timeout = timeout_seconds
         .filter(|seconds| (1..=MAX_TOOL_TIMEOUT_SECONDS).contains(seconds))

@@ -321,7 +321,7 @@ fn the_last_admin_survives_a_disable() {
 }
 
 #[test]
-fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did_it() {
+fn disabling_a_second_account_revokes_its_sessions_and_reenable_does_not_resurrect_them() {
     let dir = temp_data_dir("users-disable");
     let admin_id = bootstrap(&dir);
     insert_member(&dir, "usr-MEMBER0001", "guest");
@@ -329,7 +329,7 @@ fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did
     let now = chrono::Utc::now().timestamp_millis() as u64;
     let issued = sessions
         .mint("usr-MEMBER0001", "laptop", now)
-        .expect("a session to keep");
+        .expect("a session to revoke");
     let host = Host::new();
 
     let mut state = admin_state(&dir, &admin_id);
@@ -344,17 +344,13 @@ fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did
         panic!("a second admin disables the member");
     };
 
-    // Disable is a sign-off, not a deletion: the rows survive...
+    // Disable is a sign-off: the live credential rows are revoked in
+    // the same transaction (the audit chain, not the session rows,
+    // is the history), and the token verifies nowhere.
     let kept = sessions
         .list_for_user("usr-MEMBER0001", now)
         .expect("the rows stay readable");
-    assert_eq!(
-        kept.len(),
-        1,
-        "disable keeps the session rows: the history is account data"
-    );
-    // ...and the disabled account's session verifies nowhere (the
-    // account itself is what kills it, not a row delete).
+    assert_eq!(kept.len(), 0, "disable revokes the account's sessions");
     assert!(
         sessions.verify(&issued.token, now).unwrap().is_none(),
         "a disabled account's session is dead"
@@ -366,6 +362,24 @@ fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did
         .expect("the row was kept");
     assert!(!guest.enabled);
 
+    // Re-enabling signs the account back in fresh: the pre-disable
+    // token stays dead instead of resurrecting with the account.
+    let mut state = admin_state(&dir, &admin_id);
+    let response = call(
+        &host,
+        &dir,
+        &mut state,
+        "user.enable",
+        json!({ "username": "guest" }),
+    );
+    let DaemonResponse::Success { .. } = response else {
+        panic!("the admin re-enables the member");
+    };
+    assert!(
+        sessions.verify(&issued.token, now).unwrap().is_none(),
+        "a pre-disable token must not resurrect on re-enable"
+    );
+
     // The chain carries the account that asked.
     let mut state = admin_state(&dir, &admin_id);
     let response = call(&host, &dir, &mut state, "audit.query", json!({}));
@@ -373,10 +387,11 @@ fn disabling_a_second_account_keeps_its_session_rows_and_the_chain_names_who_did
         panic!("the admin reads the chain");
     };
     let records = result["records"].as_array().unwrap();
-    assert_eq!(records[0]["event"], "audit.user_disabled");
-    assert_eq!(records[0]["result"], "ok");
-    assert_eq!(records[0]["target"], "guest");
-    assert_eq!(records[0]["user"], admin_id);
+    assert_eq!(records[0]["event"], "audit.user_enabled");
+    assert_eq!(records[1]["event"], "audit.user_disabled");
+    assert_eq!(records[1]["result"], "ok");
+    assert_eq!(records[1]["target"], "guest");
+    assert_eq!(records[1]["user"], admin_id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

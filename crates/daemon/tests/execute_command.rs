@@ -414,3 +414,45 @@ fn the_data_dir_variable_is_refused_at_execution_too() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&env.data_dir);
 }
+
+/// Regression (security hunt): a `cd` through a junction into the
+/// state set, then a bare filename read there, refused at execution
+/// time. The classify walked `cd` steps canonicalized; the execution
+/// guard used to class tokens in isolation, where both bare names
+/// (`link`, `keys.json`) claimed Workspace and the read slipped
+/// through on the direct-execute (full-access) path. Windows
+/// junctions need no privilege to plant.
+#[cfg(windows)]
+#[test]
+fn a_cd_through_a_junction_into_state_is_refused_at_execution() {
+    let dir = temp_data_dir("exec-junction-cd");
+    let env = environment(&dir);
+    std::fs::write(env.data_dir.join("keys.json"), "STATESECRET\n").unwrap();
+    let link = dir.join("link");
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/c",
+            "mklink",
+            "/J",
+            &link.display().to_string(),
+            &env.data_dir.display().to_string(),
+        ])
+        .status()
+        .expect("mklink");
+    assert!(status.success(), "junction created");
+
+    assert_eq!(
+        command_scope("cd link; cat keys.json", &env.workspace_root, &env),
+        WorkspaceScope::State,
+        "the gate classifier sees the cd into state"
+    );
+    let value = command("cd link; cat keys.json", &env);
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}

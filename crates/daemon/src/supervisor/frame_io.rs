@@ -18,6 +18,12 @@ pub(super) async fn send_frame(ws: &mut PlaneSocket, response: &DaemonResponse) 
 
 /// One request frame off the WebSocket: text and binary both carry the
 /// same newline-delimited JSON the decoder expects.
+///
+/// The frames-per-message count is capped before the decoder splits
+/// the message (the framed door's per-read cap, mirrored): without
+/// it one peer message of bare newlines allocates one empty frame
+/// per byte before admission ever sees the first — an unauthenticated
+/// memory spike on this door's first read.
 pub(super) async fn read_ws_frame(
     ws: &mut PlaneSocket,
     decoder: &mut FrameDecoder,
@@ -29,10 +35,22 @@ pub(super) async fn read_ws_frame(
         }
         match ws.next().await {
             Some(Ok(Message::Text(text))) => {
+                if text
+                    .as_bytes()
+                    .iter()
+                    .filter(|byte| **byte == b'\n')
+                    .count()
+                    > 1024
+                {
+                    return None;
+                }
                 let frames = decoder.append(text.as_bytes()).ok()?;
                 pending.extend(frames);
             }
             Some(Ok(Message::Binary(bytes))) => {
+                if bytes.iter().filter(|byte| **byte == b'\n').count() > 1024 {
+                    return None;
+                }
                 let frames = decoder.append(&bytes).ok()?;
                 pending.extend(frames);
             }

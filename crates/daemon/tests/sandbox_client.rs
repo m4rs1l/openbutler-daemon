@@ -51,7 +51,7 @@ fn the_frames_are_pinned() {
     use openbutler_protocol::envelope::DaemonRequest;
 
     assert_eq!(
-        knock_frame(),
+        knock_frame("local"),
         format!(
             "{{\"version\":{},\"id\":\"sandbox-knock\",\"action\":\"auth\",\"token\":\"local\"}}\n",
             openbutler_protocol::DAEMON_PROTOCOL_VERSION
@@ -59,7 +59,7 @@ fn the_frames_are_pinned() {
         "the knock shape is the admission contract"
     );
     assert!(
-        knock_frame().ends_with('\n'),
+        knock_frame("local").ends_with('\n'),
         "the decoder only completes newline-terminated frames"
     );
 
