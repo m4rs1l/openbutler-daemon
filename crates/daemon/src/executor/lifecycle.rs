@@ -153,11 +153,22 @@ fn is_executor_process(pid: u64) -> bool {
     let Some(process) = system.process(target) else {
         return false;
     };
-    let name = process.name().to_string_lossy().to_lowercase();
-    name == "openbutlerd"
-        || name == "openbutlerd.exe"
-        || name == "openbutler-executor"
-        || name == "openbutler-executor.exe"
+    // Identity by executable path stem, not process name: Linux
+    // truncates comm to 15 chars, so `openbutler-executor` reads
+    // back as `openbutler-exec` there while the exe path stays
+    // exact on every platform.
+    let stem = process.exe().file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+    match stem {
+        Some(stem) => stem == "openbutlerd" || stem == "openbutler-executor",
+        None => {
+            let name = process.name().to_string_lossy().to_lowercase();
+            name == "openbutlerd"
+                || name == "openbutlerd.exe"
+                || name == "openbutler-executor"
+                || name == "openbutler-executor.exe"
+                || name == "openbutler-exec"
+        }
+    }
 }
 
 /// The status probe: the pid file names the serve and the process is
