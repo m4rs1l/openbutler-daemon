@@ -64,17 +64,34 @@ pub fn entry_main(args: Vec<String>) -> i32 {
                 1
             }
         },
-        "enable" | "disable" => {
+        "enable" => {
             let Ok(exe) = std::env::current_exe() else {
                 eprintln!("{name}: could not locate its own executable");
                 return 1;
             };
-            let result = if mode == "enable" {
-                crate::autostart::install(&crate::autostart::Entry::executor(exe))
-            } else {
-                crate::autostart::uninstall_for(crate::autostart::EntryKind::Executor, &exe)
+            match crate::autostart::install(&crate::autostart::Entry::executor(exe)) {
+                Ok(sentence) => {
+                    println!("{sentence}");
+                    0
+                }
+                Err(message) => {
+                    eprintln!("{name}: {message}");
+                    1
+                }
+            }
+        }
+        "disable" => {
+            let Ok(exe) = std::env::current_exe() else {
+                eprintln!("{name}: could not locate its own executable");
+                return 1;
             };
-            match result {
+            // Stop first: a serve that refuses to stop keeps its
+            // registration, so the disable can be retried whole.
+            if let Err(message) = super::shutdown(&data_dir) {
+                eprintln!("{name}: {message}");
+                return 1;
+            }
+            match crate::autostart::uninstall_for(crate::autostart::EntryKind::Executor, &exe) {
                 Ok(sentence) => {
                     println!("{sentence}");
                     0

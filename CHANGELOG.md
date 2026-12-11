@@ -35,7 +35,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   tool failures carry a remediation install command beside the pinned
   sentence, which does not change.
 - Executor self-update: `openbutler executor update` fetches the
-  signed executor asset, verifies `SHA256SUMS`, refuses while jobs
+  checksum-verified executor asset, verifies `SHA256SUMS`, refuses while jobs
   are running, swaps with rollback, and restarts the serve.
 
 ## [0.1.1] - 2026-12-11

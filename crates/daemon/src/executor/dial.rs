@@ -366,7 +366,7 @@ fn hostname() -> String {
 /// this machine's origin, and pumps until the door closes (faz8b
 /// task2): `Ok(())` is a clean end, `Err` is a fixed sentence — the
 /// daemon's own refusal travels unchanged.
-async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
+async fn dial_once(data_dir: &Path) -> Result<bool, DialFailure> {
     // The credential fails before any byte leaves (the plan's contract).
     let token = read_credential_token(data_dir)
         .ok_or_else(|| DialFailure::Refused(NO_SIGN_IN.to_owned()))?;
@@ -413,7 +413,12 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
                 DialFailure::Refused("The daemon refused the executor handshake.".to_owned())
             })?,
         openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
-            return Err(DialFailure::Refused(error));
+            if error.contains("No common executor protocol version") {
+                return Err(DialFailure::Refused(error));
+            }
+            // A daemon that predates hello refuses the frame itself:
+            // fall through auth-first at the current wire version.
+            openbutler_protocol::DAEMON_PROTOCOL_VERSION
         }
     };
 
@@ -535,7 +540,9 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
                     .keys()
                     .cloned()
                     .collect();
-                let _ = super::lifecycle::write_jobs_state(data_dir, &running);
+                if let Err(error) = super::lifecycle::write_jobs_state(data_dir, &running) {
+                    eprintln!("openbutler-executor: jobs state not written: {error}");
+                }
                 let data_dir = data_dir.to_owned();
                 let out_tx = out_tx.clone();
                 let registry = Arc::clone(&registry);
@@ -575,10 +582,12 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
             _ => {}
         }
     }
-    let _ = super::lifecycle::write_jobs_state(data_dir, &[]);
+    if let Err(error) = super::lifecycle::write_jobs_state(data_dir, &[]) {
+        eprintln!("openbutler-executor: jobs state not written: {error}");
+    }
     drop(out_tx);
     let _ = writer_task.await;
-    Ok(())
+    Ok(true)
 }
 
 /// Dials, authenticates, subscribes and pumps until the door closes.
@@ -590,7 +599,15 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
     let mut attempt: u32 = 0;
     loop {
         match dial_once(data_dir).await {
-            Ok(()) => return Ok(()),
+            // A clean pump end means the door closed after a real
+            // subscription (daemon restart): redial from the shortest
+            // backoff instead of exiting — no autostart flavor
+            // restarts a clean exit everywhere, and this serve's job
+            // is to stay reachable.
+            Ok(_) => {
+                attempt = 0;
+                tokio::time::sleep(retry_sleep(attempt)).await;
+            }
             Err(DialFailure::Refused(sentence)) => return Err(sentence),
             Err(DialFailure::Unreachable) => {
                 tokio::time::sleep(retry_sleep(attempt)).await;

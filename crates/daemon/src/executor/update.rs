@@ -1,4 +1,4 @@
-//! Executor self-update: fetch the signed executor asset, verify its
+//! Executor self-update: fetch the checksum-verified executor asset, verify its
 //! checksum, refuse while jobs run, swap through the shared
 //! rename-and-rollback pattern, restart and verify (packaging spec
 //! section 8). All update logic lives here in the binary; installers
@@ -39,13 +39,13 @@ pub async fn update(data_dir: &Path, exe: &Path) -> Result<String, String> {
     {
         let tag = std::env::var("OPENBUTLER_EXECUTOR_UPDATE_VERSION")
             .unwrap_or_else(|_| "test".to_owned());
-        return update_from(data_dir, exe, &base, &platform_asset(&tag)).await;
+        return update_from(data_dir, exe, &base, &platform_asset(&tag), &tag).await;
     }
     let client = reqwest::Client::new();
     let tag = latest_tag(&client).await?;
     let bare = tag.strip_prefix('v').unwrap_or(&tag).to_owned();
     let base = format!("{RELEASES_DOWNLOAD}/{tag}");
-    update_from(data_dir, exe, &base, &platform_asset(&bare)).await
+    update_from(data_dir, exe, &base, &platform_asset(&bare), &bare).await
 }
 
 async fn latest_tag(client: &reqwest::Client) -> Result<String, String> {
@@ -69,16 +69,31 @@ async fn latest_tag(client: &reqwest::Client) -> Result<String, String> {
 }
 
 /// The update flow against an explicit release directory (the test
-/// seam and the production path share it).
+/// seam and the production path share it). `expected_version` is
+/// the release tag the started binary must report back.
 pub async fn update_from(
     data_dir: &Path,
     exe: &Path,
     base_url: &str,
     asset_name: &str,
+    expected_version: &str,
 ) -> Result<String, String> {
+    if exe.file_stem().map(|s| s == "openbutlerd").unwrap_or(false) {
+        return Err(
+            "The daemon updates itself with `openbutler daemon update`; run update from openbutler-executor."
+                .to_owned(),
+        );
+    }
     if !super::lifecycle::jobs_running(data_dir).is_empty() {
         return Err(
             "The executor is running jobs. Wait for them to finish, then update.".to_owned(),
+        );
+    }
+    let was_running = matches!(super::status(data_dir), super::LifecycleStatus::Running(_));
+    if was_running && !super::lifecycle::jobs_state_known(data_dir) {
+        return Err(
+            "Could not verify the executor is idle (jobs state missing or stale). Restart the executor, then update."
+                .to_owned(),
         );
     }
     let client = reqwest::Client::new();
@@ -86,23 +101,58 @@ pub async fn update_from(
     let staged = exe.with_extension("new");
     extract_executor(&bytes, &staged)?;
     crate::update::make_executable(&staged)?;
-    let was_running = matches!(super::status(data_dir), super::LifecycleStatus::Running(_));
+    // Idle recheck immediately before the kill: a job that started
+    // during the download must refuse here, not die mid-flight.
+    if !super::lifecycle::jobs_running(data_dir).is_empty() {
+        let _ = std::fs::remove_file(&staged);
+        return Err(
+            "The executor is running jobs. Wait for them to finish, then update.".to_owned(),
+        );
+    }
     if was_running {
         super::shutdown(data_dir)?;
     }
     let backup = crate::update::swap_binary(exe, &staged)?;
-    match spawn_serve(exe, data_dir).and_then(|_child| wait_running(data_dir)) {
+    if !was_running {
+        return Ok(format!(
+            "Executor updated. The executor was stopped and stays stopped. Previous build kept as {}.",
+            backup.display()
+        ));
+    }
+    match spawn_serve(exe, data_dir)
+        .and_then(|_child| wait_running(data_dir))
+        .and_then(|()| version_probe(exe, expected_version))
+    {
         Ok(()) => Ok(format!(
-            "Executor updated. Previous build kept as {}.",
+            "Executor updated to {expected_version}. Previous build kept as {}.",
             backup.display()
         )),
         Err(_) => {
             let _ = crate::update::restore_binary(exe, &backup);
-            if was_running {
-                let _ = spawn_serve(exe, data_dir);
-            }
+            let _ = spawn_serve(exe, data_dir);
             Err("The updated executor did not start; the previous build was restored.".to_owned())
         }
+    }
+}
+
+/// The started binary must report the expected version before the
+/// update counts as applied: a pid alone could be a dying child.
+fn version_probe(exe: &Path, expected_version: &str) -> Result<(), String> {
+    let mut command = std::process::Command::new(exe);
+    if exe.file_stem().map(|s| s == "openbutlerd").unwrap_or(false) {
+        command.arg("executor");
+    }
+    command.arg("--version");
+    let output = command
+        .output()
+        .map_err(|error| format!("could not run the updated executor: {error}"))?;
+    let text = String::from_utf8_lossy(&output.stdout);
+    if text.contains(expected_version) {
+        Ok(())
+    } else {
+        Err(format!(
+            "the updated executor reports `{text}`, expected version {expected_version}"
+        ))
     }
 }
 
@@ -312,6 +362,7 @@ mod tests {
             &exe,
             "http://127.0.0.1:9",
             "openbutler-executor-test.tar.gz",
+            "test",
         )
         .await
         .expect_err("busy executor refuses before any fetch");
@@ -334,7 +385,7 @@ mod tests {
         let base = serve_files(files);
         let exe = dir.join("openbutler-executor");
         std::fs::write(&exe, b"original").expect("exe fixture");
-        let error = update_from(&dir, &exe, &base, asset_name)
+        let error = update_from(&dir, &exe, &base, asset_name, "test")
             .await
             .expect_err("a checksum mismatch refuses");
         assert!(error.contains("checksum"), "{error}");
@@ -356,11 +407,99 @@ mod tests {
         let base = serve_files(files);
         let exe = dir.join("openbutler-executor");
         std::fs::write(&exe, b"original-bytes").expect("exe fixture");
-        let error = update_from(&dir, &exe, &base, asset_name)
+        let error = update_from(&dir, &exe, &base, asset_name, "test")
             .await
             .expect_err("a garbage replacement cannot serve");
         assert!(error.contains("restored"), "{error}");
         assert_eq!(std::fs::read(&exe).expect("exe reads"), b"original-bytes");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_refuses_to_run_from_the_daemon_binary() {
+        let dir = temp_dir("stem");
+        let exe = dir.join("openbutlerd");
+        std::fs::write(&exe, b"original").expect("exe fixture");
+        let error = update_from(
+            &dir,
+            &exe,
+            "http://127.0.0.1:9",
+            "openbutler-executor-test.tar.gz",
+            "test",
+        )
+        .await
+        .expect_err("the daemon binary never swaps itself here");
+        assert!(error.contains("daemon update"), "{error}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn update_refuses_when_a_job_starts_during_the_download() {
+        let dir = temp_dir("latejob");
+        let asset_name = "openbutler-executor-test.tar.gz";
+        let asset = asset_tar("openbutler-executor", b"replacement");
+        let mut files = HashMap::new();
+        files.insert(asset_name.to_owned(), asset.clone());
+        files.insert(
+            "SHA256SUMS".to_owned(),
+            format!("{}  {asset_name}\n", sha256_hex(&asset)).into_bytes(),
+        );
+        // The server registers a late job when the asset is fetched:
+        // the idle recheck before the kill must refuse the swap.
+        let hook_dir = dir.clone();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let mut request = [0u8; 4096];
+                let read = stream.read(&mut request).unwrap_or(0);
+                let text = String::from_utf8_lossy(&request[..read]);
+                let path = text
+                    .split_whitespace()
+                    .nth(1)
+                    .unwrap_or("/")
+                    .trim_start_matches('/')
+                    .to_owned();
+                if path == asset_name {
+                    std::fs::write(
+                        hook_dir.join("executor.pid"),
+                        format!("{}\n", std::process::id()),
+                    )
+                    .expect("pid file");
+                    crate::executor::lifecycle::write_jobs_state(
+                        &hook_dir,
+                        &["job-late".to_owned()],
+                    )
+                    .expect("jobs state");
+                }
+                let body = files.get(&path).cloned().unwrap_or_default();
+                let status = if files.contains_key(&path) {
+                    "200 OK"
+                } else {
+                    "404 Not Found"
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+            }
+        });
+        let exe = dir.join("openbutler-executor");
+        std::fs::write(&exe, b"original").expect("exe fixture");
+        let error = update_from(
+            &dir,
+            &exe,
+            &format!("http://127.0.0.1:{port}"),
+            asset_name,
+            "test",
+        )
+        .await
+        .expect_err("a job that started mid-download refuses the swap");
+        assert!(error.contains("running jobs"), "{error}");
+        assert_eq!(std::fs::read(&exe).expect("exe reads"), b"original");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
