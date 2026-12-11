@@ -399,10 +399,7 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
     door.send_frame(&wire_frame(&hello_request))
         .await
         .map_err(|_| DialFailure::Unreachable)?;
-    let hello_answer = door
-        .recv_frame()
-        .await
-        .ok_or_else(|| DialFailure::Unreachable)?;
+    let hello_answer = door.recv_frame().await.ok_or(DialFailure::Unreachable)?;
     let hello_response: openbutler_protocol::envelope::DaemonResponse =
         serde_json::from_slice(&hello_answer).map_err(|_| {
             DialFailure::Refused("The daemon refused the executor handshake.".to_owned())
@@ -428,10 +425,7 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
     door.send_frame(&wire_frame(&auth))
         .await
         .map_err(|_| DialFailure::Unreachable)?;
-    let answer = door
-        .recv_frame()
-        .await
-        .ok_or_else(|| DialFailure::Unreachable)?;
+    let answer = door.recv_frame().await.ok_or(DialFailure::Unreachable)?;
     let response: openbutler_protocol::envelope::DaemonResponse = serde_json::from_slice(&answer)
         .map_err(|_| {
         DialFailure::Refused("The daemon sent an unreadable handshake answer.".to_owned())
@@ -472,10 +466,7 @@ async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
     door.send_frame(&wire_frame(&subscribe))
         .await
         .map_err(|_| DialFailure::Unreachable)?;
-    let answer = door
-        .recv_frame()
-        .await
-        .ok_or_else(|| DialFailure::Unreachable)?;
+    let answer = door.recv_frame().await.ok_or(DialFailure::Unreachable)?;
     let response: openbutler_protocol::envelope::DaemonResponse = serde_json::from_slice(&answer)
         .map_err(|_| {
         DialFailure::Refused("The daemon sent an unreadable subscribe answer.".to_owned())

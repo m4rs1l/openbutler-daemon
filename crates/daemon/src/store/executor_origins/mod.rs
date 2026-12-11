@@ -68,6 +68,7 @@ impl ExecutorOriginStore {
     /// enrolls on first sight (minting the credential), verifies on
     /// every later claim. One transaction: two racing claims cannot
     /// both enroll.
+    #[allow(dead_code)]
     pub fn claim(
         &self,
         origin: &str,
