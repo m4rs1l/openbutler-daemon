@@ -1,15 +1,8 @@
-name: "CLA Assistant"
+name: cla-probe
 on:
   pull_request_target:
-    types: [opened, closed, synchronize]
-
-# The signatures file is committed to this repository, so the workflow token
-# needs write access; the repository default is read-only.
 jobs:
-  CLAAssistant:
-    name: "CLA Assistant"
+  probe:
     runs-on: ubuntu-latest
     steps:
-      - name: "CLA Assistant"
-        if: always()
-        run: echo bisect-probe
+      - run: echo bisect-probe
