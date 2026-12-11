@@ -176,10 +176,10 @@ pub fn handle(
     // client is answered with a refusal instead of being served. The HTTP
     // door opens a fresh state per request, so its semaphore stays the
     // bulkhead there; the refusal still passes through the metrics record
-    // below like any other failure. The session's budget is the second
-    // gate: one actor's short-lived connections share it, so reconnecting
-    // cannot reset the per-connection pace.
-    let answer = if state.rate.try_acquire() && host.session_admits(state.actor()) {
+    // below like any other failure. The account's budget is the second
+    // gate: one account's connections and logins share it, so neither
+    // reconnecting nor re-signing-in resets the per-connection pace.
+    let answer = if state.rate.try_acquire() && host.session_admits(state) {
         route(host, data_dir, state, request)
     } else {
         failure(request, RATE_LIMITED.to_owned())

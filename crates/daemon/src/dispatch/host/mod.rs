@@ -339,9 +339,9 @@ pub struct Host {
     /// The host-wide logger, set once at boot. Before that the host
     /// answers with a discarding logger, so no caller ever branches.
     logger: std::sync::OnceLock<crate::logging::Logger>,
-    /// The session-wide pace: one shared bucket per actor across every
-    /// connection it opens (rate.rs), so reconnecting cannot reset a
-    /// per-connection limit.
+    /// The session-wide pace: one shared bucket per account across
+    /// every connection and login it opens (rate.rs), so neither
+    /// reconnecting nor re-signing-in resets a per-connection limit.
     session_rate:
         std::sync::Mutex<std::collections::HashMap<String, crate::dispatch::rate::RateGate>>,
 }
@@ -382,15 +382,25 @@ impl Host {
     }
 
     /// Auto-review's verdict cache (one per process).
-    /// The session's shared pace: one bucket per actor across all of its
-    /// connections, spent only when the per-connection pace also admits.
-    pub(crate) fn session_admits(&self, actor: &str) -> bool {
+    /// The session's shared pace: one bucket per account (falling
+    /// back to the actor for keyless machine connections) across
+    /// every connection and device session it opens (rate.rs), so
+    /// neither reconnecting nor re-signing-in resets the pace. The
+    /// account is the budget identity: a fresh device session is a
+    /// new actor, and keying on it would hand the same account a
+    /// fresh budget per login.
+    pub(crate) fn session_admits(&self, state: &DispatchState) -> bool {
+        let key = if state.user.is_empty() {
+            format!("actor:{}", state.actor())
+        } else {
+            format!("user:{}", state.user)
+        };
         let mut map = self
             .session_rate
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let gate = map
-            .entry(actor.to_owned())
+            .entry(key)
             .or_insert_with(crate::dispatch::rate::RateGate::session);
         gate.try_acquire()
     }
@@ -825,7 +835,7 @@ impl Default for Host {
 
 #[cfg(test)]
 mod tests {
-    use super::program_name;
+    use super::{DispatchState, Host, program_name};
 
     #[test]
     fn the_program_name_is_the_running_executable() {
@@ -838,5 +848,41 @@ mod tests {
             None => panic!("the executable has a file stem"),
         };
         assert_eq!(program_name(), stem);
+    }
+
+    /// Regression (security hunt): the session-wide pace is keyed by
+    /// account now, not by device session — exhausting one login's
+    /// budget must not be reset by minting a fresh session for the
+    /// same account.
+    #[test]
+    fn a_fresh_login_does_not_reset_the_accounts_pace() {
+        let host = Host::new();
+        let mut first = DispatchState::new();
+        first.set_actor("ses-FIRST00001");
+        first.set_user("usr-MEMBER001");
+        let mut admitted = 0usize;
+        for _ in 0..200 {
+            if host.session_admits(&first) {
+                admitted += 1;
+            }
+        }
+        assert!(admitted >= 100, "the burst is served: {admitted}");
+        assert!(!host.session_admits(&first), "the burst is spent");
+
+        let mut second = DispatchState::new();
+        second.set_actor("ses-SECOND0001");
+        second.set_user("usr-MEMBER001");
+        assert!(
+            !host.session_admits(&second),
+            "a fresh device session inherits the spent account budget"
+        );
+
+        let mut other = DispatchState::new();
+        other.set_actor("ses-OTHER00001");
+        other.set_user("usr-MEMBER002");
+        assert!(
+            host.session_admits(&other),
+            "a different account keeps its own budget"
+        );
     }
 }
