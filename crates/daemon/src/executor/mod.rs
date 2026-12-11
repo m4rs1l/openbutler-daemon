@@ -12,6 +12,7 @@
 pub mod classify;
 pub mod credential;
 pub mod dial;
+pub mod entry;
 pub mod lifecycle;
 pub mod offer;
 pub mod registry;

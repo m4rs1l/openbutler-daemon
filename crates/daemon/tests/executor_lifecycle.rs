@@ -158,3 +158,31 @@ fn a_stale_lock_file_reads_as_stopped_and_is_never_signaled() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn executor_binary_reports_its_own_name_and_version() {
+    let out = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .arg("--version")
+        .output()
+        .expect("run executor --version");
+    assert!(out.status.success(), "exit {:?}", out.status);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with("openbutler-executor "),
+        "the standalone binary names itself: {text}"
+    );
+}
+
+#[test]
+fn executor_binary_status_on_clean_dir_exits_2() {
+    let dir = temp_data_dir("executor-bin-status");
+    let out = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .arg("--status")
+        .env("OPENBUTLER_DATA_DIR", &dir)
+        .output()
+        .expect("run executor --status");
+    assert_eq!(out.status.code(), Some(2), "clean dir reads stopped");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("not running"), "stopped sentence: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
