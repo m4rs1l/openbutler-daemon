@@ -457,6 +457,35 @@ fn a_cd_through_a_junction_into_state_is_refused_at_execution() {
     let _ = std::fs::remove_dir_all(&env.data_dir);
 }
 
+/// Regression (security hunt): a PowerShell backtick-escaped
+/// absolute state path (`cat `C:\...\keys.json`) classified
+/// Outside — an approvable prompt in scoped modes and a silent
+/// read on the direct-execute path — because the escape
+/// characters were ordinary filename bytes to the classifier.
+/// Backticks are stripped before classification, so the shape
+/// answers State and the execution guard refuses it.
+#[test]
+fn a_backtick_escaped_state_path_is_state_and_refused() {
+    let dir = temp_data_dir("exec-backtick");
+    let env = environment(&dir);
+    std::fs::write(env.data_dir.join("keys.json"), "STATESECRET\n").unwrap();
+    let cmd = format!("cat `{}", env.data_dir.join("keys.json").display());
+    assert_eq!(
+        command_scope(&cmd, &env.workspace_root, &env),
+        WorkspaceScope::State,
+        "the classifier sees through the PowerShell escape"
+    );
+    let value = command(&cmd, &env);
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
+
 /// Regression (security hunt): the daemon's environment never
 /// reaches a child shell wholesale — provider credentials are a
 /// supported daemon configuration, and a full inherit handed

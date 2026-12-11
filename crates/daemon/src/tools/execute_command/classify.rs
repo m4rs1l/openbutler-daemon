@@ -103,7 +103,7 @@ fn classify_cd(
         if operation == "popd" || operation == "pop-location" {
             return (WorkspaceScope::Outside, current_directory);
         }
-        let target = captures[2].trim().to_owned();
+        let target = captures[2].trim().replace('`', "");
         let target = {
             let stripped = target
                 .strip_prefix("--")
@@ -184,7 +184,13 @@ fn classify_command_access(
     if remote_regex().is_match(command) || piped_shell_regex().is_match(command) {
         return WorkspaceScope::Outside;
     }
-    let text = url_mask_regex().replace_all(command, " ");
+    // The regex layers see absolute shapes and fixed prefixes; the
+    // token pass sees everything else a shell would expand — an
+    // embedded `..`, a variable prefix, a bare parent reference.
+    // Backticks are stripped for the pattern pass too (PowerShell
+    // escapes), so an escaped absolute path matches its real shape.
+    let stripped = command.replace('`', "");
+    let text = url_mask_regex().replace_all(&stripped, " ");
     let mut answer = WorkspaceScope::Workspace;
     for pattern in path_patterns() {
         for captures in pattern.captures_iter(&text) {
@@ -246,6 +252,15 @@ pub(super) fn classify_token(
     data_dir: &Path,
 ) -> WorkspaceScope {
     let token = token.trim();
+    // PowerShell's backtick is its escape character: `` `C:\data ``
+    // and mid-token `` C:\dat`a `` reach the same files as their
+    // unescaped spellings. Classify the unescaped token so the
+    // escape cannot launder a path past the state check (the
+    // execution guard runs this same classifier). Other shells'
+    // backquotes (command substitution) classify by their inner
+    // text either way — the transitional layer's documented limit.
+    let stripped = token.replace('`', "");
+    let token = stripped.as_str();
     if token.is_empty() {
         return WorkspaceScope::Workspace;
     }
