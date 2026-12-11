@@ -207,7 +207,7 @@ impl NativeStore {
     }
 
     fn entry(account: &str) -> Result<keyring::Entry, KeyError> {
-        keyring::Entry::new(SERVICE, account).map_err(|error| key_error(error.to_string()))
+        keyring::Entry::new(SERVICE, account).map_err(map_key_error)
     }
 }
 
@@ -217,21 +217,21 @@ impl KeyStore for NativeStore {
         match entry.get_password() {
             Ok(value) => Ok(Some(value)),
             Err(keyring::Error::NoEntry) => Ok(None),
-            Err(error) => Err(key_error(error.to_string())),
+            Err(error) => Err(map_key_error(error)),
         }
     }
 
     fn set(&mut self, account: &str, value: &str) -> Result<(), KeyError> {
         Self::entry(account)?
             .set_password(value)
-            .map_err(|error| key_error(error.to_string()))
+            .map_err(map_key_error)
     }
 
     fn delete(&mut self, account: &str) -> Result<(), KeyError> {
         match Self::entry(account)?.delete_credential() {
             Ok(()) => Ok(()),
             Err(keyring::Error::NoEntry) => Ok(()),
-            Err(error) => Err(key_error(error.to_string())),
+            Err(error) => Err(map_key_error(error)),
         }
     }
 
@@ -239,6 +239,36 @@ impl KeyStore for NativeStore {
         Err(key_error(
             "the platform credential store does not enumerate accounts; the roster lives in the settings",
         ))
+    }
+}
+
+/// Registers the platform default credential store for this process.
+/// Linux has no compiled-in default (the keyring v1 feature set is
+/// apple+windows only), so the kernel-keyutils store is set
+/// explicitly at startup — without it every `Entry::new` on Linux
+/// fails with NoDefaultStore. Windows/macOS auto-register theirs.
+/// Best-effort: a store that cannot construct leaves the translated
+/// refusal in place of the crate's raw sentence.
+pub fn init_native_store() {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(store) = linux_keyutils_keyring_store::Store::new() {
+            keyring_core::set_default_store(store);
+        }
+    }
+}
+
+/// The one translation every keyring failure passes through: a
+/// missing default store gets this host's own fixed sentence (the
+/// crate's wording reads like a setup the operator forgot to do;
+/// on Linux it meant our build never registered one). Everything
+/// else keeps the crate's sentence.
+fn map_key_error(error: keyring::Error) -> KeyError {
+    match error {
+        keyring::Error::NoDefaultStore => {
+            key_error("The platform credential store is not available on this host yet.")
+        }
+        other => key_error(other.to_string()),
     }
 }
 
@@ -412,4 +442,21 @@ pub fn migrate_into(
         .map(|provider| provider.keys.len())
         .sum::<usize>();
     Ok(report)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::map_key_error;
+
+    #[test]
+    fn a_missing_default_store_gets_the_translated_sentence() {
+        let error = map_key_error(keyring::Error::NoDefaultStore);
+        assert_eq!(
+            error.to_string(),
+            "The platform credential store is not available on this host yet.",
+            "the crate's setup-sounding sentence never reaches the operator"
+        );
+    }
 }

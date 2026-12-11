@@ -12,6 +12,7 @@ use openbutler_daemon::sidecar::DoorConfig;
 use openbutler_daemon::{config, dispatch::Host, server};
 
 fn main() -> ExitCode {
+    openbutler_daemon::keys::init_native_store();
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("run") => run(&mut args),
