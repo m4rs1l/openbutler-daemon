@@ -111,8 +111,8 @@ fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
         if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
             continue;
         }
-        // The transport module is the one place a socket path lives.
-        if path.ends_with("sandbox/transport.rs") {
+        // The transport's docker module is the one place a socket path lives.
+        if path.ends_with("sandbox/transport/docker.rs") {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {
