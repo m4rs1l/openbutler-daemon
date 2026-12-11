@@ -99,3 +99,5 @@ Apache License 2.0 - see [LICENSE](LICENSE).
 ---
 
 Built with ❤️ and patience (mostly...) by M4rs1l.
+
+<!-- cla-gate-probe -->
