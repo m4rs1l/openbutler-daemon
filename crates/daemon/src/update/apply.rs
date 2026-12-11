@@ -45,7 +45,7 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
 /// `fs::copy` carry no execute permission on unix, and spawning such a
 /// file fails with EPERM; the staged bundle and the swapped-in build both
 /// run through here.
-pub(super) fn make_executable(path: &std::path::Path) -> Result<(), String> {
+pub(crate) fn make_executable(path: &std::path::Path) -> Result<(), String> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
@@ -57,15 +57,11 @@ pub(super) fn make_executable(path: &std::path::Path) -> Result<(), String> {
     Ok(())
 }
 
-/// Swap a staged build into place and start the replacement, then let the
-/// caller shut this host down. The replacement waits on the start lock
-/// until this process exits, so nothing races the port. A failure at any
-/// step restores the previous binary - a half-applied update never stays.
-pub fn apply(
-    exe: &Path,
-    staged: &Path,
-    version: &str,
-) -> Result<(String, std::process::Child), String> {
+/// Swap a staged binary into place, keeping the previous build beside
+/// it: rename the running binary aside first (the Windows answer to a
+/// locked executable), copy the staged build in, and roll back on any
+/// failure. Returns the backup path.
+pub(crate) fn swap_binary(exe: &Path, staged: &Path) -> Result<std::path::PathBuf, String> {
     let backup = exe.with_extension("old");
     std::fs::rename(exe, &backup)
         .map_err(|error| format!("Could not keep the previous build: {error}"))?;
@@ -77,14 +73,32 @@ pub fn apply(
         let _ = std::fs::rename(&backup, exe);
         return Err(error);
     }
+    Ok(backup)
+}
+
+/// Restores a backup from [`swap_binary`] over whatever sits at `exe`.
+pub(crate) fn restore_binary(exe: &Path, backup: &Path) -> Result<(), String> {
+    let _ = std::fs::remove_file(exe);
+    std::fs::rename(backup, exe).map_err(|error| error.to_string())
+}
+
+/// Swap a staged build into place and start the replacement, then let the
+/// caller shut this host down. The replacement waits on the start lock
+/// until this process exits, so nothing races the port. A failure at any
+/// step restores the previous binary - a half-applied update never stays.
+pub fn apply(
+    exe: &Path,
+    staged: &Path,
+    version: &str,
+) -> Result<(String, std::process::Child), String> {
+    let backup = swap_binary(exe, staged)?;
     // Handover mode: this process still holds the start lock while it
     // shuts down, and the replacement must wait it out instead of
     // refusing with "already running" (the swap would abort).
     let child = match replacing_host_command(exe).spawn() {
         Ok(child) => child,
         Err(error) => {
-            let _ = std::fs::remove_file(exe);
-            let _ = std::fs::rename(&backup, exe);
+            let _ = restore_binary(exe, &backup);
             return Err(format!("Could not start the new build: {error}"));
         }
     };

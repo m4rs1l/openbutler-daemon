@@ -30,6 +30,7 @@ pub fn entry_main(args: Vec<String>) -> i32 {
             "--shutdown" => mode = "shutdown",
             "--enable" => mode = "enable",
             "--disable" => mode = "disable",
+            "--update" => mode = "update",
             "--version" => {
                 println!("{name} {}", env!("CARGO_PKG_VERSION"));
                 return 0;
@@ -74,6 +75,32 @@ pub fn entry_main(args: Vec<String>) -> i32 {
                 crate::autostart::uninstall_for(crate::autostart::EntryKind::Executor, &exe)
             };
             match result {
+                Ok(sentence) => {
+                    println!("{sentence}");
+                    0
+                }
+                Err(message) => {
+                    eprintln!("{name}: {message}");
+                    1
+                }
+            }
+        }
+        "update" => {
+            let Ok(exe) = std::env::current_exe() else {
+                eprintln!("{name}: could not locate its own executable");
+                return 1;
+            };
+            let runtime = match tokio::runtime::Builder::new_multi_thread()
+                .enable_all()
+                .build()
+            {
+                Ok(runtime) => runtime,
+                Err(error) => {
+                    eprintln!("{name}: could not start the executor runtime: {error}");
+                    return 1;
+                }
+            };
+            match runtime.block_on(super::update::update(&data_dir, &exe)) {
                 Ok(sentence) => {
                     println!("{sentence}");
                     0
