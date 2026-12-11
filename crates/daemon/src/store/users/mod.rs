@@ -528,11 +528,11 @@ impl UserStore {
         Ok(())
     }
 
-    /// Signs an account off: sign-in stops, and the sessions it holds
-    /// stop verifying with it - the rows are kept, because the history
-    /// is account data and only `remove` deletes it (`verify_details`
-    /// rejects a disabled account's token on its own). The last
-    /// enabled admin survives.
+    /// Signs an account off: sign-in stops, and its live sessions are
+    /// revoked with it — a later re-enable must not resurrect
+    /// credentials minted before the sign-off. (Session rows are live
+    /// credentials, not history; the audit chain keeps the history.)
+    /// The last enabled admin survives.
     pub fn disable(&self, username: &str) -> Result<(), AuthError> {
         let mut connection = self.open()?;
         let (target, role) = self.identity(&connection, username)?;
@@ -559,11 +559,21 @@ impl UserStore {
                 params![target, creation_stamp()],
             )
             .map_err(db_error)?;
+        // The sign-off kills live credentials in the same transaction:
+        // keeping the rows would let a later enable resurrect tokens
+        // minted before the account was signed off.
+        transaction
+            .execute(
+                "DELETE FROM device_sessions WHERE user_id = ?1",
+                params![target],
+            )
+            .map_err(db_error)?;
         transaction.commit().map_err(db_error)?;
         Ok(())
     }
 
-    /// Signs a disabled account back in; the rows were kept.
+    /// Signs a disabled account back in; its old sessions stay revoked
+    /// (disable killed them), so sign-in mints fresh ones.
     pub fn enable(&self, username: &str) -> Result<(), AuthError> {
         let connection = self.open()?;
         let (target, _) = self.identity(&connection, username)?;
