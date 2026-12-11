@@ -96,27 +96,41 @@ fn has_boundary_matches_the_label() {
     );
 }
 
-/// The install shape owns the container option (spec: the install
-/// chooses the backend): the tool schema offers `container` only on a
-/// docker install, so no call can ever ask for a boundary that does
-/// not exist - there is nothing to fall back from.
+/// The feature setting owns the container option: the tool schema
+/// offers `container` only with the agent computer on, so no call can
+/// ever ask for a computer that does not exist - there is nothing to
+/// fall back from.
 #[test]
-fn the_host_enum_follows_the_install_shape() {
-    use openbutler_daemon::sandbox::InstallShape;
+fn the_host_enum_follows_the_feature_setting() {
+    use openbutler_daemon::tool_runtime::execution::host_property_in;
 
-    // The enum is derived from the shape decision; pin the rule that
-    // maps shape -> allowed hosts without touching the machine's
-    // marker file.
-    let hosts_for = |shape: InstallShape| -> Vec<&'static str> {
-        if shape.has_container() {
-            vec!["client", "container"]
-        } else {
-            vec!["client"]
-        }
+    let dir = std::env::temp_dir().join(format!("ob-host-enum-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let hosts = |dir: &Path| -> Vec<String> {
+        host_property_in(dir)["enum"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|value| value.as_str().unwrap().to_owned())
+            .collect()
     };
-    assert_eq!(hosts_for(InstallShape::DOCKER), ["client", "container"]);
-    assert_eq!(hosts_for(InstallShape::NATIVE), ["client"]);
-    assert_eq!(hosts_for(InstallShape::APPROVAL), ["client"]);
+    assert_eq!(hosts(&dir), ["client"], "absent setting: no container");
+
+    std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").unwrap();
+    assert_eq!(
+        hosts(&dir),
+        ["client", "container"],
+        "feature on: container offered"
+    );
+
+    std::fs::write(
+        dir.join("settings.yaml"),
+        "daemon:\n  agentSandbox: false\n",
+    )
+    .unwrap();
+    assert_eq!(hosts(&dir), ["client"], "feature off: no container");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// The Seatbelt profile is pure, so it pins on every platform: the
@@ -154,10 +168,9 @@ fn the_seatbelt_profile_grants_only_the_roots() {
         "/bin/sh",
         &["-c".to_owned(), "echo hi".to_owned()],
     );
-    assert_eq!(argv[0], "/usr/bin/sandbox-exec");
-    assert_eq!(argv[1], "-p");
-    assert_eq!(argv[2], profile);
-    assert_eq!(&argv[3..], ["/bin/sh", "-c", "echo hi"]);
+    assert_eq!(argv[0], "-p");
+    assert_eq!(argv[1], profile);
+    assert_eq!(&argv[2..], ["/bin/sh", "-c", "echo hi"]);
 }
 
 /// Review Focus 4: the wrap adds a layer, it never bypasses the

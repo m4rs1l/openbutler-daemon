@@ -7,11 +7,12 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openbutler_daemon::agent::executor::DoorExecutor;
+use openbutler_daemon::agent::door::DoorExecutor;
 use openbutler_daemon::sidecar::DoorConfig;
 use openbutler_daemon::{config, dispatch::Host, server};
 
 fn main() -> ExitCode {
+    openbutler_daemon::keys::init_native_store();
     let mut args = std::env::args().skip(1);
     match args.next().as_deref() {
         Some("run") => run(&mut args),
@@ -202,6 +203,29 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // The host is up: any earlier operator stop no longer applies -
         // starting is itself the decision to run again.
         openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir());
+        // An armed backup restore swaps the data directory before
+        // anything reads it (settings reload below must see the
+        // restored state). A failed completion refuses the boot
+        // rather than serving a half-swapped directory as truth.
+        match openbutler_daemon::backup::perform_pending_restore(&config::data_dir()) {
+            Ok(openbutler_daemon::backup::RestoreOutcome::Restored { pre_restore }) => {
+                eprintln!(
+                    "openbutlerd: backup restore completed; previous state kept at {}",
+                    pre_restore.display()
+                );
+            }
+            Ok(openbutler_daemon::backup::RestoreOutcome::Aborted) => {
+                eprintln!(
+                    "openbutlerd: pending backup restore aborted before the swap; previous state kept"
+                );
+            }
+            Ok(openbutler_daemon::backup::RestoreOutcome::None) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: backup restore: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        openbutler_daemon::backup::cleanup_staging(&config::data_dir());
         let host = Arc::new(Host::new());
         // The host-wide log: every subsystem reaches it through
         // `host.logger()`; this process keeps its own clone for the
@@ -220,12 +244,36 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
             eprintln!("openbutlerd: key migration: {error}");
         }
-        // The install shape: installers write it; installs that predate
-        // the marker complete the choice once here (never per call, and
-        // never rewritten once present).
-        if let Err(error) = openbutler_daemon::sandbox::InstallShape::backfill(&config::data_dir())
+        // (The install-shape marker is retired: installs are identical
+        // and capabilities are probed live, never recorded.)
+        // Agent computer upgrade + heal: installs that predate the
+        // setting and already carry sandbox trees keep the feature on
+        // (persisted once); with the feature on, every account's
+        // container exists and runs from boot. Failures are reported,
+        // never fatal - the host runs either way.
+        match openbutler_daemon::sandbox::lifecycle::migrate_agent_sandbox_setting(
+            &config::data_dir(),
+        ) {
+            Ok(true) => {
+                eprintln!(
+                    "openbutlerd: agent computer setting migrated on (existing sandboxes found)"
+                );
+                if let Err(error) = host.reload_settings(&config::data_dir()) {
+                    eprintln!("openbutlerd: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: agent computer migration: {error}");
+            }
+        }
+        for (account_id, result) in
+            openbutler_daemon::sandbox::lifecycle::heal_agent_computers(&config::data_dir())
         {
-            eprintln!("openbutlerd: install shape: {error}");
+            if let Err(error) = result {
+                eprintln!("openbutlerd: agent computer heal failed for {account_id}: {error}");
+            }
         }
         // The listener: the flag wins, `--no-listen` suppresses the saved
         // preference, and otherwise `settings.daemon.listen` applies — the
@@ -236,7 +284,8 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             let live = host.settings();
             live.as_ref()
                 .and_then(|loaded| loaded.store.daemon.as_ref())
-                .map(|daemon| daemon.listen.clone())
+                .and_then(|daemon| daemon.listen.as_deref())
+                .map(str::to_owned)
         };
         let listen = match openbutler_daemon::listen_target::effective_listen(
             listen.as_deref(),
@@ -320,6 +369,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // racing it deadlocks the first pump pass on Windows
         // (`database is locked`).
         host.spawn_schedule_pump(&config::data_dir());
+        // The automatic snapshot loop: same due-check cadence as the
+        // supervisor's health pass, snapshots through the manual path.
+        tokio::spawn(openbutler_daemon::backup::schedule_loop(
+            config::data_dir(),
+        ));
         // The patch-update check retrieves in the background (jittered
         // first pass, then daily); the swap waits for the operator's
         // `openbutler daemon update`, never for this loop.
@@ -398,6 +452,21 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // Drain the writer queue before the process ends: the last
         // records must be on disk, not in the channel.
         logger.flush();
+        // An armed restore swaps now, with the host fully down; the
+        // supervisor's health pass brings the host back on the
+        // restored state (or the operator restarts it by hand).
+        match openbutler_daemon::backup::execute_armed_restore(&config::data_dir()) {
+            Ok(Some(pre_restore)) => {
+                eprintln!(
+                    "openbutlerd: backup restore swapped in; previous state kept at {}",
+                    pre_restore.display()
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: backup restore swap: {error}");
+            }
+        }
         code
     })
 }

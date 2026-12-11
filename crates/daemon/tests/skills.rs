@@ -54,7 +54,7 @@ fn a_multibyte_description_under_the_budget_is_accepted() {
 
 /// The prompt assembly and the `skills.list` action discover over two
 /// implementations of one rule (the prompt half lives in
-/// `agent::providers`, the action's in `skills`). They must agree: a skill the
+/// `agent::skills`, the action's in `skills`). They must agree: a skill the
 /// listing shows but the prompt drops is invisible to the model, and the
 /// description budget is the field where they drifted once already.
 #[test]
@@ -63,13 +63,13 @@ fn the_prompt_and_the_action_agree_on_what_a_skill_is() {
     let description = "\u{00E9}".repeat(600);
     write_skill(&dir, "multibyte", &skill_md("multibyte", &description));
     let roots = [root(&dir, SkillScope::Global)];
-    let prompt_roots = [openbutler_daemon::agent::providers::SkillRoot {
+    let prompt_roots = [openbutler_daemon::agent::skills::SkillRoot {
         path: dir.clone(),
-        scope: openbutler_daemon::agent::providers::SkillScope::Global,
+        scope: openbutler_daemon::agent::skills::SkillScope::Global,
     }];
 
     let from_action = discover_from_roots(&roots);
-    let from_prompt = openbutler_daemon::agent::providers::discover_skills(&prompt_roots)
+    let from_prompt = openbutler_daemon::agent::skills::discover_skills(&prompt_roots)
         .expect("the prompt half reads the same roots");
     assert_eq!(from_action.len(), 1, "the action lists the skill");
     assert_eq!(

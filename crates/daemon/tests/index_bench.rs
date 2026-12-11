@@ -15,7 +15,7 @@
 
 use std::time::Instant;
 
-use openbutler_daemon::indexing::{self, SearchRequest};
+use openbutler_daemon::index::{self as indexing, SearchRequest};
 
 #[test]
 #[ignore = "needs OPENBUTLER_INDEX_BENCH pointing at a real data directory"]

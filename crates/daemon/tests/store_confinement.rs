@@ -18,16 +18,19 @@
 use std::path::{Path, PathBuf};
 
 /// Roots allowed to hold SQL calls (`store` = repositories, `ledger` =
-/// connection/schema/event log, `team` = documented legacy carve-out).
-const SQL_ROOTS: &[&str] = &["store", "ledger", "team"];
+/// connection/schema/event log, `backup` = the backup repository,
+/// moved there from `store` with its domain, `team` = documented
+/// legacy carve-out).
+const SQL_ROOTS: &[&str] = &["store", "ledger", "backup", "team"];
 
 /// Roots allowed to construct a SQLite connection. The data layer is
 /// the whole boundary: the ledger owns the data-directory discipline
 /// (WAL, single path authority, migration) and the store opens what its
-/// repositories need (a backup source, an image to prove). Feature code
-/// never opens a connection. `team` keeps the old behaviour while that
-/// surface waits for its port decision.
-const OPEN_ROOTS: &[&str] = &["ledger", "store", "team"];
+/// repositories need; the backup repository opens its source and the
+/// image it must prove. Feature code never opens a connection.
+/// `team` keeps the old behaviour while that surface waits for its
+/// port decision.
+const OPEN_ROOTS: &[&str] = &["ledger", "store", "backup", "team"];
 
 /// The rusqlite entry points a SQL statement can hide behind. The
 /// statement itself is always a string literal, so the marker carries

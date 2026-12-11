@@ -35,7 +35,7 @@ pub use mcp::{McpServerState, parse_mcp_server_state};
 pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
 pub use roles::{CustodianSettings, RoleBinding, WorkerCaps, parse_roles};
 pub use secrets::{ProviderSecrets, SecretsStore, parse_secrets};
-pub use store::{DaemonSettings, SettingsStore, default_settings};
+pub use store::{BackupScheduleSettings, DaemonSettings, SettingsStore, default_settings};
 pub use telegram::{TelegramSettings, parse_telegram_settings};
 
 pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsError> {
@@ -144,20 +144,82 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
             return Err(SettingsError("daemon must be a mapping".to_owned()));
         };
         for key in record.keys() {
-            if key != "listen" {
+            if key != "listen"
+                && key != "agentSandbox"
+                && key != "backupKeep"
+                && key != "backupSchedule"
+            {
                 return Err(SettingsError(format!(
-                    "{key} is not a daemon setting openbutler knows (known: listen)"
+                    "{key} is not a daemon setting openbutler knows (known: listen, agentSandbox, backupKeep, backupSchedule)"
                 )));
             }
         }
-        if let Some(listen) = record.get("listen") {
-            let Some(text) = listen.as_str() else {
+        let mut listen = None;
+        if let Some(value) = record.get("listen") {
+            let Some(text) = value.as_str() else {
                 return Err(SettingsError("daemon.listen must be a string".to_owned()));
             };
             parse_listen_target(text)
                 .map_err(|error: ListenTargetError| SettingsError(error.to_string()))?;
+            listen = Some(text.to_owned());
+        }
+        let mut agent_sandbox = None;
+        if let Some(value) = record.get("agentSandbox") {
+            let Some(flag) = value.as_bool() else {
+                return Err(SettingsError(
+                    "daemon.agentSandbox must be a boolean".to_owned(),
+                ));
+            };
+            agent_sandbox = Some(flag);
+        }
+        let mut backup_keep = None;
+        if let Some(value) = record.get("backupKeep") {
+            let Some(count) = value.as_u64() else {
+                return Err(SettingsError(
+                    "daemon.backupKeep must be a whole number".to_owned(),
+                ));
+            };
+            backup_keep = Some(count);
+        }
+        let mut backup_schedule = None;
+        if let Some(value) = record.get("backupSchedule") {
+            let Some(schedule) = as_record(value) else {
+                return Err(SettingsError(
+                    "daemon.backupSchedule must be a mapping".to_owned(),
+                ));
+            };
+            for key in schedule.keys() {
+                if key != "enabled" && key != "everySeconds" {
+                    return Err(SettingsError(format!(
+                        "{key} is not a daemon.backupSchedule setting openbutler knows (known: enabled, everySeconds)"
+                    )));
+                }
+            }
+            let Some(enabled) = schedule.get("enabled").and_then(Value::as_bool) else {
+                return Err(SettingsError(
+                    "daemon.backupSchedule.enabled must be a boolean".to_owned(),
+                ));
+            };
+            let Some(every_seconds) = schedule.get("everySeconds").and_then(Value::as_u64) else {
+                return Err(SettingsError(
+                    "daemon.backupSchedule.everySeconds must be a whole number".to_owned(),
+                ));
+            };
+            backup_schedule = Some(crate::settings::schema::BackupScheduleSettings {
+                enabled,
+                every_seconds,
+            });
+        }
+        if listen.is_some()
+            || agent_sandbox.is_some()
+            || backup_keep.is_some()
+            || backup_schedule.is_some()
+        {
             settings.daemon = Some(DaemonSettings {
-                listen: text.to_owned(),
+                listen,
+                agent_sandbox,
+                backup_keep,
+                backup_schedule,
             });
         }
     }

@@ -12,7 +12,7 @@
 mod common;
 
 use common::{session_id, temp_data_dir, write_session};
-use openbutler_daemon::indexing::{self, SearchRequest};
+use openbutler_daemon::index::{self as indexing, SearchRequest};
 use openbutler_daemon::state;
 
 /// A record body whose single user entry carries `text`.

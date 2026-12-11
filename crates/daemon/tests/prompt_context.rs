@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use openbutler_daemon::agent::context::{PromptEnvironment, build_system};
+use openbutler_daemon::agent::memory::memory_paths;
 use openbutler_daemon::agent::prompt::PromptRole;
-use openbutler_daemon::agent::providers::memory_paths;
 
 fn temp_dir(tag: &str) -> PathBuf {
     let nonce = SystemTime::now()

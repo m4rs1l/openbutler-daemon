@@ -51,7 +51,7 @@ fn the_frames_are_pinned() {
     use openbutler_protocol::envelope::DaemonRequest;
 
     assert_eq!(
-        knock_frame(),
+        knock_frame("local"),
         format!(
             "{{\"version\":{},\"id\":\"sandbox-knock\",\"action\":\"auth\",\"token\":\"local\"}}\n",
             openbutler_protocol::DAEMON_PROTOCOL_VERSION
@@ -59,7 +59,7 @@ fn the_frames_are_pinned() {
         "the knock shape is the admission contract"
     );
     assert!(
-        knock_frame().ends_with('\n'),
+        knock_frame("local").ends_with('\n'),
         "the decoder only completes newline-terminated frames"
     );
 
@@ -111,8 +111,12 @@ fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
         if path.extension().and_then(|ext| ext.to_str()) != Some("rs") {
             continue;
         }
-        // The transport module is the one place a socket path lives.
-        if path.ends_with("sandbox/transport.rs") {
+        // The transport's docker module is the one place a socket path lives.
+        if path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("sandbox/transport/docker.rs")
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {

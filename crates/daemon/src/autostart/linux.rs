@@ -1,0 +1,79 @@
+//! Linux: a systemd user unit login entry.
+
+use super::Entry;
+use std::path::{Path, PathBuf};
+
+/// The unit name this product owns.
+pub const UNIT: &str = "openbutler.service";
+
+/// The unit text.
+pub fn unit(entry: &Entry) -> String {
+    format!(
+        "[Unit]\nDescription=OpenButler host\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+        entry.command_line()
+    )
+}
+
+/// Where the unit lives under a config directory (`$XDG_CONFIG_HOME` or
+/// `~/.config`).
+pub fn unit_path(config_dir: &Path) -> PathBuf {
+    config_dir.join("systemd").join("user").join(UNIT)
+}
+
+/// Writes the unit file and nothing else: enabling it is a separate step,
+/// so a test can pin the text without a running user session.
+pub fn write_unit(config_dir: &Path, entry: &Entry) -> Result<PathBuf, String> {
+    let path = unit_path(config_dir);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
+    }
+    std::fs::write(&path, unit(entry)).map_err(|error| error.to_string())?;
+    Ok(path)
+}
+
+/// Writes the unit and enables it for the next login.
+pub fn install(config_dir: &Path, entry: &Entry) -> Result<(), String> {
+    write_unit(config_dir, entry)?;
+    systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", "--now", UNIT])
+}
+
+/// Removes the unit, whether or not it was there. Idempotent: a unit that
+/// is already gone is success, not an error.
+pub fn remove(config_dir: &Path) -> Result<bool, String> {
+    // Disabling a unit that was never enabled is not an error either.
+    let _ = systemctl(&["disable", "--now", UNIT]);
+    let removed = match std::fs::remove_file(unit_path(config_dir)) {
+        Ok(()) => true,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(error) => return Err(error.to_string()),
+    };
+    let _ = systemctl(&["daemon-reload"]);
+    Ok(removed)
+}
+
+fn systemctl(arguments: &[&str]) -> Result<(), String> {
+    let output = std::process::Command::new("systemctl")
+        .arg("--user")
+        .args(arguments)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(String::from_utf8_lossy(&output.stderr).trim().to_owned())
+    }
+}
+
+/// `$XDG_CONFIG_HOME`, else `~/.config`: the directory systemd reads user
+/// units from.
+#[cfg(target_os = "linux")]
+pub(crate) fn config_dir() -> Result<PathBuf, String> {
+    if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
+        return Ok(PathBuf::from(dir));
+    }
+    let home = std::env::var_os("HOME")
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "HOME is not set; cannot place the user unit.".to_owned())?;
+    Ok(PathBuf::from(home).join(".config"))
+}

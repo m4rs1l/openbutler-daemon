@@ -16,7 +16,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use common::{session_id, temp_data_dir, with_binding, write_session};
-use openbutler_daemon::agent::executor::DoorExecutor;
+use openbutler_daemon::agent::door::DoorExecutor;
 use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_daemon::sidecar::DoorConfig;

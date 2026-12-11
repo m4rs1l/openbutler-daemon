@@ -3,8 +3,10 @@
 //! container-management module issues a narrow RPC to the control
 //! plane over loopback with machine-identity authentication"). The
 //! daemon never opens a docker socket — this client is the whole
-//! outward surface, and the peer address is the identity (the plane's
-//! own loopback admission rule).
+//! outward surface. The knock presents the machine credential from
+//! the data directory's token file: loopback alone proves no OS
+//! user, so the plane demands the file only this machine's user
+//! can read.
 
 use futures_util::{SinkExt, StreamExt};
 use openbutler_protocol::DAEMON_PROTOCOL_VERSION;
@@ -22,6 +24,10 @@ pub fn plane_url() -> String {
 /// One RPC: knock, ask, read the answer, close.
 pub struct SandboxClient {
     url: String,
+    /// The machine credential, when the caller pinned one explicitly
+    /// (tests, alternate data dirs). `None` resolves the token file
+    /// under this process's configured data directory per request.
+    token: Option<String>,
 }
 
 impl Default for SandboxClient {
@@ -32,12 +38,48 @@ impl Default for SandboxClient {
 
 impl SandboxClient {
     pub fn new() -> Self {
-        Self { url: plane_url() }
+        Self {
+            url: plane_url(),
+            token: None,
+        }
     }
 
     /// The URL under test (the real client always uses [`plane_url`]).
     pub fn with_url(url: impl Into<String>) -> Self {
-        Self { url: url.into() }
+        Self {
+            url: url.into(),
+            token: None,
+        }
+    }
+
+    /// A client for the plane serving `data_dir`: the knock presents
+    /// that directory's machine credential.
+    pub fn for_data_dir(data_dir: &std::path::Path) -> Self {
+        Self {
+            url: plane_url(),
+            token: crate::supervisor::read_plane_token(data_dir),
+        }
+    }
+
+    /// A client with an explicit machine credential (tests pin the
+    /// plane's token without touching the process data directory).
+    pub fn with_token(url: impl Into<String>, token: impl Into<String>) -> Self {
+        Self {
+            url: url.into(),
+            token: Some(token.into()),
+        }
+    }
+
+    /// The credential this knock presents: the pinned one, else the
+    /// token file under the configured data directory, else empty
+    /// (the knock then classifies as no credential and the plane
+    /// falls back to session verification — fail-closed there too).
+    fn knock_token(&self) -> String {
+        self.token
+            .clone()
+            .filter(|token| !token.is_empty())
+            .or_else(|| crate::supervisor::read_plane_token(&crate::config::data_dir()))
+            .unwrap_or_default()
     }
 
     /// Sends one action frame over a fresh connection and returns the
@@ -53,7 +95,7 @@ impl SandboxClient {
 
         socket
             .send(tokio_tungstenite::tungstenite::Message::Binary(
-                knock_frame().into(),
+                knock_frame(&self.knock_token()).into(),
             ))
             .await
             .map_err(|error| format!("the knock did not leave: {error}"))?;
@@ -98,6 +140,7 @@ impl SandboxClient {
     pub fn sandbox_op_sync(&self, payload: Map<String, Value>) -> Result<Value, String> {
         let client = SandboxClient {
             url: self.url.clone(),
+            token: self.token.clone(),
         };
         let handle = std::thread::spawn(move || {
             let runtime = tokio::runtime::Builder::new_current_thread()
@@ -122,21 +165,21 @@ impl SandboxClient {
     }
 }
 
-/// The loopback admission frame: the peer address is the identity, so
-/// the knock carries the marker `local` instead of a secret. The
-/// marker must be non-empty - the admission classifier only reads an
-/// `auth` frame whose token has at least one character, and the
-/// loopback arm never verifies the value (the same marker
-/// `connect_local_plane` presents). Newline-terminated: the plane's
-/// decoder completes frames the way every other door does, and an
-/// unterminated knock waits for admission until it times out.
-/// Pinned byte-for-byte by the client tests.
-pub fn knock_frame() -> String {
+/// The loopback admission frame: the machine credential from the
+/// data directory's token file. The token must be non-empty - the
+/// admission classifier only reads an `auth` frame whose token has
+/// at least one character, and the plane compares the value against
+/// its token file (the same file `connect_local_plane` presents).
+/// Newline-terminated: the plane's decoder completes frames the way
+/// every other door does, and an unterminated knock waits for
+/// admission until it times out. Pinned byte-for-byte by the client
+/// tests.
+pub fn knock_frame(token: &str) -> String {
     let mut frame = serde_json::json!({
         "version": DAEMON_PROTOCOL_VERSION,
         "id": "sandbox-knock",
         "action": "auth",
-        "token": "local",
+        "token": token,
     })
     .to_string();
     frame.push('\n');

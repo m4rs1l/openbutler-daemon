@@ -13,12 +13,14 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use openbutler_daemon::agent::providers::MEMORY_USER_CONTEXT_MAX_BYTES;
-use openbutler_daemon::agent::providers::{
-    AgentSkill, MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, MemoryFileRead, SkillRoot,
-    SkillScope, discover_skills, format_skill_index, memory_paths, openbutler_skill_dir,
-    profile_availability, read_memory_file, read_memory_index, scratch_root, skill_roots,
-    truncation_notice,
+use openbutler_daemon::agent::memory::MEMORY_USER_CONTEXT_MAX_BYTES;
+use openbutler_daemon::agent::memory::{
+    MEMORY_INDEX_MAX_BYTES, MEMORY_INDEX_MAX_LINES, MemoryFileRead, memory_paths,
+    profile_availability, read_memory_file, read_memory_index, scratch_root, truncation_notice,
+};
+use openbutler_daemon::agent::skills::{
+    AgentSkill, SkillRoot, SkillScope, discover_skills, format_skill_index, openbutler_skill_dir,
+    skill_roots,
 };
 
 fn temp_dir(tag: &str) -> PathBuf {

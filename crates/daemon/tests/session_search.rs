@@ -357,26 +357,26 @@ fn the_catalog_carries_the_search_tool() {
 fn the_tiers_pin_the_prefix_rule() {
     // The phrase tier is the words the caller typed, adjacent, with no prefix.
     assert_eq!(
-        openbutler_daemon::indexing::phrase_query(&["quantum".to_owned(), "computing".to_owned()]),
+        openbutler_daemon::index::phrase_query(&["quantum".to_owned(), "computing".to_owned()]),
         Some("\"quantum computing\"".to_owned())
     );
     assert_eq!(
-        openbutler_daemon::indexing::phrase_query(&["black".to_owned()]),
+        openbutler_daemon::index::phrase_query(&["black".to_owned()]),
         None
     );
     // A root of four or more letters is a prefix; a shorter one is a whole
     // word, because a two-letter prefix would match half the vocabulary.
     assert_eq!(
-        openbutler_daemon::indexing::strict_query(&["black".to_owned(), "ssh".to_owned()]),
+        openbutler_daemon::index::strict_query(&["black".to_owned(), "ssh".to_owned()]),
         Some("\"black\"* AND \"ssh\"".to_owned())
     );
     assert_eq!(
-        openbutler_daemon::indexing::relaxed_query(&["black".to_owned(), "ssh".to_owned()]),
+        openbutler_daemon::index::relaxed_query(&["black".to_owned(), "ssh".to_owned()]),
         Some("\"black\"* OR \"ssh\"".to_owned())
     );
     // A quote in a token cannot break out of the phrase.
     assert_eq!(
-        openbutler_daemon::indexing::relaxed_query(&["a\"b".to_owned()]),
+        openbutler_daemon::index::relaxed_query(&["a\"b".to_owned()]),
         Some("\"a\"\"b\"".to_owned())
     );
 }

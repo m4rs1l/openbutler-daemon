@@ -41,9 +41,13 @@ unicode-segmentation = "1.13.3"
 unicode-normalization = "0.1.26"
 flate2 = "1.1.11"
 tar = "0.4.46"
-keyring = { version = "4.2.0", features = ["apple-native-keyring-store"] }
+keyring = { version = "4.2.0", features = ["apple-native-keyring-store", "linux-keyutils-keyring-store"] }
 bollard = "0.22.0"
 mxc-sdk = "1.2.0"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+keyring-core = "1.0"
+linux-keyutils-keyring-store = "1.0"
 
 [dev-dependencies]
 
