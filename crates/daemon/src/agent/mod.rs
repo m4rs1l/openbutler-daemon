@@ -17,7 +17,7 @@
 //!   in their own modules.
 
 mod approval;
-mod compact;
+mod compaction;
 pub mod context;
 mod entry;
 pub mod events;
