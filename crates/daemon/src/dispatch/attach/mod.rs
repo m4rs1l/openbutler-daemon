@@ -8,6 +8,10 @@ use openbutler_protocol::runtime::LocalClientKind;
 use openbutler_protocol::session::{AttachResult, ExecutionHost, WorkspaceKind, WorkspaceView};
 use serde_json::{Value, json};
 
+mod acknowledge;
+
+pub(super) use acknowledge::acknowledge_root;
+
 use super::{CHAT_NOT_FOUND, DispatchState, Host, load_view};
 use crate::state::{self, WorkspaceFilter};
 

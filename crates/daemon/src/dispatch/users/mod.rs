@@ -9,6 +9,16 @@
 //! rule) while the mutating arms record ok/failed against the account that
 //! asked.
 
+mod add;
+mod disable;
+mod enable;
+mod remove;
+
+pub(super) use add::add_account;
+pub(super) use disable::disable_account;
+pub(super) use enable::enable_account;
+pub(super) use remove::remove_account;
+
 use std::path::Path;
 
 use openbutler_protocol::DaemonRequest;

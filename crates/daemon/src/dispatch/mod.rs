@@ -17,7 +17,10 @@ mod commands;
 mod config_report;
 pub mod fanout;
 mod host;
+mod identity;
 mod keys;
+mod ledger_arms;
+mod lifecycle;
 mod logs;
 mod model_list;
 mod permissions;
@@ -370,75 +373,7 @@ fn route(
                 Err(error) => failure(request, error),
             }
         }
-        "stop" => {
-            // The source's `typeof` gate (daemon-host.ts L3192): any value
-            // that is not a boolean is refused, null included; an absent
-            // flag is an ordinary stop. The typed parse keeps the gate.
-            let payload: openbutler_protocol::payloads::identity::StopPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            let restarting = payload.restart;
-            // The replacement comes up at this host's exit: it waits on
-            // the start lock this host holds and boots the moment the
-            // shutdown releases it. A failed spawn is a refusal, never a
-            // dead host - nothing was announced and nothing shuts down.
-            if restarting {
-                let exe = match std::env::current_exe() {
-                    Ok(exe) => exe,
-                    Err(error) => {
-                        return failure(
-                            request,
-                            format!("Could not locate the running build: {error}"),
-                        );
-                    }
-                };
-                let spawn = state
-                    .restart_spawn
-                    .unwrap_or(crate::update::spawn_for_restart);
-                if let Err(error) = spawn(&exe) {
-                    return failure(request, error);
-                }
-            }
-            // Every other admitted connection hears the stop; the requester
-            // reads it in its own response. The source's restart-only
-            // reattach state keys (`host.restart.workspace:<key>`) belong to
-            // the attach runtime this build does not have yet.
-            if restarting {
-                // A warm restart carries the host over itself: any earlier
-                // operator stop no longer applies.
-                crate::supervisor::clear_user_stopped(data_dir);
-            } else {
-                // An ordinary stop is a decision the health pass must not
-                // undo five seconds later.
-                crate::supervisor::mark_user_stopped(data_dir);
-            }
-            let requester = state.sink.clone();
-            host.clients().broadcast_notification(
-                if restarting {
-                    "OpenButler host restarting"
-                } else {
-                    "OpenButler host stopping"
-                },
-                if restarting {
-                    "Sessions will be saved. Reconnecting after the host restarts."
-                } else {
-                    "The owner requested a shutdown."
-                },
-                requester.as_ref(),
-                None,
-            );
-            eprintln!(
-                "OpenButler host {} requested over IPC.",
-                if restarting { "restart" } else { "stop" }
-            );
-            // The connection performs the request after the ack is written
-            // (the source wrote the response, then asked for the stop on
-            // the next tick; exiting first would lose the answer).
-            state.shutdown_after_response = true;
-            success(request, json!({ "stopping": true }))
-        }
+        "stop" => lifecycle::stop(host, data_dir, state, request),
         "settings.reload" => match host.reload_settings(data_dir) {
             // The source handler answers a successful reload with `status()`.
             Ok(()) => success(
@@ -627,224 +562,18 @@ fn route(
         },
         // The account directory: one read that records nothing, four
         // mutations whose ok/failed line names the account that asked.
-        "auth.logout" => {
-            // A session exists wherever admission minted one: the remote
-            // socket and, since the pipe admits a `login` opening frame,
-            // this door too. Without a sign-in there is nothing to revoke.
-            if !state.has_session() {
-                failure(
-                    request,
-                    "This connection has no session to sign out.".to_owned(),
-                )
-            } else {
-                let actor = state.actor().to_owned();
-                match crate::auth::SessionStore::new(data_dir).revoke(&actor, crate::auth::now_ms())
-                {
-                    Ok(revoked) => {
-                        let sentence = if revoked {
-                            "Signed out; this device's session is revoked.".to_owned()
-                        } else {
-                            "Signed out; this device's session was already gone.".to_owned()
-                        };
-                        audit_event(data_dir, state, "audit.session_revoked", &actor, "ok", "");
-                        success(
-                            request,
-                            json!({
-                                "revoked": revoked,
-                                "lines": [crate::shape::screen_line("success", sentence)],
-                            }),
-                        )
-                    }
-                    Err(error) => {
-                        let text = error.to_string();
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.session_revoked",
-                            &actor,
-                            "failed",
-                            &text,
-                        );
-                        failure(request, text)
-                    }
-                }
-            }
-        }
+        "auth.logout" => identity::logout(data_dir, state, request),
         // This account's own device sessions: the list renders only the
         // asking account's rows (the current one marked), the revoke takes
         // one id the store proves the account owns. Both refuse on the pipe
         // — the machine identity signs in nowhere, so it has no account.
-        "device.list" => {
-            // The account is the gate, not the door: a pipe connection
-            // that signed in shows its own sessions too.
-            if state.user().is_empty() {
-                failure(request, SIGN_IN_FIRST.to_owned())
-            } else {
-                if let Err(error) =
-                    request.parse::<openbutler_protocol::payloads::DeviceListPayload>()
-                {
-                    return failure(request, error.to_string());
-                }
-                let store = crate::auth::SessionStore::new(data_dir);
-                match store.list_for_user(state.user(), crate::auth::now_ms()) {
-                    Ok(sessions) => {
-                        let current = state.actor();
-                        let mut rows = Vec::with_capacity(sessions.len());
-                        let mut lines = Vec::with_capacity(sessions.len() + 1);
-                        lines.push(crate::shape::screen_line(
-                            "plain",
-                            format!("{:<10} {}", "sessions:", sessions.len()),
-                        ));
-                        for session in &sessions {
-                            let is_current = session.id == current;
-                            rows.push(json!({
-                                "id": session.id,
-                                "device": session.device,
-                                "createdAt": iso_seconds(session.created_at_ms),
-                                "lastSeenAt": iso_seconds(session.last_seen_at_ms),
-                                "current": is_current,
-                            }));
-                            let device = if session.device.is_empty() {
-                                String::new()
-                            } else {
-                                format!(" ({})", session.device)
-                            };
-                            let marker = if is_current { " (current)" } else { "" };
-                            lines.push(crate::shape::screen_line(
-                                "plain",
-                                format!(
-                                    "  {}{} — since {}, last seen {}{}",
-                                    session.id,
-                                    device,
-                                    iso_seconds(session.created_at_ms),
-                                    iso_seconds(session.last_seen_at_ms),
-                                    marker,
-                                ),
-                            ));
-                        }
-                        success(request, json!({ "sessions": rows, "lines": lines }))
-                    }
-                    Err(error) => failure(request, error.to_string()),
-                }
-            }
-        }
-        "device.revoke" => {
-            // The account is the gate, not the door (same as the list).
-            if state.user().is_empty() {
-                failure(request, SIGN_IN_FIRST.to_owned())
-            } else {
-                let payload: openbutler_protocol::payloads::DeviceRevokePayload =
-                    match request.parse() {
-                        Ok(payload) => payload,
-                        Err(error) => return failure(request, error.to_string()),
-                    };
-                let session_id = payload.session_id;
-                let store = crate::auth::SessionStore::new(data_dir);
-                match store.owner(&session_id) {
-                    Ok(None) => failure(request, "No such device session.".to_owned()),
-                    Ok(Some(owner)) if owner != state.user() => {
-                        failure(request, SESSION_NOT_YOURS.to_owned())
-                    }
-                    Ok(Some(_)) => match store.revoke(&session_id, crate::auth::now_ms()) {
-                        Ok(revoked) => {
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.session_revoked",
-                                &session_id,
-                                "ok",
-                                "",
-                            );
-                            success(
-                                request,
-                                json!({
-                                    "revoked": revoked,
-                                    "lines": [crate::shape::screen_line(
-                                        "success",
-                                        format!("{session_id} revoked."),
-                                    )],
-                                }),
-                            )
-                        }
-                        Err(error) => {
-                            let text = error.to_string();
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.session_revoked",
-                                &session_id,
-                                "failed",
-                                &text,
-                            );
-                            failure(request, text)
-                        }
-                    },
-                    Err(error) => failure(request, error.to_string()),
-                }
-            }
-        }
+        "device.list" => identity::list(data_dir, state, request),
+        "device.revoke" => identity::revoke(data_dir, state, request),
         "user.list" => match users::list(data_dir) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "user.add" => {
-            // Feature on: docker and the control plane must answer
-            // BEFORE the account exists, so an account never stands
-            // without its computer while the feature claims on.
-            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
-            if let Err(error) = crate::sandbox::lifecycle::require_agent_computer_ready(data_dir) {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_added",
-                    username_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            } else {
-                match users::add(data_dir, request) {
-                    Ok(payload) => {
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_added",
-                            username_target(request),
-                            "ok",
-                            "",
-                        );
-                        // The account's container exists from this moment (owner
-                        // hard rule: never on first use). A failure is reported,
-                        // never silent - the account itself stands.
-                        if let Some(account_id) = payload.get("id").and_then(Value::as_str)
-                            && let Err(error) =
-                                crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
-                        {
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.sandbox_lifecycle",
-                                account_id,
-                                "failed",
-                                &error,
-                            );
-                        }
-                        success(request, payload)
-                    }
-                    Err(error) => {
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_added",
-                            username_target(request),
-                            "failed",
-                            &error,
-                        );
-                        failure(request, error)
-                    }
-                }
-            }
-        }
+        "user.add" => users::add_account(data_dir, state, request),
         "user.passwd" if state.user().is_empty() => failure(request, SIGN_IN_FIRST.to_owned()),
         "user.passwd" => match users::passwd(data_dir, request, state.user()) {
             Ok(payload) => {
@@ -863,275 +592,10 @@ fn route(
                 failure(request, error)
             }
         },
-        "user.remove" => {
-            // The account id must be read BEFORE the delete: `id_of`
-            // after the row is gone always misses, which silently
-            // skipped the container and tree cleanup (found in live
-            // testing - the account went, its sandbox stayed).
-            let account_id = request
-                .get("username")
-                .and_then(Value::as_str)
-                .and_then(|username| {
-                    crate::store::users::UserStore::new(data_dir)
-                        .id_of(username)
-                        .ok()
-                });
-            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
-            if let Err(error) = crate::sandbox::lifecycle::require_agent_computer_ready(data_dir) {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_removed",
-                    username_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            } else {
-                match users::remove(data_dir, request, state.user()) {
-                    Ok(payload) => {
-                        if let Some(account_id) = account_id
-                            && let Err(error) =
-                                crate::sandbox::lifecycle::remove_account(data_dir, &account_id, on)
-                        {
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.sandbox_lifecycle",
-                                &account_id,
-                                "failed",
-                                &error,
-                            );
-                        }
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_removed",
-                            username_target(request),
-                            "ok",
-                            "",
-                        );
-                        success(request, payload)
-                    }
-                    Err(error) => {
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_removed",
-                            username_target(request),
-                            "failed",
-                            &error,
-                        );
-                        failure(request, error)
-                    }
-                }
-            }
-        }
-        "user.disable" => {
-            let username = request
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
-            let account_id = crate::store::users::UserStore::new(data_dir).id_of(&username);
-            // Feature on: resolve the account and prove the plane
-            // answers BEFORE mutating — a missing id or a dead plane
-            // refuses the whole op instead of silently skipping the
-            // container stop.
-            let refusal = if on {
-                match &account_id {
-                    Err(error) => Some(error.to_string()),
-                    Ok(_) => {
-                        crate::sandbox::lifecycle::require_agent_computer_ready(data_dir).err()
-                    }
-                }
-            } else {
-                None
-            };
-            if let Some(error) = refusal {
-                if account_id.is_err() {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.sandbox_lifecycle",
-                        &username,
-                        "failed",
-                        &error,
-                    );
-                }
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_disabled",
-                    username_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            } else {
-                match users::disable(data_dir, request) {
-                    Ok(payload) => {
-                        // Disabled means stopped: the container must not keep
-                        // running for an account that signed off.
-                        if on
-                            && let Ok(account_id) = &account_id
-                            && let Err(error) =
-                                crate::sandbox::lifecycle::stop_account(data_dir, account_id, on)
-                        {
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.sandbox_lifecycle",
-                                account_id,
-                                "failed",
-                                &error,
-                            );
-                        }
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_disabled",
-                            username_target(request),
-                            "ok",
-                            "",
-                        );
-                        success(request, payload)
-                    }
-                    Err(error) => {
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_disabled",
-                            username_target(request),
-                            "failed",
-                            &error,
-                        );
-                        failure(request, error)
-                    }
-                }
-            }
-        }
-        "user.enable" => {
-            let username = request
-                .get("username")
-                .and_then(Value::as_str)
-                .unwrap_or("")
-                .to_owned();
-            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
-            let account_id = crate::store::users::UserStore::new(data_dir).id_of(&username);
-            // Feature on: same fail-closed shape as disable — resolve
-            // and prove the plane before the account comes back.
-            let refusal = if on {
-                match &account_id {
-                    Err(error) => Some(error.to_string()),
-                    Ok(_) => {
-                        crate::sandbox::lifecycle::require_agent_computer_ready(data_dir).err()
-                    }
-                }
-            } else {
-                None
-            };
-            if let Some(error) = refusal {
-                if account_id.is_err() {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.sandbox_lifecycle",
-                        &username,
-                        "failed",
-                        &error,
-                    );
-                }
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_enabled",
-                    username_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            } else {
-                match users::enable(data_dir, request) {
-                    Ok(payload) => {
-                        // Back again: the account's container comes back now,
-                        // not on its first call (the cold-start rule holds
-                        // both ways).
-                        if on
-                            && let Ok(account_id) = &account_id
-                            && let Err(error) =
-                                crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
-                        {
-                            audit_event(
-                                data_dir,
-                                state,
-                                "audit.sandbox_lifecycle",
-                                account_id,
-                                "failed",
-                                &error,
-                            );
-                        }
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_enabled",
-                            username_target(request),
-                            "ok",
-                            "",
-                        );
-                        success(request, payload)
-                    }
-                    Err(error) => {
-                        audit_event(
-                            data_dir,
-                            state,
-                            "audit.user_enabled",
-                            username_target(request),
-                            "failed",
-                            &error,
-                        );
-                        failure(request, error)
-                    }
-                }
-            }
-        }
-        "workspace.acknowledge-root" => {
-            // The workspace id is the FRAME id: the envelope consumes
-            // `id`, so a payload copy can never arrive on the wire
-            // (live testing: the payload parse always read "" and every
-            // ack failed with "no such workspace"). Same
-            // target-in-frame-id pattern as `job.cancel`.
-            let id = request.id.clone();
-            let result = crate::WorkspaceStore::new(data_dir)
-                .acknowledge_root_warning(&id, state.user(), crate::auth::now_ms() as i64)
-                .map(|()| json!({ "id": id }))
-                .map_err(|error| error.to_string());
-            match result {
-                Ok(payload) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.root_warning_ack",
-                        payload["id"].as_str().unwrap_or(""),
-                        "ok",
-                        "",
-                    );
-                    success(request, payload)
-                }
-                Err(error) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.root_warning_ack",
-                        &id,
-                        "failed",
-                        &error,
-                    );
-                    failure(request, error)
-                }
-            }
-        }
+        "user.remove" => users::remove_account(data_dir, state, request),
+        "user.disable" => users::disable_account(data_dir, state, request),
+        "user.enable" => users::enable_account(data_dir, state, request),
+        "workspace.acknowledge-root" => attach::acknowledge_root(data_dir, state, request),
         "keys.add" => match keys::add(host, data_dir, request) {
             Ok(payload) => {
                 audit_event(
@@ -1249,60 +713,13 @@ fn route(
         // The login entry: a machine change the host owns, so the host
         // writes it - the foreign-value guard, the unit text and the Run
         // command line all live beside the process that registers them.
-        "daemon.enable" => match autostart::install(request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.autostart_changed",
-                    "enable",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.autostart_changed",
-                    "enable",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        "daemon.enable" => lifecycle::enable(data_dir, state, request),
         // The update pipeline: synchronized check, staged swap and the
         // self-restart, all on this host - the operator only asks.
-        "daemon.update" => {
-            match update::update_blocking(host, data_dir, state, crate::update::RELEASES_URL) {
-                Ok(done) => {
-                    let event = done.audit_event();
-                    let code = done.audit_code().to_owned();
-                    audit_event(data_dir, state, event, "daemon.update", "ok", &code);
-                    success(request, json!({ "sentence": done.sentence() }))
-                }
-                Err(err) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        err.event,
-                        "daemon.update",
-                        "failed",
-                        &err.message,
-                    );
-                    failure(request, err.message)
-                }
-            }
-        }
+        "daemon.update" => lifecycle::update(host, data_dir, state, request),
         // The machine change lives on the control plane now; this door
         // only points there (a stale client may still ask).
-        "daemon.disable" => failure(
-            request,
-            "The login entry is removed through the control plane: openbutler daemon uninstall."
-                .to_owned(),
-        ),
+        "daemon.disable" => lifecycle::disable(request),
         // The snapshot writes host files, so the host writes them — the
         // same boundary as the login entry, one directory per ask.
         "admin.backup" => match crate::backup::run(data_dir) {
@@ -1364,49 +781,13 @@ fn route(
             }
         },
         "schedule.manage" => schedule::handle_schedule_manage(host, data_dir, request),
-        "ledger.events" => {
-            let payload: openbutler_protocol::payloads::observability::LedgerEventsPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            match ledger::list_events(data_dir, payload.limit.as_ref()) {
-                Ok(rows) => success(
-                    request,
-                    serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
-                ),
-                Err(error) => failure(request, error.to_string()),
-            }
-        }
-        "ledger.actions" => {
-            let payload: openbutler_protocol::payloads::observability::LedgerActionsPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            match ledger::list_actions(data_dir, payload.limit.as_ref()) {
-                Ok(rows) => success(
-                    request,
-                    serde_json::to_value(rows).unwrap_or_else(|_| json!([])),
-                ),
-                Err(error) => failure(request, error.to_string()),
-            }
-        }
+        "ledger.events" => ledger_arms::events(data_dir, request),
+        "ledger.actions" => ledger_arms::actions(data_dir, request),
         "ledger.prune" => match ledger::prune(data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "events.retry" => {
-            let payload: openbutler_protocol::payloads::observability::EventsRetryPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            match ledger::retry_event(data_dir, &payload.event_id) {
-                Ok(queued) => success(request, json!({ "queued": queued })),
-                Err(error) => failure(request, error.to_string()),
-            }
-        }
+        "events.retry" => ledger_arms::retry(data_dir, request),
         other => {
             let _ = other;
             failure(request, sentences::unknown_action(&request.action))
