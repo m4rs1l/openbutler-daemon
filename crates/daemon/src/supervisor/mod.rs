@@ -868,6 +868,34 @@ mod tests {
             .expect_err("a foreign cwd refuses");
         assert!(error.contains("cwd must stay under"), "{error}");
 
+        // Regression (security hunt): traversal spellings normalize
+        // before the prefix check, so `..` cannot smuggle the
+        // effective directory out of the mount — and an honest
+        // in-mount traversal lands on its collapsed path.
+        let traversal = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/home/openbutler/src/../../etc"
+        });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(traversal), &transport)
+            .await
+            .expect_err("a traversing cwd refuses after normalization");
+        assert!(error.contains("cwd must stay under"), "{error}");
+        let honest = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/home/openbutler/src/../lib"
+        });
+        lifecycle_with(&mut admin, &dir, &sandbox_request(honest), &transport)
+            .await
+            .expect("an in-mount traversal runs normalized");
+        assert_eq!(
+            transport.execs.lock().unwrap().last().unwrap().2,
+            Some("/home/openbutler/lib".to_owned())
+        );
+
         // The bounds: empty, oversized and non-string payloads refuse
         // before the transport sees anything.
         for bad in [

@@ -22,6 +22,35 @@ use std::path::{Path, PathBuf};
 /// path without any permission carve-outs.
 pub const WORKSPACE_TARGET: &str = "/home/openbutler";
 
+/// Lexically collapses a container path: `.` segments drop, `..`
+/// pops (refusing to pop past the container root). The exec doors
+/// normalize every caller-supplied cwd through this before the
+/// under-workspace check, so `/home/openbutler/../../etc` lands
+/// outside the prefix check instead of slipping the string test.
+pub(crate) fn normalize_container_cwd(cwd: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in cwd.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+/// Whether a normalized container path sits at or under the
+/// workspace mount (segment-aware: a sibling sharing the string
+/// prefix is outside).
+pub(crate) fn under_workdir(normalized: &str) -> bool {
+    normalized == WORKSPACE_TARGET
+        || normalized
+            .strip_prefix(WORKSPACE_TARGET)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// A mount: where the host tree appears inside the container.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]

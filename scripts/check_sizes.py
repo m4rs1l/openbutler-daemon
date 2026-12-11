@@ -20,7 +20,7 @@ LIMIT = 800
 ALLOWLIST = {
     "dispatch/mod.rs": 941,  # the router, gates and shared helpers
     "dispatch/schedule/mod.rs": 938,
-    "supervisor/mod.rs": 911,
+    "supervisor/mod.rs": 926,  # serve loop + door tests (security regressions pinned here)
     "dispatch/host/mod.rs": 832,  # DispatchState + Host records
     "agent/compaction/mod.rs": 827,
 }
