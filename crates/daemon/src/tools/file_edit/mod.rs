@@ -175,7 +175,7 @@ fn edit_file(context: &ToolCallContext) -> Value {
             "maxBytes": MAX_WRITE_BYTES,
         });
     }
-    let original = match read_text_file(&path, MAX_WRITE_BYTES) {
+    let original = match read_text_file(&context.data_dir, &path, MAX_WRITE_BYTES) {
         Ok(text) => text,
         Err(mut failure) => {
             // The edit path has its own sentence for a non-UTF-8 file.

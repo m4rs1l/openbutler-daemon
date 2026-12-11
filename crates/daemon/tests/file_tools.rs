@@ -599,3 +599,47 @@ async fn glob_never_lists_state_through_an_ancestor_root() {
         "legitimate files under the ancestor are still listed: {files:?}"
     );
 }
+
+/// Regression (security hunt): a hardlink inside the workspace
+/// pointing at a state file reads as that state file — name-based
+/// classification canonicalizes the hardlink to itself and calls
+/// it Workspace (auto-approved). The execution-time identity
+/// check refuses it, for reads and for grep alike.
+#[tokio::test]
+async fn a_hardlink_into_state_is_refused_by_identity_not_by_name() {
+    let fixture = Fixture::new("hardlink-state");
+    std::fs::write(fixture.data.join("keys.json"), "STATESECRET\n").unwrap();
+    std::fs::hard_link(fixture.data.join("keys.json"), fixture.path("innocent.txt")).unwrap();
+
+    let read_tool = create_file_read_tool(&fixture.root);
+    let context = fixture.context_with(json!({ "path": "innocent.txt" }), ApprovalMode::Workspace);
+    let decision = assess(&read_tool, &context);
+    assert_eq!(
+        decision,
+        GateDecision::AutoApproved,
+        "the name-based gate cannot see the link (documented residual)"
+    );
+    let result = run(&read_tool, &context).await;
+    assert_eq!(
+        result["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "execution refuses by file identity: {result}"
+    );
+
+    let grep_tool = create_grep_tool(&fixture.root);
+    fixture.write("notes.txt", "ordinary line\n");
+    let result = run(
+        &grep_tool,
+        &fixture.context_with(
+            json!({ "pattern": "STATESECRET", "path": "." }),
+            ApprovalMode::Workspace,
+        ),
+    )
+    .await;
+    assert_eq!(result["status"], "completed", "{result}");
+    let matches = result["matches"].as_array().expect("matches");
+    assert!(
+        matches.is_empty(),
+        "grep never surfaces the linked state content: {matches:?}"
+    );
+}

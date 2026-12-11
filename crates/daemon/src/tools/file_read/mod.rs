@@ -189,7 +189,7 @@ fn read_directory_or_file(context: &ToolCallContext) -> Value {
             "maxBytes": MAX_OTHER_MEDIA_BYTES,
         });
     }
-    let text = match read_text_file(&path, MAX_TEXT_FILE_BYTES) {
+    let text = match read_text_file(&context.data_dir, &path, MAX_TEXT_FILE_BYTES) {
         Ok(text) => text,
         Err(failure) => return failure,
     };

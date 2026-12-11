@@ -329,6 +329,7 @@ fn run_grep(context: &ToolCallContext) -> Value {
     let mut matches: Vec<Value> = Vec::new();
     let mut files_searched = 0usize;
     let mut truncated = scan_capped;
+    let identity_guard = crate::self_protected::StateIdentityGuard::new(&context.data_dir);
     for (path, _) in &candidates {
         if context
             .stop
@@ -343,6 +344,19 @@ fn run_grep(context: &ToolCallContext) -> Value {
         if matches.len() >= limit {
             truncated = true;
             break;
+        }
+        // Size before read (a sparse multi-GB candidate must not be
+        // materialized to learn it is too large), and the identity
+        // refusal: a hardlink into the state set reads as its state
+        // target no matter what name the walk found it under.
+        if identity_guard.shares(path) {
+            continue;
+        }
+        let Ok(metadata) = fs::metadata(path) else {
+            continue;
+        };
+        if metadata.len() > MAX_FILE_BYTES as u64 {
+            continue;
         }
         let Ok(bytes) = fs::read(path) else {
             continue;
