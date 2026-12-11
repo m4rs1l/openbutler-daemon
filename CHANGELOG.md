@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- The darwin workflow's publish step is idempotent per tag: re-dispatching
+  it replaces the darwin lines in `SHA256SUMS` instead of appending a
+  second hash for the same archive. The duplicate line made `install.sh`
+  and the self-updater reject the correct macOS archive.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added
