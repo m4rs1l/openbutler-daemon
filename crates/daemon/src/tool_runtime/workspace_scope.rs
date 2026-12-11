@@ -23,6 +23,36 @@ pub enum WorkspaceScope {
 /// through missing components, resolving symlinks only where the path
 /// actually exists. `None` when a real component cannot be read.
 pub fn resolve_through_existing_parents(path: &Path) -> Option<PathBuf> {
+    // A UNC path naming another host is never resolved against
+    // this filesystem: the walk's first metadata call would dial
+    // that SMB host (with this process's credentials) during
+    // classification — before any approval exists to refuse it.
+    // UNC to a foreign host answers `None` here; callers map that
+    // to Unknown (prompt) or, for the state check, to not-state —
+    // the execution-time identity check remains the backstop.
+    {
+        use std::path::Component;
+        let unc_host = match path.components().next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                std::path::Prefix::UNC(server, _) | std::path::Prefix::VerbatimUNC(server, _) => {
+                    Some(server.to_string_lossy().into_owned())
+                }
+                _ => None,
+            },
+            _ => None,
+        };
+        // Localhost aliases resolve against this machine (the
+        // admin-share spelling of a local path): resolving them
+        // dials nobody else, and the canonical answer is what lets
+        // the state check recognize the alias. Any other host is
+        // never dialed from classification.
+        if let Some(host) = &unc_host
+            && !host.eq_ignore_ascii_case("localhost")
+            && host != "127.0.0.1"
+        {
+            return None;
+        }
+    }
     let absolute = if path.is_absolute() {
         path.to_path_buf()
     } else {
