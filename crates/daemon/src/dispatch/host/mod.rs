@@ -112,6 +112,13 @@ pub struct DispatchState {
     /// (no account signed in), the `usr-` id once a remote door
     /// admitted one. Audit evidence and session ownership read it.
     user: String,
+    /// Whether this connection IS the machine identity (the host
+    /// pipe's operator, or the control plane's credential knock) —
+    /// set only by `trust_machine_identity`. Deliberately separate
+    /// from `user`: an empty user also arrives via legacy
+    /// empty-user session rows, and those must never inherit the
+    /// machine's scope or keys by sentinel accident.
+    machine_identity: bool,
     /// The role behind this connection's account (`""` on the pipe or
     /// for an unknown account).
     role: String,
@@ -201,7 +208,7 @@ impl DispatchState {
     /// the decision actions all read, so no surface re-derives it
     /// from the door or re-looks-up the account.
     pub fn session_scope(&self) -> SessionScope {
-        if self.user.is_empty()
+        if self.machine_identity
             || self.allows(openbutler_protocol::Capability::SessionsAny.as_str())
         {
             SessionScope::Unrestricted
@@ -212,9 +219,11 @@ impl DispatchState {
 
     /// Whether this connection is the machine identity itself (no
     /// account signed in) — the host pipe's operator, as opposed to
-    /// a named account that signed in through the same door.
+    /// a named account that signed in through the same door. Set
+    /// only by `trust_machine_identity`; an empty `user` alone
+    /// (legacy empty-user sessions) never qualifies.
     pub fn is_machine_identity(&self) -> bool {
-        self.user.is_empty()
+        self.machine_identity
     }
 
     /// Records the account's role at admission (empty on the pipe).
@@ -239,6 +248,7 @@ impl DispatchState {
     /// the account surface. The status screen reports exactly these
     /// keys so the operator sees what this connection may do.
     pub fn trust_machine_identity(&mut self) {
+        self.machine_identity = true;
         self.set_capabilities(
             openbutler_protocol::Capability::MACHINE_ADMIN
                 .iter()

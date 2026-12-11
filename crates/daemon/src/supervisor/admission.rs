@@ -111,11 +111,12 @@ pub(super) async fn handle_connection(
     state.set_remote(!loopback);
     state.set_actor(identity.session.id.clone());
     state.set_user(identity.session.user_id.clone());
-    // Only the empty-user machine marker (the loopback Auth knock)
-    // carries the machine identity. A named login on loopback rides
-    // its own account's keys like any other door — the loopback
-    // address is not an administrator.
-    if identity.session.user_id.is_empty() {
+    // Only the plane-token knock carries the machine identity. A
+    // named login on loopback rides its own account's keys like any
+    // other door — the loopback address is not an administrator —
+    // and a legacy session with an empty user id is an ordinary
+    // identity with no keys at all, never the machine marker.
+    if identity.machine {
         state.trust_machine_identity();
     } else if let Ok((role, capabilities)) =
         crate::auth::UserStore::new(&data_dir).role_and_capabilities(&identity.session.user_id)
@@ -129,8 +130,10 @@ pub(super) async fn handle_connection(
             break;
         };
         // Revalidate the session per request, the way the host's door
-        // does - only the machine marker has no session to revalidate.
-        if !identity.session.user_id.is_empty() {
+        // does - only the plane-token machine marker has no session
+        // to revalidate (a legacy empty-user session revalidates
+        // like any other).
+        if !identity.machine {
             match auth.verify(&identity.token).await {
                 Ok(Some(current)) if current.id == identity.session.id => {}
                 _ => break,
@@ -219,6 +222,7 @@ pub(super) async fn admit(
                     Admitted::Ok {
                         identity: Identity {
                             token: issued.token,
+                            machine: false,
                             session: ClientSession {
                                 id: issued.id,
                                 user_id: issued.user_id,
@@ -261,6 +265,7 @@ pub(super) async fn admit(
             Admitted::Ok {
                 identity: Identity {
                     token: String::new(),
+                    machine: true,
                     session: ClientSession {
                         id: "local".to_owned(),
                         user_id: String::new(),
@@ -301,6 +306,7 @@ pub(super) async fn admit(
             Admitted::Ok {
                 identity: Identity {
                     token: token.to_owned(),
+                    machine: false,
                     session,
                 },
                 ack: dispatch::envelope_success(id, payload),
@@ -312,9 +318,13 @@ pub(super) async fn admit(
     }
 }
 
-/// One admitted client.
+/// One admitted client. `machine` is set only by the plane-token
+/// arm: a verified session with an empty `user_id` (legacy rows)
+/// is an ordinary identity with no account keys, never the
+/// machine marker.
 pub(super) struct Identity {
     pub(super) token: String,
+    pub(super) machine: bool,
     pub(super) session: ClientSession,
 }
 
@@ -381,6 +391,67 @@ mod tests {
             }
             Admitted::Ok { .. } => panic!("a remote peer must authenticate"),
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Regression (security hunt): a legacy device session row with
+    /// an empty `user_id` (pre-account installs) must not be
+    /// promoted to the machine identity on this plane. Only the
+    /// plane-token knock carries the machine marker; a verified
+    /// legacy session rides its (empty) account keys like any
+    /// other named identity — which is to say, none — and the
+    /// host.manage gate refuses it.
+    #[tokio::test]
+    async fn a_legacy_empty_user_session_is_not_the_machine() {
+        use futures_util::{SinkExt, StreamExt};
+        use tokio_tungstenite::tungstenite::Message;
+
+        let dir = temp_data_dir("legacy-empty");
+        let sessions = crate::auth::SessionStore::new(&dir);
+        let now = chrono::Utc::now().timestamp_millis() as u64;
+        let legacy = sessions
+            .mint("", "legacy-device", now)
+            .expect("a legacy session row mints with an empty user");
+
+        let (listener, bound) = super::super::bind_plane(0).await.expect("bind");
+        let served = tokio::spawn(super::super::serve_listener(listener, dir.clone()));
+        let (mut ws, _) = tokio_tungstenite::connect_async(format!("ws://127.0.0.1:{bound}"))
+            .await
+            .expect("handshake");
+        let auth_frame = format!(
+            "{{\"version\":2,\"id\":\"x\",\"action\":\"auth\",\"token\":\"{}\"}}\n",
+            legacy.token
+        );
+        ws.send(Message::Text(auth_frame.into()))
+            .await
+            .expect("auth frame");
+        let ack = tokio::time::timeout(std::time::Duration::from_secs(10), ws.next())
+            .await
+            .expect("ack in time")
+            .expect("ack frame")
+            .expect("ack ok");
+        assert!(
+            ack.to_string().contains("\"authenticated\":true"),
+            "the legacy session itself verifies: {ack:?}"
+        );
+
+        let status = DaemonRequest::new("s1", "status");
+        ws.send(Message::Text(
+            format!("{}\n", serde_json::to_string(&status).unwrap()).into(),
+        ))
+        .await
+        .expect("status frame");
+        let answer = tokio::time::timeout(std::time::Duration::from_secs(10), ws.next())
+            .await
+            .expect("answer in time")
+            .expect("answer frame")
+            .expect("answer ok")
+            .to_string();
+        assert!(
+            answer.contains("Permission denied"),
+            "a legacy empty-user session is not the machine: {answer}"
+        );
+        served.abort();
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
