@@ -7,7 +7,11 @@
 //! `PRAGMA integrity_check` before it counts as written. Every other
 //! top-level entry is copied byte-for-byte; symlinks are skipped, so a link
 //! inside the data directory can never pull outside content into the
-//! archive. Volatile and recursive trees stay out: `logs/`, the socket
+//! archive. The agent computer trees live BESIDE the data directory
+//! (`<state>-sandbox/`) and ride along under `sandbox/` inside the
+//! snapshot — without them a restore would resurrect accounts whose
+//! computers come back empty while the real trees stay orphaned.
+//! Volatile and recursive trees stay out: `logs/`, the socket
 //! files, the `-wal`/`-shm` companions (already folded into the image) and
 //! the `backups/` directory itself.
 //!
@@ -77,6 +81,19 @@ pub fn run(data_dir: &Path) -> Result<Value, String> {
         }
     }
 
+    // The agent computer trees live BESIDE the data directory
+    // (`<state>-sandbox/`), outside the loop above. They ride along
+    // under `sandbox/` so a restore carries the accounts' actual
+    // workspace data with the snapshot instead of orphaning it.
+    let sandbox_tree = crate::sandbox::lifecycle::account_tree(data_dir);
+    if sandbox_tree.is_dir() {
+        let bytes = copy_tree(&sandbox_tree, &target.join("sandbox"))?;
+        entries.push(Entry {
+            name: "sandbox".to_owned(),
+            bytes,
+        });
+    }
+
     entries.sort_by(|left, right| left.name.cmp(&right.name));
     let total: u64 = entries.iter().map(|entry| entry.bytes).sum();
 
@@ -101,7 +118,7 @@ pub fn run(data_dir: &Path) -> Result<Value, String> {
     }
     lines.push(ScreenLine::with(
         Tone::Info,
-        "Restore with the host stopped: replace the data directory with this folder.",
+        "Restore with the host stopped: replace the data directory with this folder, and put `sandbox/` back beside it.",
     ));
 
     Ok(json!({

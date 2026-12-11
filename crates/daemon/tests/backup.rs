@@ -29,6 +29,44 @@ fn seed(data_dir: &Path) {
 }
 
 #[test]
+fn the_snapshot_carries_the_sandbox_trees() {
+    let dir = temp_data_dir("backup-sandbox-tree");
+    seed(&dir);
+    // The agent computer tree beside the data directory, the way
+    // ensure_account leaves it: <account>/root/<workspace file>.
+    let tree = openbutler_daemon::sandbox::lifecycle::account_tree(&dir)
+        .join("usr-TREETEST01")
+        .join("root");
+    std::fs::create_dir_all(tree.join("proje1")).unwrap();
+    std::fs::write(tree.join("proje1").join("notes.txt"), b"agent work").unwrap();
+
+    let report = openbutler_daemon::backup::run(&dir).unwrap();
+    let target = Path::new(report["path"].as_str().expect("a target path"));
+    assert_eq!(
+        std::fs::read(
+            target
+                .join("sandbox")
+                .join("usr-TREETEST01")
+                .join("root")
+                .join("proje1")
+                .join("notes.txt")
+        )
+        .unwrap(),
+        b"agent work",
+        "the tree beside the data directory rides along under sandbox/"
+    );
+    let entries = report["entries"].as_array().expect("entry rows");
+    let sandbox_row = entries
+        .iter()
+        .find(|entry| entry["name"] == "sandbox")
+        .expect("the sandbox entry is reported");
+    assert_eq!(sandbox_row["bytes"], serde_json::json!(10));
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(openbutler_daemon::sandbox::lifecycle::account_tree(&dir));
+}
+
+#[test]
 fn the_snapshot_copies_the_store_skips_the_volatile_trees_and_verifies_the_image() {
     let dir = temp_data_dir("backup-snapshot");
     seed(&dir);
