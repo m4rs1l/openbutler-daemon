@@ -4,4 +4,5 @@
 //! traits, never on each other; cross-subdomain work goes through here.
 
 pub(super) mod binding;
+pub(super) mod drain;
 pub(super) mod settle;
