@@ -10,6 +10,7 @@
 mod about;
 mod approve;
 mod attach;
+mod audit_query;
 mod autostart;
 mod catalog_pick;
 pub mod clients;
@@ -690,10 +691,7 @@ fn route(
         },
         // The audit chain's read surface: append-only evidence the host
         // verifies as it reads it.
-        "audit.query" => match audit_query(data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
+        "audit.query" => audit_query::query(data_dir, request),
         // The notification inbox: one human-facing service the host owns
         // — it validates, redacts and stores, pushes the live frame to
         // every other connection, and keeps the read state. View-only
@@ -850,58 +848,6 @@ fn audit_event(
             source: if state.remote { "tcp" } else { "pipe" },
         },
     );
-}
-
-/// `audit.query`: `{limit?, event?, actor?, result?, since?, until?,
-/// order?}` → `{records: [...]}`, newest first by default (`order:
-/// "oldest"` walks the chain the other way), the newest matching
-/// records the chain carries.
-fn audit_query(data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
-    let payload: openbutler_protocol::payloads::observability::AuditQueryPayload =
-        request.parse().map_err(|error| error.to_string())?;
-    let limit = payload.limit;
-    let event = payload.event;
-    let actor = payload.actor;
-    let result = payload.result;
-    let since = optional_stamp(request, "since")?;
-    let until = optional_stamp(request, "until")?;
-    let oldest = match request.get("order") {
-        None | Some(Value::Null) => false,
-        Some(Value::String(text)) if text == "oldest" => true,
-        Some(Value::String(text)) if text == "newest" => false,
-        Some(_) => return Err("order must be newest or oldest.".to_owned()),
-    };
-    let mut records = crate::audit::query(
-        data_dir,
-        &crate::audit::Filters {
-            limit: limit as usize,
-            event: event.as_deref(),
-            actor: actor.as_deref(),
-            result: result.as_deref(),
-            since,
-            until,
-        },
-    );
-    // The chain reads oldest-first; the answer presents newest-first
-    // unless the caller asked for the other end.
-    if !oldest {
-        records.reverse();
-    }
-    Ok(json!({ "records": records }))
-}
-
-/// One optional RFC 3339 boundary.
-fn optional_stamp(
-    request: &DaemonRequest,
-    name: &str,
-) -> Result<Option<chrono::DateTime<chrono::Utc>>, String> {
-    match request.get(name) {
-        None | Some(Value::Null) => Ok(None),
-        Some(Value::String(text)) => chrono::DateTime::parse_from_rfc3339(text)
-            .map(|stamp| Some(stamp.with_timezone(&chrono::Utc)))
-            .map_err(|_| format!("{name} must be an RFC 3339 timestamp.")),
-        Some(_) => Err(format!("{name} must be an RFC 3339 timestamp.")),
-    }
 }
 
 /// Success envelope at the current protocol version, echoing the request id.
