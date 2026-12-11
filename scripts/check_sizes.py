@@ -21,7 +21,7 @@ ALLOWLIST = {
     "dispatch/mod.rs": 941,  # the router, gates and shared helpers
     "dispatch/schedule/mod.rs": 938,
     "supervisor/mod.rs": 931,  # serve loop + door tests (security regressions pinned here)
-    "dispatch/host/mod.rs": 888,  # DispatchState + Host records (machine marker + pace tests)
+    "dispatch/host/mod.rs": 857,  # DispatchState + Host records (machine marker + pace tests)
     "agent/compaction/mod.rs": 827,
 }
 

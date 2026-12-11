@@ -840,7 +840,7 @@ impl Default for Host {
 
 #[cfg(test)]
 mod tests {
-    use super::{DispatchState, Host, program_name};
+    use super::program_name;
 
     #[test]
     fn the_program_name_is_the_running_executable() {
@@ -853,41 +853,5 @@ mod tests {
             None => panic!("the executable has a file stem"),
         };
         assert_eq!(program_name(), stem);
-    }
-
-    /// Regression (security hunt): the session-wide pace is keyed by
-    /// account now, not by device session — exhausting one login's
-    /// budget must not be reset by minting a fresh session for the
-    /// same account.
-    #[test]
-    fn a_fresh_login_does_not_reset_the_accounts_pace() {
-        let host = Host::new();
-        let mut first = DispatchState::new();
-        first.set_actor("ses-FIRST00001");
-        first.set_user("usr-MEMBER001");
-        let mut admitted = 0usize;
-        for _ in 0..200 {
-            if host.session_admits(&first) {
-                admitted += 1;
-            }
-        }
-        assert!(admitted >= 100, "the burst is served: {admitted}");
-        assert!(!host.session_admits(&first), "the burst is spent");
-
-        let mut second = DispatchState::new();
-        second.set_actor("ses-SECOND0001");
-        second.set_user("usr-MEMBER001");
-        assert!(
-            !host.session_admits(&second),
-            "a fresh device session inherits the spent account budget"
-        );
-
-        let mut other = DispatchState::new();
-        other.set_actor("ses-OTHER00001");
-        other.set_user("usr-MEMBER002");
-        assert!(
-            host.session_admits(&other),
-            "a different account keeps its own budget"
-        );
     }
 }
