@@ -247,3 +247,46 @@ fn an_unknown_action_is_refused() {
         "mcp.manage action must be list, add, or remove."
     );
 }
+
+/// Regression (security hunt): the catalog declares the write
+/// subcommands `Local`, but the router gates only the action-level
+/// Remote entry and the handler checked only the door's `remote`
+/// flag — a scoped account signed in on the local pipe (holding a
+/// custom `settings.manage` bundle, `remote=false`) passed both
+/// gates and could install/remove MCP servers: host process
+/// definitions. Local means the machine identity, so the handler
+/// now reads the session scope, not the door.
+#[test]
+fn a_scoped_pipe_account_cannot_install_or_remove_a_server() {
+    let dir = temp_data_dir("mcp-scoped-pipe");
+    let host = Host::new();
+
+    let mut scoped = dispatch::DispatchState::new();
+    scoped.set_actor("ses-TEST0000001");
+    scoped.set_user("usr-MEMBER001");
+    scoped.set_role("member");
+    scoped.set_capabilities(["settings.manage"].into_iter().map(str::to_owned));
+
+    let mut add = DaemonRequest::new("s1", "mcp.manage");
+    add.payload.insert("command".to_owned(), json!("add"));
+    add.payload.insert("id".to_owned(), json!("scoped"));
+    add.payload.insert("server".to_owned(), stdio_server());
+    let DaemonResponse::Failure { error, .. } = dispatch::handle(&host, &dir, &mut scoped, &add)
+    else {
+        panic!("a scoped pipe install must be refused");
+    };
+    assert_eq!(error, "MCP servers are managed on the host machine only.");
+
+    let loaded = load_settings(&dir).expect("settings");
+    assert!(
+        !loaded.store.mcp_servers.contains_key("scoped"),
+        "the refusal left the document untouched"
+    );
+
+    // Reading stays open to the same scoped connection.
+    let mut list = DaemonRequest::new("s2", "mcp.manage");
+    list.payload.insert("command".to_owned(), json!("list"));
+    let DaemonResponse::Success { .. } = dispatch::handle(&host, &dir, &mut scoped, &list) else {
+        panic!("a scoped caller may still read the list");
+    };
+}

@@ -381,7 +381,16 @@ fn route(
         }
         "stop" => lifecycle::stop(host, data_dir, state, request),
         "settings.reload" => settings::reload(host, data_dir, request),
-        "mcp.manage" => match crate::settings::mcp::manage(host, data_dir, request, state.remote) {
+        "mcp.manage" => match crate::settings::mcp::manage(
+            host,
+            data_dir,
+            request,
+            // The catalog declares the write subcommands Local: only
+            // the machine identity itself may install/remove, so a
+            // scoped account on the local pipe (remote=false) is as
+            // untrusted here as a remote caller.
+            state.remote || state.session_scope() != SessionScope::Unrestricted,
+        ) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
