@@ -138,7 +138,9 @@ pub fn classify_trusted_path(path: &Path, roots: &[PathBuf], data_dir: &Path) ->
 
 #[cfg(test)]
 mod tests {
+    #[cfg(windows)]
     use super::{WorkspaceScope, classify_trusted_path, resolve_through_existing_parents};
+    #[cfg(windows)]
     use std::path::{Path, PathBuf};
 
     /// Regression (security hunt): classification must never dial a

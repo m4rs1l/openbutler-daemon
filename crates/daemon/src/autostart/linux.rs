@@ -40,7 +40,7 @@ pub fn unit_path(config_dir: &Path, kind: EntryKind) -> PathBuf {
 /// Writes the unit file and nothing else: enabling it is a separate step,
 /// so a test can pin the text without a running user session.
 pub fn write_unit(config_dir: &Path, entry: &Entry) -> Result<PathBuf, String> {
-    let path = unit_path(config_dir);
+    let path = unit_path(config_dir, entry.kind);
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
