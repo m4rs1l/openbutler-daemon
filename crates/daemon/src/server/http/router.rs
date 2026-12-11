@@ -304,6 +304,12 @@ async fn run_action(
     let Some(session) = admitted else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
+    // The framed door's JSON budget, before any parse: a body over
+    // the node/depth budget refuses here instead of materializing
+    // a multi-megabyte document tree per request.
+    if let Err(error) = openbutler_protocol::payload::check_json_budget(&body) {
+        return json_error(StatusCode::BAD_REQUEST, &error.to_string());
+    }
     let request = match bridge_request(&action, &body) {
         Ok(request) => request,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),

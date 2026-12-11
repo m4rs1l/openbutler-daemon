@@ -94,11 +94,16 @@ fn write_file(context: &ToolCallContext) -> Value {
         });
     }
     let existed = path.exists();
+    // Size first: an oversized previous file (a sparse multi-GB
+    // target would otherwise materialize whole) reads as no
+    // previous content, exactly like the post-read filter did.
     let previous = if existed {
-        std::fs::read(&path)
-            .ok()
-            .filter(|bytes| bytes.len() <= MAX_WRITE_BYTES)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.len() <= MAX_WRITE_BYTES as u64 => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok()),
+            _ => None,
+        }
     } else {
         None
     };

@@ -139,6 +139,13 @@ pub(super) async fn handle_connection(
                 _ => break,
             }
         }
+        // The framed doors' JSON budget before parsing, every frame:
+        // the admission frame already paid it; later frames on this
+        // loop did not. Over-budget closes the connection like the
+        // framed door's oversized read.
+        if openbutler_protocol::payload::check_json_budget(&frame).is_err() {
+            break;
+        }
         let Ok(request) = serde_json::from_slice::<DaemonRequest>(&frame) else {
             let _ = send_frame(
                 &mut ws,

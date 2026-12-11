@@ -411,3 +411,38 @@ async fn metrics_refuses_a_member_token() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Regression (security hunt): the HTTP action door parsed the
+/// request envelope without the JSON node/depth budget the framed
+/// door enforces before parsing, so a valid token could force a
+/// multi-megabyte document parse on every request. Over-budget
+/// bodies now refuse before any parse, like the framed door.
+#[tokio::test]
+async fn an_over_budget_body_is_refused_before_parsing() {
+    let dir = scratch("http-budget");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let addr = serve_host(&dir, true).await;
+    let (status, body) = login(addr, "correct horse battery").await;
+    assert_eq!(status, 200);
+    let token = json(&body)["token"]
+        .as_str()
+        .expect("a session token")
+        .to_owned();
+
+    // 1_000_001 array elements: past the 1M-node budget, well
+    // inside the 32 MiB body limit.
+    let mut padded = String::from("{\"version\":2,\"id\":\"x\",\"action\":\"status\",\"pad\":[");
+    for _ in 0..=1_000_000 {
+        padded.push_str("0,");
+    }
+    padded.push_str("0]}");
+    let (status, body) = call(addr, "POST", "/api/status", Some(&token), Some(&padded)).await;
+    assert_eq!(
+        status, 400,
+        "over-budget bodies refuse before parsing: {body}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
