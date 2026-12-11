@@ -118,6 +118,14 @@ jobs:
             || { echo "no published release for $TAG - cut the release first" >&2; exit 1; }
           gh release download "$TAG" --repo "$GITHUB_REPOSITORY" \
             --pattern SHA256SUMS -O SHA256SUMS
+          # A repeat dispatch for the same tag rebuilds the archives, and
+          # tar timestamps change their hashes: drop the lines this run
+          # replaces, so SHA256SUMS keeps one line per asset. The
+          # installer and the self-updater both read exactly one line.
+          for asset in dist/openbutlerd-*.tar.gz; do
+            awk -v name="$(basename "$asset")" '$2 != name' SHA256SUMS > SHA256SUMS.next
+            mv SHA256SUMS.next SHA256SUMS
+          done
           (cd dist && sha256sum openbutlerd-*.tar.gz) >> SHA256SUMS
           gh release upload "$TAG" dist/openbutlerd-*.tar.gz SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --clobber
