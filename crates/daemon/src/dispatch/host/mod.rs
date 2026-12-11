@@ -192,9 +192,14 @@ impl DispatchState {
     }
 
     /// Records the authenticated account for audit evidence and for the
-    /// ownership stamp on sessions this connection creates.
+    /// ownership stamp on sessions this connection creates. Naming an
+    /// account ends any machine identity: a pipe connection that
+    /// signs in stops speaking for the machine from that moment.
     pub fn set_user(&mut self, user: impl Into<String>) {
         self.user = user.into();
+        if !self.user.is_empty() {
+            self.machine_identity = false;
+        }
     }
 
     /// The capability keys this connection's account holds (empty until
