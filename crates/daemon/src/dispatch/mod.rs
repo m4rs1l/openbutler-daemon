@@ -26,6 +26,7 @@ pub(crate) mod schedule;
 mod session_control;
 pub mod session_send;
 pub(crate) mod session_write;
+mod sessions;
 mod sessions_prune;
 mod skills;
 mod status;
@@ -128,17 +129,15 @@ use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
 use openbutler_protocol::runtime::view::{ApprovalMode, ReasoningSupport};
 use openbutler_protocol::screen::Tone;
-use openbutler_protocol::session::{SessionSummary, SessionView, read};
+use openbutler_protocol::session::SessionView;
 use openbutler_protocol::{
-    DAEMON_PROTOCOL_VERSION, DaemonRequest, DaemonResponse, InlineAttachment, ScreenLine,
-    SessionEntriesRange, SessionListAnswer, SessionRecordWindow, SessionSearchAnswer,
-    SessionSearchMatch, validate_request,
+    DAEMON_PROTOCOL_VERSION, DaemonRequest, DaemonResponse, ScreenLine, validate_request,
 };
 use serde_json::{Value, json};
 
 use crate::agent::TurnRequest;
 use crate::ledger;
-use crate::state::{self, WorkspaceFilter};
+use crate::state;
 
 /// The one dispatch point: validate the envelope, route the action, and
 /// record the answer in the host's registry — whichever door the answer
@@ -287,244 +286,20 @@ fn route(
         // Unattached: the whole picker (L3303). An attached
         // connection lists only the workspace it is bound to (L3584
         // lists the attachment's controller — one workspace).
-        "session.list" => {
-            let filter = match state.binding_key.as_deref() {
-                Some(key) => WorkspaceFilter::Exactly(key.to_owned()),
-                None => WorkspaceFilter::Any,
-            };
-            match state::list_sessions(data_dir, &filter) {
-                Ok(mut sessions) => {
-                    // Ownership scope on the picker: a member sees the
-                    // rows it owns (and nobody's unowned ones).
-                    if let Some(ids) = owned_session_ids(data_dir, state) {
-                        sessions.retain(|session| ids.contains(&session.id));
-                    }
-                    // The picker screen, composed here: one line per row,
-                    // or the empty sentence. A client prints it.
-                    let lines = session_list_lines(&sessions);
-                    success(
-                        request,
-                        serde_json::to_value(SessionListAnswer { sessions, lines })
-                            .unwrap_or_else(|_| json!({ "sessions": [], "lines": [] })),
-                    )
-                }
-                Err(error) => failure(request, error.to_string()),
-            }
-        }
+        "session.list" => sessions::list(data_dir, state, request),
         // Search over the derived index. No binding: the question is about
         // every saved session on this machine, not only the one this
         // connection happens to have open.
-        "session.search" => {
-            let payload: openbutler_protocol::payloads::session::SessionSearchPayload =
-                match request.parse() {
-                    Ok(payload) => payload,
-                    Err(error) => return failure(request, error.to_string()),
-                };
-            let query = payload.query;
-            let limit = payload.limit;
-            let offset = payload.offset;
-            let include_outputs = payload.include_outputs;
-            // Ownership scope on search: a member pulls the whole result
-            // window, scopes it against its own ids, and pages the
-            // filtered set — so its `total` and offset mean its rows. An
-            // admin pages the index directly (None = unrestricted).
-            let scope = owned_session_ids(data_dir, state);
-            let (page_limit, page_offset) = match scope {
-                Some(_) => (crate::index::MAX_LIMIT, 0),
-                None => (limit, offset),
-            };
-            let search = crate::index::SearchRequest {
-                query: query.clone(),
-                limit: page_limit,
-                offset: page_offset,
-                include_outputs,
-            };
-            let started = std::time::Instant::now();
-            match crate::index::search(data_dir, &search) {
-                Ok(result) => {
-                    let elapsed_ms = started.elapsed().as_millis();
-                    let mut matches: Vec<SessionSearchMatch> = result
-                        .matches
-                        .iter()
-                        .filter_map(|row| serde_json::from_value(row.clone()).ok())
-                        .collect();
-                    let (total, truncated) = match &scope {
-                        None => (result.total, result.truncated),
-                        Some(ids) => {
-                            matches.retain(|row| ids.contains(&row.session_id));
-                            let total = matches.len() as i64;
-                            let truncated = result.truncated || total > offset + limit;
-                            matches = matches
-                                .into_iter()
-                                .skip(offset as usize)
-                                .take(limit as usize)
-                                .collect();
-                            (total, truncated)
-                        }
-                    };
-                    let lines = session_search_lines(
-                        &query,
-                        &matches,
-                        total,
-                        &result.terms,
-                        &result.dropped,
-                        truncated,
-                        elapsed_ms,
-                    );
-                    let answer = SessionSearchAnswer {
-                        matches,
-                        total,
-                        terms: result.terms,
-                        dropped: result.dropped,
-                        truncated,
-                        lines,
-                    };
-                    success(
-                        request,
-                        serde_json::to_value(answer).unwrap_or_else(|_| json!({})),
-                    )
-                }
-                Err(error) => failure(request, error.to_string()),
-            }
-        }
+        "session.search" => sessions::search(data_dir, state, request),
         // Disk-authoritative reads: the saved record is the whole truth in
         // this build — there is no live session to prefer.
-        "session.load" => match request
-            .parse::<openbutler_protocol::payloads::session::SessionLoadPayload>()
-            .map(|payload| payload.session_id)
-        {
-            Err(error) => failure(request, error.to_string()),
-            Ok(session_id) => {
-                // Ownership scope first: the id must belong to the acting
-                // account before the record is opened at all.
-                if let Some(ids) = owned_session_ids(data_dir, state)
-                    && !ids.contains(&session_id)
-                {
-                    return failure(request, SESSION_NOT_YOURS.to_owned());
-                }
-                let entries_window = match request.payload.get("entriesWindow") {
-                    None | Some(Value::Null) => DEFAULT_LOAD_WINDOW,
-                    Some(value) => match value.as_i64() {
-                        Some(window) if (1..=MAX_LOAD_WINDOW).contains(&window) => window,
-                        _ => {
-                            return failure(
-                                request,
-                                "entriesWindow must be an integer between 1 and 2000.".to_owned(),
-                            );
-                        }
-                    },
-                };
-                // L3621: loading your own chat answers itself before any
-                // gate — the disk read below is this build's snapshot.
-                let is_current = state.current_session.as_deref() == Some(session_id.as_str());
-                if !is_current {
-                    if session_id == state::CUSTODIAN_SESSION_ID {
-                        return failure(request, CUSTODIAN_LOAD_ERROR.to_owned());
-                    }
-                    // L3626: switching away from a running chat waits for
-                    // the run to finish.
-                    if host.executor().is_some_and(|executor| {
-                        state
-                            .current_session
-                            .as_deref()
-                            .is_some_and(|current| executor.is_busy(current))
-                    }) {
-                        return failure(
-                            request,
-                            "Wait for the current run before switching chats.".to_owned(),
-                        );
-                    }
-                }
-                match load_view(data_dir, &session_id) {
-                    Some(mut view) => {
-                        // A tail window, always: one frame can never carry
-                        // an unbounded transcript. Older entries come from
-                        // `session.entries-range`.
-                        let total = view.entries.len() as i64;
-                        let from = (total - entries_window).max(0);
-                        let tail = view.entries.split_off(from as usize);
-                        view.entries = tail;
-                        state.current_session = Some(session_id);
-                        // attachChat rebinding (L3633: bindingKey =
-                        // chat.workspace.root): the connection belongs
-                        // to the loaded chat's workspace. The root
-                        // resolves through the same authority the
-                        // attach snapshot uses.
-                        if let Some(root) = session_write::chat_workspace_root(host, &view) {
-                            state.binding_key = Some(root);
-                        }
-                        let record = SessionRecordWindow {
-                            session: view,
-                            entries_from: Some(from),
-                            total_entries: Some(total),
-                        };
-                        success(
-                            request,
-                            serde_json::to_value(&record).unwrap_or_else(|_| json!({})),
-                        )
-                    }
-                    // A failed load leaves the connection's chat untouched,
-                    // as a failed chat switch leaves the current chat.
-                    None => failure(request, CHAT_NOT_FOUND.to_owned()),
-                }
-            }
-        },
+        "session.load" => sessions::load(host, data_dir, state, request),
         "attach" => match attach::attach_chat(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "session.entries-range" => {
-            match request.parse::<openbutler_protocol::session::EntriesRangeRequest>() {
-                Err(error) => failure(request, error.to_string()),
-                Ok(range) => match state
-                    .current_session
-                    .as_deref()
-                    .and_then(|id| load_view(data_dir, id))
-                {
-                    None => failure(request, CHAT_NOT_FOUND.to_owned()),
-                    Some(view) => {
-                        let total = view.entries.len() as u64;
-                        let (start, end) = range.resolve(total);
-                        let page = SessionEntriesRange {
-                            from: start as i64,
-                            to: end as i64,
-                            total: total as i64,
-                            entries: view.entries[start as usize..end as usize].to_vec(),
-                        };
-                        success(
-                            request,
-                            serde_json::to_value(page).unwrap_or_else(|_| json!({})),
-                        )
-                    }
-                },
-            }
-        }
-        "session.find-attachment" => match request
-            .parse::<openbutler_protocol::payloads::session::SessionFindAttachmentPayload>()
-            .map(|payload| payload.attachment_id)
-        {
-            Err(error) => failure(request, error.to_string()),
-            Ok(attachment_id) => match state
-                .current_session
-                .as_deref()
-                .and_then(|id| load_view(data_dir, id))
-            {
-                None => failure(request, CHAT_NOT_FOUND.to_owned()),
-                Some(view) => match read::find_inline_attachment(&view.entries, &attachment_id) {
-                    Some(file) => success(
-                        request,
-                        serde_json::to_value(InlineAttachment {
-                            path: file.path.clone(),
-                            media_type: file.media_type.clone(),
-                        })
-                        .unwrap_or_else(|_| json!({})),
-                    ),
-                    // Present-but-not-inline and absent ids both answer an
-                    // explicit null, never a failure.
-                    None => success(request, serde_json::Value::Null),
-                },
-            },
-        },
+        "session.entries-range" => sessions::entries_range(data_dir, state, request),
+        "session.find-attachment" => sessions::find_attachment(data_dir, state, request),
         "telegram.status" => success(
             request,
             json!({ "state": "disabled", "paired": false, "username": null, "error": null }),
@@ -1825,77 +1600,6 @@ fn bootstrap_runtime_view(
 fn load_view(data_dir: &Path, session_id: &str) -> Option<SessionView> {
     let path = state::record_path(data_dir, session_id)?;
     state::read_session_view(&path, session_id)
-}
-
-/// The search screen: a header, one line per hit, and a footer naming the
-/// keywords actually used. Composed here so no client decides what a row
-/// says — the same rule the picker follows.
-fn session_search_lines(
-    query: &str,
-    matches: &[SessionSearchMatch],
-    total: i64,
-    terms: &[String],
-    dropped: &[String],
-    truncated: bool,
-    elapsed_ms: u128,
-) -> Vec<ScreenLine> {
-    if matches.is_empty() {
-        return vec![ScreenLine::plain(format!("No matches for \"{query}\"."))];
-    }
-    let mut tiers: Vec<&str> = Vec::new();
-    for row in matches {
-        if !tiers.contains(&row.tier.as_str()) {
-            tiers.push(row.tier.as_str());
-        }
-    }
-    let noun = if total == 1 { "match" } else { "matches" };
-    let mut lines = vec![ScreenLine::plain(format!(
-        "Search \"{query}\" · {total} {noun} · {} · {elapsed_ms} ms",
-        tiers.join(", ")
-    ))];
-    for row in matches {
-        lines.push(ScreenLine::plain(format!(
-            "{}  {}  {:<9}  {}",
-            row.session_id, row.entry, row.kind, row.snippet
-        )));
-    }
-    let mut footer = format!("searched {}", terms.join(", "));
-    if !dropped.is_empty() {
-        footer.push_str(&format!("; dropped {}", dropped.join(", ")));
-    }
-    if truncated {
-        footer.push_str("; more matches exist than shown");
-    }
-    lines.push(ScreenLine::with(Tone::Info, footer));
-    lines
-}
-
-/// The picker screen: one line per row — full id first (scripts select by
-/// it), then activity, `provider/model` with the running marker, and the
-/// title — or the source's empty sentence. Composed here so no client
-/// decides what a row says.
-fn session_list_lines(sessions: &[SessionSummary]) -> Vec<ScreenLine> {
-    if sessions.is_empty() {
-        return vec![ScreenLine::plain("No sessions.")];
-    }
-    sessions
-        .iter()
-        .map(|session| {
-            let running = if session.running == Some(true) {
-                " [running]"
-            } else {
-                ""
-            };
-            ScreenLine::plain(format!(
-                "{}  {}  {}/{}{running}  {}",
-                session.id,
-                session.updated_at,
-                session.provider_id,
-                session.model_id,
-                session.title
-            ))
-        })
-        .collect()
 }
 
 /// The caller's inbox scope, from the one identity predicate:
