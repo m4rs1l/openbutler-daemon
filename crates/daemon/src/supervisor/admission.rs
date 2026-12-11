@@ -20,6 +20,7 @@ pub(super) async fn handle_connection(
     host: Arc<Host>,
     data_dir: PathBuf,
     loopback: bool,
+    plane_token: Option<&str>,
 ) -> Result<(), ()> {
     let mut ws = tokio_tungstenite::accept_async(stream)
         .await
@@ -36,7 +37,7 @@ pub(super) async fn handle_connection(
     )
     .await
     {
-        Ok(Some(frame)) => admit(&auth, &frame, &data_dir, loopback).await,
+        Ok(Some(frame)) => admit(&auth, &frame, &data_dir, loopback, plane_token).await,
         _ => Admitted::Denied {
             nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
         },
@@ -128,6 +129,7 @@ pub(super) async fn admit(
     frame: &[u8],
     data_dir: &std::path::Path,
     loopback: bool,
+    plane_token: Option<&str>,
 ) -> Admitted {
     if openbutler_protocol::payload::check_json_budget(frame).is_err() {
         return Admitted::Denied {
@@ -197,25 +199,35 @@ pub(super) async fn admit(
                 }
             }
         }
-        FirstFrame::Auth { id, token: _ } if loopback => Admitted::Ok {
-            // The machine knocked on its own door: no session to verify,
-            // the peer address is the identity.
-            identity: Identity {
-                token: String::new(),
-                session: ClientSession {
-                    id: "local".to_owned(),
-                    user_id: String::new(),
-                    expires_at_ms: u64::MAX,
+        FirstFrame::Auth { id, token }
+            if loopback
+                && plane_token.is_some_and(|expected| {
+                    crate::auth::ct_eq(token.as_bytes(), expected.as_bytes())
+                }) =>
+        {
+            // The machine credential proved itself: possession of the
+            // user-owned token file is the identity. Any other token
+            // on loopback falls through to ordinary session
+            // verification below — the peer address alone mints
+            // nothing.
+            Admitted::Ok {
+                identity: Identity {
+                    token: String::new(),
+                    session: ClientSession {
+                        id: "local".to_owned(),
+                        user_id: String::new(),
+                        expires_at_ms: u64::MAX,
+                    },
                 },
-            },
-            ack: dispatch::envelope_success(
-                id,
-                serde_json::to_value(AuthSuccess {
-                    authenticated: true,
-                })
-                .unwrap_or(Value::Null),
-            ),
-        },
+                ack: dispatch::envelope_success(
+                    id,
+                    serde_json::to_value(AuthSuccess {
+                        authenticated: true,
+                    })
+                    .unwrap_or(Value::Null),
+                ),
+            }
+        }
         FirstFrame::Auth { id, token } => {
             let Ok(Some(session)) = auth.verify(token).await else {
                 crate::audit::note(
