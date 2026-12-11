@@ -28,6 +28,8 @@ pub fn entry_main(args: Vec<String>) -> i32 {
         match arg.as_str() {
             "--status" => mode = "status",
             "--shutdown" => mode = "shutdown",
+            "--enable" => mode = "enable",
+            "--disable" => mode = "disable",
             "--version" => {
                 println!("{name} {}", env!("CARGO_PKG_VERSION"));
                 return 0;
@@ -61,6 +63,27 @@ pub fn entry_main(args: Vec<String>) -> i32 {
                 1
             }
         },
+        "enable" | "disable" => {
+            let Ok(exe) = std::env::current_exe() else {
+                eprintln!("{name}: could not locate its own executable");
+                return 1;
+            };
+            let result = if mode == "enable" {
+                crate::autostart::install(&crate::autostart::Entry::executor(exe))
+            } else {
+                crate::autostart::uninstall_for(crate::autostart::EntryKind::Executor, &exe)
+            };
+            match result {
+                Ok(sentence) => {
+                    println!("{sentence}");
+                    0
+                }
+                Err(message) => {
+                    eprintln!("{name}: {message}");
+                    1
+                }
+            }
+        }
         _ => {
             let runtime = match tokio::runtime::Builder::new_multi_thread()
                 .enable_all()

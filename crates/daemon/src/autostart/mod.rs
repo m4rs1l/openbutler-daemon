@@ -109,7 +109,7 @@ pub fn install(entry: &Entry) -> Result<String, String> {
         let _ = entry;
         return Err(UNSUPPORTED.to_owned());
     }
-    Ok(installed_sentence())
+    Ok(installed_sentence_for(entry.kind))
 }
 
 /// Whether a boot provisions the supervisor itself (the Docker-postinst
@@ -124,26 +124,50 @@ pub fn should_auto_supervise(data_dir_env: Option<std::ffi::OsString>) -> bool {
 /// What a client reads after a successful install: pure, so the words are
 /// pinned without writing a key or a unit file.
 pub fn installed_sentence() -> String {
+    installed_sentence_for(EntryKind::Host)
+}
+
+/// The install sentence for one entry kind: the host wording is the
+/// historical one; the executor wording names its own entry and undo.
+pub fn installed_sentence_for(kind: EntryKind) -> String {
     #[cfg(windows)]
     {
-        format!(
-            "Login entry written: {} starts the host at every sign-in. Undo it with `openbutler daemon uninstall`.",
-            windows::VALUE
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "Login entry written: {} starts the host at every sign-in. Undo it with `openbutler daemon uninstall`.",
+                windows::VALUE
+            ),
+            EntryKind::Executor => format!(
+                "Login entry written: {} starts the executor at every sign-in. Undo it with `openbutler executor disable`.",
+                windows::EXECUTOR_VALUE
+            ),
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        format!(
-            "User unit enabled: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
-            linux::UNIT
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "User unit enabled: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
+                linux::UNIT
+            ),
+            EntryKind::Executor => format!(
+                "User unit enabled: {} starts the executor at every login. Undo it with `openbutler executor disable`.",
+                linux::EXECUTOR_UNIT
+            ),
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        format!(
-            "Launch agent loaded: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
-            macos::LABEL
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "Launch agent loaded: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
+                macos::LABEL
+            ),
+            EntryKind::Executor => format!(
+                "Launch agent loaded: {} starts the executor at every login. Undo it with `openbutler executor disable`.",
+                macos::EXECUTOR_LABEL
+            ),
+        }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -498,6 +522,19 @@ mod tests {
         let error = super::install(&entry()).expect_err("no mechanism, no entry");
         assert!(error.contains("not available"), "{error}");
         assert!(!super::installed(&std::path::Path::new("openbutlerd")));
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_executor_sentence_names_the_executor_and_its_undo() {
+        let sentence = super::installed_sentence_for(super::EntryKind::Executor);
+        assert!(sentence.contains("executor"), "{sentence}");
+        assert!(
+            sentence.contains("openbutler executor disable"),
+            "{sentence}"
+        );
+        let host = super::installed_sentence_for(super::EntryKind::Host);
+        assert!(host.contains("openbutler daemon uninstall"), "{host}");
     }
 
     #[test]
