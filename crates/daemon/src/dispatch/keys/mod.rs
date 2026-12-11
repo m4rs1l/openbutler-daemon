@@ -14,6 +14,12 @@
 //! The write goes through the secrets document (`config.yaml` is built
 //! from it, not re-read), the same path `settings.setup` uses.
 
+mod add;
+mod remove;
+
+pub(super) use add::add_arm;
+pub(super) use remove::remove_arm;
+
 use std::collections::BTreeSet;
 use std::path::Path;
 

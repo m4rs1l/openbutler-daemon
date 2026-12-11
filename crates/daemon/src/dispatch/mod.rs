@@ -471,54 +471,8 @@ fn route(
         "user.disable" => users::disable_account(data_dir, state, request),
         "user.enable" => users::enable_account(data_dir, state, request),
         "workspace.acknowledge-root" => attach::acknowledge_root(data_dir, state, request),
-        "keys.add" => match keys::add(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.key_changed",
-                    key_target(request),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.key_changed",
-                    key_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "keys.remove" => match keys::remove(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.key_changed",
-                    key_target(request),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.key_changed",
-                    key_target(request),
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        "keys.add" => keys::add_arm(host, data_dir, state, request),
+        "keys.remove" => keys::remove_arm(host, data_dir, state, request),
         // The usage screen's whole state: host-wide, needs no binding, and
         // safe on a view-only attachment (counts, never key material).
         "usage.report" => match usage_report::report(data_dir, state, request) {
@@ -656,16 +610,6 @@ fn route(
             failure(request, sentences::unknown_action(&request.action))
         }
     }
-}
-
-/// The provider a key action named (audit evidence target); absent when
-/// the payload carried none.
-fn key_target(request: &DaemonRequest) -> &str {
-    request
-        .payload
-        .get("provider")
-        .and_then(Value::as_str)
-        .unwrap_or("")
 }
 
 /// The username a user-management arm names, or empty when the payload
