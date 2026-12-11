@@ -17,6 +17,7 @@ pub mod lifecycle;
 pub mod offer;
 pub mod registry;
 pub mod routing;
+pub mod update;
 
 /// The pinned failure for a workspace whose origin never answers
 /// (spec: remote client executor, faz8a task 5) — produced at route
