@@ -278,7 +278,16 @@ pub(super) fn classify_token(
         }
     } else if token.starts_with('$') || token.starts_with('%') {
         return WorkspaceScope::Outside;
-    } else if token.contains(['/', '\\']) || token == ".." {
+    } else if token.contains(['/', '\\'])
+        || token == ".."
+        || cwd.join(token).symlink_metadata().is_ok()
+    {
+        // A bare name that exists here is a path claim like any other:
+        // a symlink/junction named `linkfile` resolves through the
+        // parents walk below, so it cannot launder state or outside
+        // targets as an innocuous bare word. A name that does not
+        // exist (a command verb, a file yet to be created) claims
+        // nothing.
         PathBuf::from(token)
     } else {
         return WorkspaceScope::Workspace;
