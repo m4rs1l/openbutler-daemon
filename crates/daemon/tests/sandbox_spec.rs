@@ -134,8 +134,16 @@ fn the_state_directory_never_mounts() {
 fn network_is_off_unless_an_allowlist_is_configured() {
     let mut request = valid_request();
     assert_eq!(validate_create(&request, &state_dir()), Ok(()));
+    // Regression (security hunt): an allowlist policy was validated
+    // but never enforced — the container got unrestricted network
+    // while the spec claimed a domain restriction. Until egress
+    // enforcement exists, allowlist creates refuse fail-closed.
     request.network = NetworkPolicy::Allowlist(vec!["example.com".to_owned()]);
-    assert_eq!(validate_create(&request, &state_dir()), Ok(()));
+    let error = validate_create(&request, &state_dir()).unwrap_err();
+    assert!(
+        error.contains("allowlist"),
+        "the refusal names the unenforceable policy: {error}"
+    );
     request.network = NetworkPolicy::Allowlist(Vec::new());
     assert!(
         validate_create(&request, &state_dir()).is_err(),
@@ -174,5 +182,38 @@ fn refusals_carry_a_fixed_sentence() {
     assert!(
         error.starts_with("Sandbox create refused"),
         "one fixed prefix for every refusal: {error}"
+    );
+}
+
+/// Regression (security hunt): a malformed account label must be a
+/// refusal, never a panic — the name check used to evaluate
+/// `container_name(account)` (which asserts the alphabet) before
+/// the alphabet guard ran, unwinding through the supervisor door
+/// past its audit wrapper.
+#[test]
+fn a_malformed_account_label_is_refused_not_panicked() {
+    let mut request = valid_request();
+    request.labels = vec![("openbutler.account".to_owned(), "a/b".to_owned())];
+    let error = validate_create(&request, &state_dir()).unwrap_err();
+    assert!(
+        error.contains("alphabet"),
+        "the refusal names the alphabet guard: {error}"
+    );
+}
+
+/// Regression (security hunt): duplicate labels are refused —
+/// validation reads the first `openbutler.account` while the
+/// Docker labels map keeps the last, so a duplicated key
+/// silently misattributes the container's ownership.
+#[test]
+fn duplicate_labels_are_refused() {
+    let mut request = valid_request();
+    request
+        .labels
+        .push(("openbutler.account".to_owned(), "bob".to_owned()));
+    let error = validate_create(&request, &state_dir()).unwrap_err();
+    assert!(
+        error.contains("duplicate"),
+        "the refusal names the duplication: {error}"
     );
 }

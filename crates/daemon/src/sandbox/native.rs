@@ -296,7 +296,20 @@ fn detect_platform(_probe: &Probe) -> Option<NativeSandbox> {
 /// Pure, so the golden test pins it on every platform; the spawn runs
 /// it through `sandbox-exec -p` on macOS only.
 pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
-    let quote = |path: &Path| path.display().to_string();
+    // SBPL strings are double-quoted: a path carrying a quote, a
+    // backslash or a newline must not break out of its literal and
+    // inject rules (the profile language is last-match-wins, so an
+    // injected trailing allow would open the filesystem). Escape
+    // in that order — backslash first so later escapes stay intact.
+    let quote = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    };
     format!(
         r#"(version 1)
 (deny default)

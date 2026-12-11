@@ -222,3 +222,27 @@ async fn a_native_install_refuses_container_calls_without_probing() {
         "The container execution backend is not available on this host yet."
     );
 }
+
+/// Regression (security hunt): a workspace path containing a quote
+/// and a newline must not inject extra SBPL rules into the profile
+/// (last-match-wins would then grant e.g. the whole filesystem).
+/// The profile is a pure function, so the injection is provable on
+/// any platform by counting rules against the benign profile.
+#[test]
+fn a_quote_bearing_path_cannot_inject_seatbelt_rules() {
+    use openbutler_daemon::sandbox::native::seatbelt_profile;
+
+    let benign = seatbelt_profile(Path::new("/Users/u/proj"), Path::new("/tmp/ob-scratch"));
+    let hostile = Path::new("/tmp/a\")\n(allow file-read* (subpath \"/");
+    let profile = seatbelt_profile(hostile, Path::new("/tmp/ob-scratch"));
+    let rules = |text: &str| {
+        text.lines()
+            .filter(|line| line.starts_with("(allow "))
+            .count()
+    };
+    assert_eq!(
+        rules(&profile),
+        rules(&benign),
+        "a crafted path adds no rules: {profile}"
+    );
+}

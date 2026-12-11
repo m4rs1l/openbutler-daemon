@@ -243,14 +243,29 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if request.privileged {
         return refuse("privileged mode is never granted");
     }
-    if request.name
-        != request
-            .labels
-            .iter()
-            .find(|(key, _)| key == "openbutler.account")
-            .map(|(_, account)| container_name(account))
-            .unwrap_or_default()
-    {
+    // Duplicate keys refuse before anything reads them: the Docker
+    // labels map keeps the last occurrence while a first-match read
+    // here would validate against a different value, silently
+    // misattributing the container's ownership.
+    let mut seen_keys = std::collections::HashSet::new();
+    for (key, _) in &request.labels {
+        if !seen_keys.insert(key.as_str()) {
+            return refuse("duplicate labels are refused");
+        }
+    }
+    // The account label is alphabet-checked BEFORE it shapes any
+    // name comparison: `container_name` asserts its input, and a
+    // refusal must never become a panic through this door.
+    let account = request
+        .labels
+        .iter()
+        .find(|(key, _)| key == "openbutler.account")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_default();
+    if !is_account_id(account) {
+        return refuse("the account label is outside the sandbox alphabet");
+    }
+    if request.name != format!("openbutler-sandbox-{account}") {
         return refuse("name does not match the account label");
     }
     for (key, _) in &request.labels {
@@ -261,12 +276,6 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if request.mounts.is_empty() {
         return refuse("a container without its workspace is refused");
     }
-    let account = request
-        .labels
-        .iter()
-        .find(|(key, _)| key == "openbutler.account")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or_default();
     let sandbox_root = request
         .mounts
         .first()
@@ -282,9 +291,6 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
                 .unwrap_or_default()
         })
         .unwrap_or_default();
-    if !is_account_id(account) {
-        return refuse("the account label is outside the sandbox alphabet");
-    }
     for mount in &request.mounts {
         if mount.target != WORKSPACE_TARGET {
             return refuse("only the workspace target may be mounted");
@@ -302,15 +308,14 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     }
     match &request.network {
         NetworkPolicy::Disabled => {}
-        NetworkPolicy::Allowlist(domains) if domains.is_empty() => {
-            return refuse("an enabled network needs at least one domain");
-        }
-        NetworkPolicy::Allowlist(domains) => {
-            for domain in domains {
-                if domain.is_empty() || domain.contains(char::is_whitespace) {
-                    return refuse("allowlist domains must be non-empty names");
-                }
-            }
+        // Fail closed until egress enforcement exists: an allowlist
+        // that validation accepts but the transport cannot enforce
+        // would silently run with unrestricted network while the
+        // spec claims a domain restriction.
+        NetworkPolicy::Allowlist(_) => {
+            return refuse(
+                "an allowlist network policy is not enforceable yet; network stays disabled",
+            );
         }
     }
     Ok(())
