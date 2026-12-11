@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- The Contributor License Agreement (`CLA.md`) and its CLA Assistant
+  workflow (`.github/workflows/cla.yml`): a first-time contributor signs by
+  pull-request comment, the signature is stored in
+  `signatures/version1/cla.json`, and the existing per-commit DCO sign-off
+  continues to apply alongside it.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

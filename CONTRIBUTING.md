@@ -34,6 +34,21 @@ The release body is the `CHANGELOG.md` section for that version: run
 entries move under a version heading. A tag without that section fails the
 release instead of publishing an empty body.
 
+## Contributor License Agreement
+
+Every contributor signs the [Contributor License Agreement](CLA.md). On a
+first pull request the CLA Assistant workflow
+(`.github/workflows/cla.yml`) asks the contributor to sign by commenting
+`I have read the CLA Document and I hereby sign the CLA` on the pull
+request; the signature is recorded in `signatures/version1/cla.json` on
+`main`, and a substantive change to the agreement moves the signatures to a
+new version path so contributors sign the new text. The CLA grants the
+copyright and patent licenses under which the project may use a
+contribution. It complements the per-commit DCO sign-off below, which
+remains required on every commit: the CLA licenses the contribution, the
+sign-off certifies the provenance of each commit that carries it.
+Allowlisted maintainers and bots (see the workflow) do not sign.
+
 ## Sign-off: the Developer Certificate of Origin
 
 Every commit in this repository is created with `git commit -s`. The flag
