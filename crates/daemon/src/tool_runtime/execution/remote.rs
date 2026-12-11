@@ -43,6 +43,25 @@ fn workspace_scope(answer: openbutler_protocol::job::ScopeAnswer) -> WorkspaceSc
     }
 }
 
+/// Appends `chunk` to `buf` within the shared byte budget, cutting
+/// at a char boundary. Returns true when anything was dropped —
+/// the remote collector's twin of the local spawn's 64 MiB spill
+/// cap: a flooding origin cannot grow the daemon's memory
+/// without bound inside the job timeout.
+fn push_capped(buf: &mut String, chunk: &str, budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return !chunk.is_empty();
+    }
+    let take = chunk.len().min(*budget);
+    let mut end = take;
+    while end > 0 && !chunk.is_char_boundary(end) {
+        end -= 1;
+    }
+    buf.push_str(&chunk[..end]);
+    *budget -= end;
+    end < chunk.len()
+}
+
 /// The backend behind `RouteDecision::Remote`: every call travels the
 /// origin's pump as a `job.*` frame set.
 pub struct RemoteExecutorBackend {
@@ -189,6 +208,11 @@ impl ToolBackend for RemoteExecutorBackend {
 
             let mut stdout = String::new();
             let mut stderr = String::new();
+            // One shared budget across both streams, the local
+            // spawn's spill cap: a flooding origin drops output
+            // past it instead of growing daemon memory.
+            let mut budget = crate::tool_runtime::tool_output::TOOL_OUTPUT_MAX_FILE_BYTES as usize;
+            let mut truncated = false;
             let deadline = tokio::time::sleep(Duration::from_secs(timeout_seconds.max(1)));
             tokio::pin!(deadline);
             let outcome: Option<openbutler_protocol::job::JobResult> = loop {
@@ -196,11 +220,12 @@ impl ToolBackend for RemoteExecutorBackend {
                     result = &mut result_rx => break result.ok(),
                     chunk = output_rx.recv() => match chunk {
                         Some(output) => {
-                            if output.stream == "stderr" {
-                                stderr.push_str(&output.chunk);
+                            let dropped = if output.stream == "stderr" {
+                                push_capped(&mut stderr, &output.chunk, &mut budget)
                             } else {
-                                stdout.push_str(&output.chunk);
-                            }
+                                push_capped(&mut stdout, &output.chunk, &mut budget)
+                            };
+                            truncated |= dropped;
                         }
                         // The pump drained the lane: every waiter it
                         // owed is closed, so this job fails now.
@@ -222,6 +247,7 @@ impl ToolBackend for RemoteExecutorBackend {
                             "exitCode": Value::Null,
                             "stdout": stdout,
                             "stderr": stderr,
+                            "truncated": truncated,
                         });
                     }
                 }
@@ -232,11 +258,12 @@ impl ToolBackend for RemoteExecutorBackend {
             // on one socket, so everything before the result is already
             // here — drain it before the map below.
             while let Ok(output) = output_rx.try_recv() {
-                if output.stream == "stderr" {
-                    stderr.push_str(&output.chunk);
+                let dropped = if output.stream == "stderr" {
+                    push_capped(&mut stderr, &output.chunk, &mut budget)
                 } else {
-                    stdout.push_str(&output.chunk);
-                }
+                    push_capped(&mut stdout, &output.chunk, &mut budget)
+                };
+                truncated |= dropped;
             }
             match outcome {
                 // A non-shell tool's own result value travels home
@@ -258,10 +285,98 @@ impl ToolBackend for RemoteExecutorBackend {
                         "error": result.error,
                         "stdout": stdout,
                         "stderr": stderr,
+                        "truncated": truncated,
                     })
                 }
                 None => origin_unreachable(),
             }
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::settings::ApprovalMode;
+    use crate::tool_runtime::catalog::native_definition;
+    use openbutler_protocol::job::{JobOutput, JobResult};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::mpsc;
+
+    /// Regression (security hunt): a flooding origin must not grow
+    /// the daemon's accumulated output without bound — the local
+    /// spawn spills past 64 MiB, the remote collector now caps at
+    /// the same budget shared across both streams.
+    #[tokio::test]
+    async fn a_flooding_origin_cannot_grow_output_past_the_cap() {
+        let (to_origin_tx, mut to_origin_rx) = mpsc::unbounded_channel::<Vec<u8>>();
+        let handle = OriginHandle {
+            to_origin: to_origin_tx,
+            pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            outputs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+            probes: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        };
+        let backend = RemoteExecutorBackend::new(handle.clone());
+        // The fake pump: read the offer, flood output chunks, finish.
+        let pump_handle = handle.clone();
+        let pump = tokio::spawn(async move {
+            let bytes = to_origin_rx.recv().await.expect("offer frame");
+            let frame: DaemonRequest =
+                serde_json::from_slice(bytes.strip_suffix(b"\n").unwrap_or(&bytes))
+                    .expect("offer parses");
+            let job_id = frame.id.clone();
+            let sender = pump_handle
+                .outputs
+                .lock()
+                .unwrap()
+                .get(&job_id)
+                .cloned()
+                .expect("output lane registered");
+            let chunk = "A".repeat(1024 * 1024);
+            for seq in 0..80u64 {
+                let _ = sender.send(JobOutput {
+                    job_id: job_id.clone(),
+                    seq,
+                    stream: "stdout".to_owned(),
+                    chunk: chunk.clone(),
+                });
+            }
+            let waiter = pump_handle
+                .pending
+                .lock()
+                .unwrap()
+                .remove(&job_id)
+                .expect("result waiter registered");
+            let _ = waiter.send(JobResult {
+                job_id,
+                state: "finished".to_owned(),
+                exit_code: Some(0),
+                error: None,
+                result: None,
+            });
+        });
+
+        let dir = std::env::temp_dir().join(format!("ob-poc-remote-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let definition = native_definition("execute_command", &dir, None).expect("definition");
+        let context = ToolCallContext::new(
+            json!({ "command": "flood" }),
+            ApprovalMode::Workspace,
+            dir.clone(),
+            ExecutionHost::Client,
+            dir.clone(),
+            dir.clone(),
+            "ses-AAAAAAAAA".to_owned(),
+            None,
+        )
+        .expect("context");
+        let result = backend.execute(&definition, context).await;
+        pump.await.expect("pump finished");
+        let _ = std::fs::remove_dir_all(&dir);
+        let stdout_len = result["stdout"].as_str().expect("stdout").len();
+        assert!(
+            stdout_len <= crate::tool_runtime::tool_output::TOOL_OUTPUT_MAX_FILE_BYTES as usize,
+            "accumulated stdout is capped: {stdout_len} bytes"
+        );
     }
 }
