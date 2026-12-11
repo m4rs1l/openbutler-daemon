@@ -217,3 +217,19 @@ fn duplicate_labels_are_refused() {
         "the refusal names the duplication: {error}"
     );
 }
+
+/// Regression (security hunt): the sandbox root is anchored to
+/// the state directory's sibling tree (`<state>-sandbox`), not
+/// derived from the request's own first mount — a self-derived
+/// root let any `<x>/<account>/root` outside the state tree
+/// validate as "the sandbox prefix".
+#[test]
+fn a_mount_outside_the_state_sibling_tree_is_refused() {
+    let mut request = valid_request();
+    request.mounts[0].source = std::path::PathBuf::from("/srv/anything/alice/root");
+    let error = validate_create(&request, &state_dir()).unwrap_err();
+    assert!(
+        error.contains("sandbox"),
+        "the refusal names the anchored tree: {error}"
+    );
+}

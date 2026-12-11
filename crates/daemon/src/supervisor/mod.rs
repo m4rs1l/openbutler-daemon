@@ -657,13 +657,18 @@ mod tests {
         request
     }
 
-    fn valid_create_payload() -> serde_json::Value {
+    fn valid_create_payload(dir: &Path) -> serde_json::Value {
+        // The anchored sibling tree of this test's data dir: the
+        // only prefix validate_create accepts mounts from.
+        let source = crate::sandbox::lifecycle::account_tree(dir)
+            .join("alice")
+            .join("root");
         serde_json::json!({
             "op": "create",
             "name": "openbutler-sandbox-alice",
             "labels": [["openbutler.account", "alice"]],
             "mounts": [{
-                "source": "/var/lib/openbutler-sandbox/alice/root",
+                "source": source.display().to_string(),
                 "target": "/home/openbutler",
                 "readonly": false
             }],
@@ -680,7 +685,7 @@ mod tests {
         let answer = lifecycle_with(
             &mut admin,
             &dir,
-            &sandbox_request(valid_create_payload()),
+            &sandbox_request(valid_create_payload(&dir)),
             &transport,
         )
         .await
@@ -699,7 +704,7 @@ mod tests {
         let dir = temp_data_dir("sandbox-create-refused");
         let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
         let transport = RecordingTransport::default();
-        let mut payload = valid_create_payload();
+        let mut payload = valid_create_payload(&dir);
         payload["privileged"] = serde_json::Value::Bool(true);
         let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
             .await
@@ -717,7 +722,7 @@ mod tests {
         let dir = temp_data_dir("sandbox-state-mount");
         let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
         let transport = RecordingTransport::default();
-        let mut payload = valid_create_payload();
+        let mut payload = valid_create_payload(&dir);
         payload["mounts"][0]["source"] = serde_json::json!("/var/lib/openbutler");
         let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
             .await
@@ -735,7 +740,7 @@ mod tests {
         let error = lifecycle_with(
             &mut member,
             &dir,
-            &sandbox_request(valid_create_payload()),
+            &sandbox_request(valid_create_payload(&dir)),
             &transport,
         )
         .await

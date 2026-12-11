@@ -305,30 +305,31 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if request.mounts.is_empty() {
         return refuse("a container without its workspace is refused");
     }
-    let sandbox_root = request
-        .mounts
-        .first()
-        .map(|mount| {
-            // The mount is the account's root:
-            // <sandbox-root>/<account>/root - the sandbox root sits
-            // two levels up.
-            mount
-                .source
-                .parent()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
+    // The sandbox root is anchored to this install's sibling tree
+    // (`<state>-sandbox`, the one authority `account_tree` derives),
+    // never derived from the request's own first mount — a
+    // self-derived prefix would bless any `<x>/<account>/root`.
+    let sandbox_root = crate::sandbox::lifecycle::account_tree(state_dir);
     for mount in &request.mounts {
         if mount.target != WORKSPACE_TARGET {
             return refuse("only the workspace target may be mounted");
         }
+        // The state check reads the resolved path when it exists:
+        // a symlink/junction component in the source must not
+        // smuggle the mount into the state tree past the lexical
+        // comparison (Docker resolves the real path). It runs
+        // before the prefix check so its sentence stays the
+        // refusal a state-bound source earns.
+        let effective =
+            std::fs::canonicalize(&mount.source).unwrap_or_else(|_| mount.source.clone());
+        let effective_state =
+            std::fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+        if lexical_inside(&effective, &effective_state) || lexical_inside(&mount.source, state_dir)
+        {
+            return refuse("the state directory never mounts");
+        }
         if !lexical_inside(&mount.source, &sandbox_root) {
             return refuse("a mount source lies outside the sandbox prefix");
-        }
-        if lexical_inside(&mount.source, state_dir) {
-            return refuse("the state directory never mounts");
         }
         let expected = sandbox_root.join(account).join("root");
         if mount.source != expected {
