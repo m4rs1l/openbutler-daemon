@@ -147,14 +147,31 @@ async fn actions() -> Json<Value> {
 
 /// `GET /metrics`: the Prometheus exposition behind the same bearer the
 /// action door uses — a scrape reads the host's own numbers, which is a
-/// remote read like any other and answers with the same refusal.
+/// remote read like any other and answers with the same refusal. The
+/// scrape also carries the host-wide action counters, so it requires
+/// the host's own key (`host.manage`), not merely any live session:
+/// a member token that could not read the equivalent dispatch
+/// surfaces must not scrape them here either.
 async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(token) = bearer(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
     let auth = AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
-    if auth.verify(token).await.ok().flatten().is_none() {
+    let Some(session) = auth.verify(token).await.ok().flatten() else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
+    };
+    let allowed = crate::auth::UserStore::new(&state.data_dir)
+        .role_and_capabilities(&session.user_id)
+        .map(|(_, capabilities)| {
+            capabilities.contains(
+                &openbutler_protocol::Capability::HostManage
+                    .as_str()
+                    .to_owned(),
+            )
+        })
+        .unwrap_or(false);
+    if !allowed {
+        return json_error(StatusCode::FORBIDDEN, "Permission denied.");
     }
     let status = state.host.status();
     let body = state.host.metrics().render(&crate::metrics::Gauges {

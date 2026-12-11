@@ -374,3 +374,40 @@ async fn metrics_serves_the_host_numbers_behind_a_bearer() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Regression (security hunt): the scrape carries host-wide action
+/// counters, so a member token — which every equivalent dispatch
+/// surface would deny — must not read it either. Only `host.manage`
+/// holders scrape.
+#[tokio::test]
+async fn metrics_refuses_a_member_token() {
+    let dir = scratch("metrics-member");
+    let users = UserStore::new(&dir);
+    users
+        .create("owner", "correct horse battery")
+        .expect("admin");
+    users
+        .add("guest", "correct horse battery", "member")
+        .expect("member");
+    let addr = serve_host(&dir, true).await;
+
+    let (status, body) = call(
+        addr,
+        "POST",
+        "/api/login",
+        None,
+        Some(r#"{"username":"guest","password":"correct horse battery","device":"test"}"#),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+    let token = json(&body)["token"]
+        .as_str()
+        .expect("a session token")
+        .to_owned();
+
+    let (status, body) = call(addr, "GET", "/metrics", Some(&token), None).await;
+    assert_eq!(status, 403, "a member token must not scrape: {body}");
+    assert!(!body.contains("openbutler_up"), "no gauges leak: {body}");
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
