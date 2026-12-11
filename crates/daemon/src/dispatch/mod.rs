@@ -12,6 +12,7 @@ mod approve;
 mod attach;
 mod audit_query;
 mod autostart;
+mod backup;
 mod catalog_pick;
 pub mod clients;
 mod commands;
@@ -541,100 +542,11 @@ fn route(
         // The machine change lives on the control plane now; this door
         // only points there (a stale client may still ask).
         "daemon.disable" => lifecycle::disable(request),
-        // The snapshot writes host files, so the host writes them — the
-        // same boundary as the login entry, one directory per ask.
-        "admin.backup" => match crate::backup::run(data_dir) {
-            Ok(payload) => {
-                audit_event(data_dir, state, "audit.backup_taken", "", "ok", "");
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(data_dir, state, "audit.backup_taken", "", "failed", &error);
-                failure(request, error)
-            }
-        },
-        "admin.backup-list" => match crate::backup::list(data_dir, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
-        "admin.backup-delete" => match crate::backup::delete(data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.backup_deleted",
-                    payload["id"].as_str().unwrap_or(""),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.backup_deleted",
-                    "",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "admin.backup-restore" => match crate::backup::restore_prepare(data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.backup_restored",
-                    payload["id"].as_str().unwrap_or(""),
-                    "ok",
-                    "",
-                );
-                // The swap runs with the host down (post-serve, in
-                // main); the control plane's health pass brings the
-                // host back on the restored state.
-                host.request_shutdown();
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.backup_restored",
-                    "",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "settings.set-backup-schedule" => {
-            match crate::settings::backup_schedule::handle(host, data_dir, request) {
-                Ok(payload) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "backup-schedule",
-                        "ok",
-                        "",
-                    );
-                    success(request, payload)
-                }
-                Err(error) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "backup-schedule",
-                        "failed",
-                        &error,
-                    );
-                    failure(request, error)
-                }
-            }
-        }
+        "admin.backup" => backup::snapshot(data_dir, state, request),
+        "admin.backup-list" => backup::list(data_dir, request),
+        "admin.backup-delete" => backup::delete(data_dir, state, request),
+        "admin.backup-restore" => backup::restore(host, data_dir, state, request),
+        "settings.set-backup-schedule" => settings::backup_schedule(host, data_dir, state, request),
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
             Ok(payload) => {
                 audit_event(

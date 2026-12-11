@@ -2,6 +2,7 @@
 //! `settings.set-*` writers, each audited under `audit.settings_changed`.
 
 mod agent_computer;
+mod backup_schedule;
 mod listen;
 mod reload;
 mod setup;
@@ -9,6 +10,7 @@ mod trusted_paths;
 mod update_settings;
 
 pub(super) use agent_computer::agent_computer;
+pub(super) use backup_schedule::backup_schedule;
 pub(super) use listen::listen;
 pub(super) use reload::reload;
 pub(super) use setup::{setup, setup_review};
