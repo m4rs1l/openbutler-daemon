@@ -311,7 +311,8 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
     // proves the clean end.
 
     // The fake ran the whole exchange and closed the door: the shipped
-    // serve exits cleanly and the status reads the truth again.
+    // serve stays up and redials; explicit shutdown ends it, and the
+    // status reads the truth again.
     if let Err(error) = fake.join() {
         let log = std::fs::read_to_string(dir.join("serve-stderr.log")).unwrap_or_default();
         let alive_at_failure = serve.try_wait().ok().flatten();
@@ -319,18 +320,23 @@ fn the_shipped_serve_runs_a_real_job_end_to_end() {
             "the fake ran the exchange: {error:?}\nserve exit at failure: {alive_at_failure:?}\n--- serve stderr ---\n{log}"
         );
     }
+    assert!(
+        serve.try_wait().expect("poll the serve").is_none(),
+        "the serve stays up after the door closes and redials"
+    );
+    executor::shutdown(&dir).expect("shutdown signals the serve");
     let deadline = Instant::now() + Duration::from_secs(10);
     let exit = loop {
         if let Some(exit) = serve.try_wait().expect("poll the serve") {
             break exit;
         }
-        assert!(
-            Instant::now() < deadline,
-            "the serve exits after the door closes"
-        );
+        assert!(Instant::now() < deadline, "the serve exits after shutdown");
         std::thread::sleep(Duration::from_millis(50));
     };
-    assert!(exit.success(), "a clean end exits zero: {exit:?}");
+    assert!(
+        !exit.success(),
+        "a signalled serve does not exit zero: {exit:?}"
+    );
     wait_for_status(&dir, false);
 
     let _ = std::fs::remove_dir_all(&dir);

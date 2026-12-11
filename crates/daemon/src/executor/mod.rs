@@ -12,15 +12,32 @@
 pub mod classify;
 pub mod credential;
 pub mod dial;
+pub mod entry;
 pub mod lifecycle;
 pub mod offer;
 pub mod registry;
 pub mod routing;
+pub mod update;
 
 /// The pinned failure for a workspace whose origin never answers
 /// (spec: remote client executor, faz8a task 5) — produced at route
 /// time and reused verbatim when a classify probe dies mid-flight.
 pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace is offline: start its executor with openbutler executor start.";
+
+/// No common wire version at hello because the executor is behind
+/// (packaging spec section 7): the sentence names its fix.
+pub const HELLO_REFUSED_EXECUTOR_STALE: &str = "No common executor protocol version. Update the executor (openbutler executor update), then reconnect.";
+/// No common wire version at hello because the daemon is behind:
+/// updating the executor can never fix this direction.
+pub const HELLO_REFUSED_DAEMON_STALE: &str =
+    "No common executor protocol version. Update the daemon, then reconnect.";
+
+/// The wire versions this daemon speaks on the executor door. The
+/// executor negotiates against this range at hello; widening it is
+/// the one place a future protocol version joins.
+pub const PROTOCOL_MIN: u32 = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+/// See [`PROTOCOL_MIN`].
+pub const PROTOCOL_MAX: u32 = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
 
 /// The output frame cap: chunks never grow past this many bytes
 /// (char-boundary safe - see `bounded_chunks`).

@@ -1,23 +1,40 @@
 //! Linux: a systemd user unit login entry.
 
-use super::Entry;
+use super::{Entry, EntryKind};
 use std::path::{Path, PathBuf};
 
 /// The unit name this product owns.
 pub const UNIT: &str = "openbutler.service";
+/// The executor unit's own name, beside the host's.
+pub const EXECUTOR_UNIT: &str = "openbutler-executor.service";
+
+/// The unit name an entry kind owns.
+pub fn unit_name(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Host => UNIT,
+        EntryKind::Executor => EXECUTOR_UNIT,
+    }
+}
 
 /// The unit text.
 pub fn unit(entry: &Entry) -> String {
+    let description = match entry.kind {
+        EntryKind::Host => "OpenButler host",
+        EntryKind::Executor => "OpenButler executor",
+    };
     format!(
-        "[Unit]\nDescription=OpenButler host\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription={description}\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
         entry.command_line()
     )
 }
 
 /// Where the unit lives under a config directory (`$XDG_CONFIG_HOME` or
 /// `~/.config`).
-pub fn unit_path(config_dir: &Path) -> PathBuf {
-    config_dir.join("systemd").join("user").join(UNIT)
+pub fn unit_path(config_dir: &Path, kind: EntryKind) -> PathBuf {
+    config_dir
+        .join("systemd")
+        .join("user")
+        .join(unit_name(kind))
 }
 
 /// Writes the unit file and nothing else: enabling it is a separate step,
@@ -31,19 +48,27 @@ pub fn write_unit(config_dir: &Path, entry: &Entry) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Writes the unit and enables it for the next login.
-pub fn install(config_dir: &Path, entry: &Entry) -> Result<(), String> {
+/// Writes the unit and enables it for the next login, without
+/// starting it now (registration from inside a running serve must
+/// not spawn a competing instance beside the lock holder).
+pub fn register(config_dir: &Path, entry: &Entry) -> Result<(), String> {
     write_unit(config_dir, entry)?;
     systemctl(&["daemon-reload"])?;
-    systemctl(&["enable", "--now", UNIT])
+    systemctl(&["enable", unit_name(entry.kind)])
+}
+
+/// Writes the unit and enables it for the next login.
+pub fn install(config_dir: &Path, entry: &Entry) -> Result<(), String> {
+    register(config_dir, entry)?;
+    systemctl(&["enable", "--now", unit_name(entry.kind)])
 }
 
 /// Removes the unit, whether or not it was there. Idempotent: a unit that
 /// is already gone is success, not an error.
-pub fn remove(config_dir: &Path) -> Result<bool, String> {
+pub fn remove(config_dir: &Path, kind: EntryKind) -> Result<bool, String> {
     // Disabling a unit that was never enabled is not an error either.
-    let _ = systemctl(&["disable", "--now", UNIT]);
-    let removed = match std::fs::remove_file(unit_path(config_dir)) {
+    let _ = systemctl(&["disable", "--now", unit_name(kind)]);
+    let removed = match std::fs::remove_file(unit_path(config_dir, kind)) {
         Ok(()) => true,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(error) => return Err(error.to_string()),

@@ -3,9 +3,10 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use openbutler_protocol::FrameDecoder;
 use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
+use openbutler_protocol::job::{EXECUTOR_HELLO, HelloRequest, select_common_version};
 use openbutler_protocol::payload::check_json_budget;
+use openbutler_protocol::{DaemonRequest, FrameDecoder};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
 
@@ -65,6 +66,65 @@ pub(super) fn opens_with_admission(frame: &[u8]) -> bool {
     })
 }
 
+/// Whether this frame opens an executor hello negotiation: the one
+/// frame the door reads without the strict envelope version gate,
+/// because agreeing that version is its whole job. Lenient by
+/// design — a hello from a future executor must parse here or the
+/// refusal sentence can never be reached.
+pub(super) fn peek_hello(frame: &[u8]) -> Option<(String, HelloRequest)> {
+    let request: DaemonRequest = serde_json::from_slice(frame).ok()?;
+    if request.action != EXECUTOR_HELLO {
+        return None;
+    }
+    let DaemonRequest { id, payload, .. } = request;
+    let hello: HelloRequest = serde_json::from_value(Value::Object(payload)).ok()?;
+    Some((id, hello))
+}
+
+/// One successful negotiation: the wire version both sides speak
+/// for this connection, and the capabilities the executor declared.
+pub(super) struct HelloOutcome {
+    pub(super) version: u32,
+    pub(super) capabilities: Vec<String>,
+}
+
+/// Answers one hello: the chosen common version on success, the
+/// direction-named refusal sentence when no version overlaps —
+/// the executor is told to update itself only when it is the stale
+/// side. `None` means the connection closes without admission.
+pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option<HelloOutcome> {
+    let (id, hello) = peek_hello(frame)?;
+    let chosen = select_common_version(
+        hello.protocol_min,
+        hello.protocol_max,
+        crate::executor::PROTOCOL_MIN,
+        crate::executor::PROTOCOL_MAX,
+    );
+    match chosen {
+        Some(version) => {
+            reply(
+                outbound,
+                dispatch::envelope_success(&id, serde_json::json!({ "chosenVersion": version })),
+            )
+            .await
+            .ok()?;
+            Some(HelloOutcome {
+                version,
+                capabilities: hello.capabilities,
+            })
+        }
+        None => {
+            let sentence = if hello.protocol_min > crate::executor::PROTOCOL_MAX {
+                crate::executor::HELLO_REFUSED_DAEMON_STALE
+            } else {
+                crate::executor::HELLO_REFUSED_EXECUTOR_STALE
+            };
+            let _ = reply(outbound, dispatch::envelope_failure(&id, sentence)).await;
+            None
+        }
+    }
+}
+
 /// Whether a pump's admission session still verifies — the main loop's
 /// per-frame check, reused at the pump's lease ticks and inbound job
 /// frames. A machine-local subscription (no signed-in identity) holds
@@ -90,8 +150,23 @@ pub(super) async fn admit(
     outbound: &Outbound,
     data_dir: &Path,
     source: &str,
+    expected_version: u32,
 ) -> Option<RemoteIdentity> {
     if check_json_budget(frame).is_err() {
+        return None;
+    }
+    // The negotiated version (hello) or the legacy default: a frame
+    // stamped with anything else is refused before classification,
+    // with the same fixed wording as an unparseable opening frame.
+    let version_ok = serde_json::from_slice::<DaemonRequest>(frame)
+        .map(|request| request.version == expected_version)
+        .unwrap_or(false);
+    if !version_ok {
+        let _ = reply(
+            outbound,
+            dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+        )
+        .await;
         return None;
     }
     let Some(frame) = auth_plane::parse_admission_frame(frame) else {

@@ -21,25 +21,55 @@ pub mod windows;
 
 use std::path::PathBuf;
 
-/// What the entry runs: the host binary plus the flags it was installed with.
+/// Which login entry this is: the host entry boots the supervisor,
+/// the executor entry boots the origin executor. Each kind owns its
+/// own platform name so the two never overwrite each other.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EntryKind {
+    Host,
+    Executor,
+}
+
+/// What the entry runs: the binary plus the flags it was installed with.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
-    /// The host binary the login starts.
+    /// The binary the login starts.
     pub program: PathBuf,
     /// Extra flags the entry carries (empty today: the host resolves its own
     /// data directory and runs in the foreground the service manager owns).
     pub arguments: Vec<String>,
+    /// Which named entry this is.
+    pub kind: EntryKind,
 }
 
 impl Entry {
-    /// An entry for `program` with no extra flags.
-    /// The entry every supervisor records. It always carries `supervise`:
-    /// the registered command starts the control plane, which lives on
-    /// past every stop and starts the serving host itself.
+    /// The host entry every supervisor records. It always carries
+    /// `supervise`: the registered command starts the control plane,
+    /// which lives on past every stop and starts the serving host itself.
     pub fn new(program: PathBuf) -> Self {
         Self {
             program,
             arguments: vec!["supervise".to_owned()],
+            kind: EntryKind::Host,
+        }
+    }
+
+    /// The executor entry: the standalone binary needs no flags; the
+    /// daemon binary carries its `executor` mode argument.
+    pub fn executor(program: PathBuf) -> Self {
+        let arguments = if program
+            .file_stem()
+            .map(|s| s == "openbutlerd")
+            .unwrap_or(false)
+        {
+            vec!["executor".to_owned()]
+        } else {
+            Vec::new()
+        };
+        Self {
+            program,
+            arguments,
+            kind: EntryKind::Executor,
         }
     }
 
@@ -79,7 +109,33 @@ pub fn install(entry: &Entry) -> Result<String, String> {
         let _ = entry;
         return Err(UNSUPPORTED.to_owned());
     }
-    Ok(installed_sentence())
+    Ok(installed_sentence_for(entry.kind))
+}
+
+/// Registers the login entry without starting anything now: the
+/// write-only half of [`install`], for registration from inside a
+/// running serve (starting a second instance then would fight the
+/// lock the caller already holds).
+pub fn register(entry: &Entry) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::install(entry)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let config_dir = linux::config_dir()?;
+        linux::register(&config_dir, entry)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::register(entry)?;
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = entry;
+        return Err(UNSUPPORTED.to_owned());
+    }
+    Ok(())
 }
 
 /// Whether a boot provisions the supervisor itself (the Docker-postinst
@@ -94,26 +150,50 @@ pub fn should_auto_supervise(data_dir_env: Option<std::ffi::OsString>) -> bool {
 /// What a client reads after a successful install: pure, so the words are
 /// pinned without writing a key or a unit file.
 pub fn installed_sentence() -> String {
+    installed_sentence_for(EntryKind::Host)
+}
+
+/// The install sentence for one entry kind: the host wording is the
+/// historical one; the executor wording names its own entry and undo.
+pub fn installed_sentence_for(kind: EntryKind) -> String {
     #[cfg(windows)]
     {
-        format!(
-            "Login entry written: {} starts the host at every sign-in. Undo it with `openbutler daemon uninstall`.",
-            windows::VALUE
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "Login entry written: {} starts the host at every sign-in. Undo it with `openbutler daemon uninstall`.",
+                windows::VALUE
+            ),
+            EntryKind::Executor => format!(
+                "Login entry written: {} starts the executor at every sign-in. Undo it with `openbutler executor disable`.",
+                windows::EXECUTOR_VALUE
+            ),
+        }
     }
     #[cfg(target_os = "linux")]
     {
-        format!(
-            "User unit enabled: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
-            linux::UNIT
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "User unit enabled: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
+                linux::UNIT
+            ),
+            EntryKind::Executor => format!(
+                "User unit enabled: {} starts the executor at every login. Undo it with `openbutler executor disable`.",
+                linux::EXECUTOR_UNIT
+            ),
+        }
     }
     #[cfg(target_os = "macos")]
     {
-        format!(
-            "Launch agent loaded: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
-            macos::LABEL
-        )
+        match kind {
+            EntryKind::Host => format!(
+                "Launch agent loaded: {} starts the host at every login. Undo it with `openbutler daemon uninstall`.",
+                macos::LABEL
+            ),
+            EntryKind::Executor => format!(
+                "Launch agent loaded: {} starts the executor at every login. Undo it with `openbutler executor disable`.",
+                macos::EXECUTOR_LABEL
+            ),
+        }
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -141,35 +221,40 @@ pub fn removed_sentence() -> String {
     }
 }
 
-/// Whether a login entry this product owns is present AND carries the
-/// current command. An entry an older build wrote (the bare `run` of
-/// W4-pre-supervisor days) does not count, so the next boot rewrites it
-/// into the control plane - an idempotent upgrade, never a manual step.
-pub fn installed(program: &std::path::Path) -> bool {
+/// Whether this product's login entry for `kind` is present AND
+/// carries the current command for `program`.
+pub fn installed_for(kind: EntryKind, program: &std::path::Path) -> bool {
     #[cfg(windows)]
     {
-        windows::read()
-            .map(|value| value.contains("supervise") && windows::belongs_to(&value, program))
+        windows::read(kind)
+            .map(|value| {
+                windows::belongs_to(&value, program)
+                    && (kind == EntryKind::Executor || value.contains("supervise"))
+            })
             .unwrap_or(false)
     }
     #[cfg(target_os = "linux")]
     {
-        let _ = program;
         linux::config_dir()
             .map(|dir| {
-                std::fs::read_to_string(linux::unit_path(&dir))
-                    .map(|text| text.contains("supervise"))
+                std::fs::read_to_string(linux::unit_path(&dir, kind))
+                    .map(|text| match kind {
+                        EntryKind::Host => text.contains("supervise"),
+                        EntryKind::Executor => text.contains(&executor_marker(program)),
+                    })
                     .unwrap_or(false)
             })
             .unwrap_or(false)
     }
     #[cfg(target_os = "macos")]
     {
-        let _ = program;
-        macos::plist_path()
+        macos::plist_path_for(kind)
             .map(|path| {
                 std::fs::read_to_string(path)
-                    .map(|text| text.contains("<string>supervise</string>"))
+                    .map(|text| match kind {
+                        EntryKind::Host => text.contains("<string>supervise</string>"),
+                        EntryKind::Executor => text.contains(&executor_marker(program)),
+                    })
                     .unwrap_or(false)
             })
             .unwrap_or(false)
@@ -181,22 +266,75 @@ pub fn installed(program: &std::path::Path) -> bool {
     }
 }
 
-/// Removes the login entry, whether or not it was there.
-pub fn uninstall(program: &std::path::Path) -> Result<String, String> {
+/// The file-name fragment an executor entry's stored command carries
+/// on text-shaped platforms (systemd unit, launchd plist).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+fn executor_marker(program: &std::path::Path) -> String {
+    program
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+        .unwrap_or_default()
+}
+
+/// Whether the host login entry is present for `program`.
+pub fn installed(program: &std::path::Path) -> bool {
+    installed_for(EntryKind::Host, program)
+}
+
+/// Registers the executor's sign-in entry on first serve start under
+/// the standard layout — the same auto-provision the host runs for
+/// its supervisor: idempotent, and a failure is the caller's to
+/// report, never fatal to the serve. Registration writes the entry
+/// without starting a second instance beside the running serve.
+pub fn ensure_executor_entry(
+    data_dir: &std::path::Path,
+    program: &std::path::Path,
+) -> Result<(), String> {
+    if is_standard_layout(data_dir) && !installed_for(EntryKind::Executor, program) {
+        register(&Entry::executor(program.to_path_buf()))?;
+    }
+    Ok(())
+}
+
+/// The standard-layout rule, data-dir aware: no override means the
+/// standard layout; an override that resolves to the standard
+/// default directory counts too (the CLI always passes its resolved
+/// data directory explicitly, default or not).
+fn is_standard_layout(data_dir: &std::path::Path) -> bool {
+    is_standard_layout_for(data_dir, std::env::var_os("OPENBUTLER_DATA_DIR"))
+}
+
+fn is_standard_layout_for(
+    data_dir: &std::path::Path,
+    env_value: Option<std::ffi::OsString>,
+) -> bool {
+    match env_value {
+        None => true,
+        Some(value) if value.is_empty() => true,
+        Some(value) => {
+            crate::state::strip_windows_prefix(&crate::config::absolute_path(
+                std::path::PathBuf::from(value),
+            )) == crate::state::strip_windows_prefix(data_dir)
+        }
+    }
+}
+
+/// Removes the login entry for `kind`, whether or not it was there.
+pub fn uninstall_for(kind: EntryKind, program: &std::path::Path) -> Result<String, String> {
     #[cfg(windows)]
     {
-        windows::remove(program)?;
+        windows::remove(kind, program)?;
     }
     #[cfg(target_os = "linux")]
     {
         let _ = program;
         let config_dir = linux::config_dir()?;
-        linux::remove(&config_dir)?;
+        linux::remove(&config_dir, kind)?;
     }
     #[cfg(target_os = "macos")]
     {
         let _ = program;
-        macos::remove()?;
+        macos::remove(kind)?;
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
@@ -206,9 +344,14 @@ pub fn uninstall(program: &std::path::Path) -> Result<String, String> {
     Ok(removed_sentence())
 }
 
+/// Removes the host login entry, whether or not it was there.
+pub fn uninstall(program: &std::path::Path) -> Result<String, String> {
+    uninstall_for(EntryKind::Host, program)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Entry;
+    use super::{Entry, EntryKind};
     use std::path::PathBuf;
 
     fn entry() -> Entry {
@@ -230,6 +373,7 @@ mod tests {
                 "--listen".to_owned(),
                 "127.0.0.1:1".to_owned(),
             ],
+            kind: EntryKind::Host,
         };
         assert_eq!(
             flagged.command_line(),
@@ -285,10 +429,13 @@ mod tests {
     fn the_query_parser_reads_the_value_line() {
         let stdout = "\r\nHKEY_CURRENT_USER\\Software\\Microsoft\\Windows\\CurrentVersion\\Run\r\n    OpenButler    REG_SZ    \"C:\\bin\\openbutlerd.exe\"\r\n\r\n";
         assert_eq!(
-            super::windows::parse_query(stdout).as_deref(),
+            super::windows::parse_query(stdout, "OpenButler").as_deref(),
             Some("\"C:\\bin\\openbutlerd.exe\"")
         );
-        assert_eq!(super::windows::parse_query("no value here"), None);
+        assert_eq!(
+            super::windows::parse_query("no value here", "OpenButler"),
+            None
+        );
     }
 
     #[cfg(windows)]
@@ -303,7 +450,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn removing_the_entry_deletes_the_one_value() {
-        let arguments = super::windows::delete_arguments();
+        let arguments = super::windows::delete_arguments(super::EntryKind::Host);
         assert_eq!(arguments[0], "delete");
         assert_eq!(arguments[1], super::windows::RUN_KEY);
         assert_eq!(arguments[3], "OpenButler");
@@ -412,7 +559,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            super::macos::bootout_arguments("gui/501"),
+            super::macos::bootout_arguments("gui/501", super::EntryKind::Host),
             vec![
                 "bootout".to_owned(),
                 "gui/501/com.openbutler.daemon".to_owned()
@@ -426,6 +573,84 @@ mod tests {
         let error = super::install(&entry()).expect_err("no mechanism, no entry");
         assert!(error.contains("not available"), "{error}");
         assert!(!super::installed(&std::path::Path::new("openbutlerd")));
+    }
+
+    #[cfg(any(windows, target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn the_executor_sentence_names_the_executor_and_its_undo() {
+        let sentence = super::installed_sentence_for(super::EntryKind::Executor);
+        assert!(sentence.contains("executor"), "{sentence}");
+        assert!(
+            sentence.contains("openbutler executor disable"),
+            "{sentence}"
+        );
+        let host = super::installed_sentence_for(super::EntryKind::Host);
+        assert!(host.contains("openbutler daemon uninstall"), "{host}");
+    }
+
+    #[test]
+    fn executor_entry_carries_no_arguments_for_the_standalone_binary() {
+        let entry = Entry::executor(std::path::PathBuf::from(
+            "C:/Users/u/.openbutler/bin/openbutler-executor.exe",
+        ));
+        assert_eq!(entry.kind, super::EntryKind::Executor);
+        assert!(entry.arguments.is_empty());
+        assert!(
+            entry.command_line().ends_with("openbutler-executor.exe\""),
+            "{}",
+            entry.command_line()
+        );
+    }
+
+    #[test]
+    fn executor_entry_keeps_the_mode_argument_for_openbutlerd() {
+        let entry = Entry::executor(std::path::PathBuf::from(
+            "C:/Program Files/OpenButler/bin/openbutlerd.exe",
+        ));
+        assert_eq!(entry.arguments, vec!["executor".to_owned()]);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn the_executor_run_value_is_named_separately_from_the_host() {
+        let entry = Entry::executor(std::path::PathBuf::from(
+            "C:/Users/u/.openbutler/bin/openbutler-executor.exe",
+        ));
+        let arguments = super::windows::write_arguments(&entry);
+        assert_eq!(arguments[3], "OpenButlerExecutor");
+        let host = super::windows::write_arguments(&super::Entry::new(std::path::PathBuf::from(
+            "C:/bin/openbutlerd.exe",
+        )));
+        assert_eq!(host[3], "OpenButler");
+    }
+
+    #[test]
+    fn the_executor_launch_agent_carries_its_own_label() {
+        let entry = Entry::executor(std::path::PathBuf::from("/opt/openbutler-executor"));
+        let text = super::macos::plist(&entry);
+        assert!(
+            text.contains("<string>com.openbutler.executor</string>"),
+            "{text}"
+        );
+        assert_eq!(
+            super::macos::bootout_arguments("gui/501", super::EntryKind::Executor),
+            vec![
+                "bootout".to_owned(),
+                "gui/501/com.openbutler.executor".to_owned()
+            ]
+        );
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn the_executor_unit_is_named_and_described_separately() {
+        let entry = Entry::executor(std::path::PathBuf::from("/opt/openbutler-executor"));
+        let text = super::linux::unit(&entry);
+        assert!(text.contains("Description=OpenButler executor"), "{text}");
+        assert_eq!(
+            super::linux::unit_name(super::EntryKind::Executor),
+            "openbutler-executor.service"
+        );
     }
 }
 

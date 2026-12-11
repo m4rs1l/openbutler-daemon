@@ -18,6 +18,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and the control plane brings the host back on the restored
   state. `settings.set-backup-schedule` turns on automatic
   time-based snapshots through the same path.
+- Executor packaging: `openbutler-executor` ships as its own binary
+  in every bundle and as its own release asset, sharing the entrypoint
+  `openbutlerd executor` keeps. Client installers provision it into
+  the shared bin directory (absent installs, older updates, never a
+  downgrade) and the binary registers its own sign-in entry on first
+  start under the standard layout.
+- `executor.hello` negotiation: an executor declares its protocol
+  range and capabilities first; the daemon picks the highest common
+  version and every later frame is stamped with it. Legacy executors
+  that open with auth at version 2 keep working unchanged; disjoint
+  ranges refuse with a sentence naming the update command.
+- `executor.origins` lists this account's enrolled origin machines
+  (label, platform, live flag); enrollments persist the machine's
+  self-described label and platform at claim time, and missing-origin
+  tool failures carry a remediation install command beside the pinned
+  sentence, which does not change.
+- Executor self-update: `openbutler executor update` fetches the
+  checksum-verified executor asset, verifies `SHA256SUMS`, refuses while jobs
+  are running, swaps with rollback, and restarts the serve.
 
 ## [0.1.1] - 2026-12-11
 

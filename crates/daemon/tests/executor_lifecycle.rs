@@ -158,3 +158,111 @@ fn a_stale_lock_file_reads_as_stopped_and_is_never_signaled() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn executor_binary_reports_its_own_name_and_version() {
+    let out = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .arg("--version")
+        .output()
+        .expect("run executor --version");
+    assert!(out.status.success(), "exit {:?}", out.status);
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(
+        text.starts_with("openbutler-executor "),
+        "the standalone binary names itself: {text}"
+    );
+}
+
+#[test]
+fn executor_binary_status_on_clean_dir_exits_2() {
+    let dir = temp_data_dir("executor-bin-status");
+    let out = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .arg("--status")
+        .env("OPENBUTLER_DATA_DIR", &dir)
+        .output()
+        .expect("run executor --status");
+    assert_eq!(out.status.code(), Some(2), "clean dir reads stopped");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("not running"), "stopped sentence: {text}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jobs_state_records_running_jobs_for_the_serve_pid() {
+    use openbutler_daemon::executor::lifecycle::{jobs_running, write_jobs_state};
+    let dir = temp_data_dir("executor-jobs-state");
+    write_jobs_state(&dir, &["job-1".to_owned()]).expect("state writes");
+    std::fs::write(
+        dir.join("executor.pid"),
+        format!("{}\n", std::process::id()),
+    )
+    .expect("pid file");
+    assert_eq!(jobs_running(&dir), vec!["job-1".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jobs_state_from_a_dead_pid_reads_idle() {
+    use openbutler_daemon::executor::lifecycle::jobs_running;
+    let dir = temp_data_dir("executor-jobs-stale");
+    std::fs::write(
+        dir.join("executor-jobs.json"),
+        r#"{"pid":999999999,"jobs":["job-1"]}"#,
+    )
+    .expect("stale state");
+    std::fs::write(dir.join("executor.pid"), "999999999\n").expect("pid file");
+    assert!(jobs_running(&dir).is_empty(), "a dead serve is never busy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_standalone_binary_serves_status_and_shutdown() {
+    let dir = temp_data_dir("executor-bin-serve");
+    common::write_credential(&dir, "synthetic-session-token");
+    let endpoint = openbutler_daemon::server::socket::endpoint_for(&dir);
+    let origin = openbutler_daemon::config::machine_id(&dir);
+    let (bound_tx, bound_rx) = std::sync::mpsc::channel::<()>();
+    let fake = std::thread::spawn(move || {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .expect("the fake runtime");
+        runtime.block_on(async move {
+            let listener = common::bind_pipe(&endpoint).await;
+            let _ = bound_tx.send(());
+            let mut door = common::wait_connected(listener).await;
+            common::handshake(&mut door, "synthetic-session-token", &origin).await;
+            while door.recv_frame().await.is_some() {}
+        });
+    });
+    bound_rx
+        .recv_timeout(Duration::from_secs(5))
+        .expect("the fake binds the door");
+    let mut child = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .env("OPENBUTLER_DATA_DIR", &dir)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn the standalone serve");
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        if matches!(executor::status(&dir), LifecycleStatus::Running(_)) {
+            break;
+        }
+        assert!(Instant::now() < deadline, "standalone serve comes up");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let shutdown = Command::new(env!("CARGO_BIN_EXE_openbutler-executor"))
+        .arg("--shutdown")
+        .env("OPENBUTLER_DATA_DIR", &dir)
+        .output()
+        .expect("run standalone --shutdown");
+    assert!(shutdown.status.success(), "shutdown verb: {shutdown:?}");
+    let exit = child.wait().expect("serve exits");
+    assert!(
+        !exit.success(),
+        "a signalled serve does not exit zero: {exit:?}"
+    );
+    fake.join().expect("the fake ends when the door closes");
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -15,6 +15,7 @@
 //! says it once.
 
 mod apply;
+pub(crate) use apply::{make_executable, restore_binary, swap_binary};
 mod check;
 mod download;
 mod notify;

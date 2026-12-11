@@ -145,6 +145,51 @@ impl std::fmt::Display for BackendFailure {
     }
 }
 
+/// The install command for an origin machine on `platform`
+/// (`windows-*`, `linux-*`, `macos-*`, ... as the executor declares
+/// it at subscribe). Unknown platform gets the instruction form:
+/// guessing an installer dialect for an unknown machine is worse
+/// than saying it plainly.
+pub fn install_command_for(platform: Option<&str>) -> String {
+    match platform {
+        Some(platform) if platform.starts_with("windows") => {
+            "irm https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.ps1 | iex"
+                .to_owned()
+        }
+        Some(platform) if platform.starts_with("linux") || platform.starts_with("macos") => {
+            "curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.sh | sh"
+                .to_owned()
+        }
+        _ => "Install OpenButler on the origin machine, then run: openbutler executor start"
+            .to_owned(),
+    }
+}
+
+impl BackendFailure {
+    /// Structured remediation for this failure at the origin:
+    /// the install command for the platform that origin enrolled
+    /// with. The pinned sentence stays the `error` field; this rides
+    /// beside it so clients render the way out without recomputing.
+    pub fn remediation(
+        &self,
+        data_dir: &std::path::Path,
+        origin: &str,
+    ) -> Option<serde_json::Value> {
+        match self {
+            BackendFailure::OriginUnreachable => {
+                let platform = crate::store::executor_origins::ExecutorOriginStore::new(data_dir)
+                    .platform_of(origin)
+                    .ok()
+                    .flatten();
+                Some(serde_json::json!({
+                    "installCommand": install_command_for(platform.as_deref())
+                }))
+            }
+            BackendFailure::Unavailable(_) => None,
+        }
+    }
+}
+
 /// One execution backend. Backends never decide security: the pipeline
 /// has already gated the call; this is where it runs.
 pub trait ToolBackend: Send + Sync {
@@ -216,6 +261,18 @@ mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
 
     use super::*;
+
+    #[test]
+    fn install_command_matches_the_origin_platform() {
+        assert!(install_command_for(Some("windows-x86_64")).contains("install.ps1"));
+        assert!(install_command_for(Some("linux-x86_64")).contains("install.sh"));
+        assert!(install_command_for(Some("macos-aarch64")).contains("install.sh"));
+        assert!(install_command_for(None).contains("executor start"));
+        assert!(
+            install_command_for(Some("plan9-arm64")).contains("executor start"),
+            "unknown platforms get the instruction form, not a guessed dialect"
+        );
+    }
 
     #[test]
     fn job_states_only_move_forward() {

@@ -9,7 +9,7 @@ mod common;
 use std::time::Duration;
 
 use common::{
-    TestDoor, bind_pipe, handshake, parse, response, temp_data_dir, wait_connected,
+    TestDoor, bind_pipe, handshake, hello, parse, response, temp_data_dir, wait_connected,
     write_credential,
 };
 use openbutler_daemon::config;
@@ -57,12 +57,11 @@ async fn the_pipe_door_authenticates_and_subscribes() {
         handshake(&mut door, token, &origin).await
     });
 
-    let result = dial_and_subscribe(&dir).await;
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
     fake.await.expect("the fake ran");
-    assert!(
-        result.is_ok(),
-        "a closed door after the ack is a clean end: {result:?}"
-    );
+    dial.abort();
+    let _ = dial.await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -78,6 +77,7 @@ async fn an_auth_refusal_propagates_the_daemons_sentence() {
     let listener = bind_pipe(&endpoint).await;
     let fake = tokio::spawn(async move {
         let mut door = wait_connected(listener).await;
+        hello(&mut door).await;
         let auth = parse(door.recv_frame().await.expect("auth frame"));
         let auth_id = auth.id.clone();
         door.send_frame(&response(
@@ -134,12 +134,131 @@ async fn the_registered_target_is_used_when_one_exists() {
         handshake(&mut door, token, &origin).await;
     });
 
-    let result = dial_and_subscribe(&dir).await;
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
     fake.await.expect("the fake ran");
-    assert!(
-        result.is_ok(),
-        "the remote door answers the same way: {result:?}"
+    dial.abort();
+    let _ = dial.await;
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn retry_sleep_doubles_to_a_thirty_second_ceiling() {
+    use std::time::Duration;
+    assert_eq!(
+        openbutler_daemon::executor::dial::retry_sleep(0),
+        Duration::from_secs(1)
     );
+    assert_eq!(
+        openbutler_daemon::executor::dial::retry_sleep(5),
+        Duration::from_secs(30)
+    );
+    assert_eq!(
+        openbutler_daemon::executor::dial::retry_sleep(99),
+        Duration::from_secs(30)
+    );
+}
+
+#[tokio::test]
+async fn dial_retries_unreachable_then_subscribes() {
+    let dir = temp_data_dir("dial-retry");
+    let token = "synthetic-session-token";
+    write_credential(&dir, token);
+    let origin = config::machine_id(&dir);
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("bind");
+    let address = listener.local_addr().expect("addr");
+    let target = openbutler_protocol::backend::BackendTarget {
+        version: openbutler_protocol::backend::BACKEND_TARGET_VERSION,
+        host: address.ip().to_string(),
+        port: address.port(),
+        device: "executor-retry-test".to_owned(),
+        saved_at: "2026-12-11T00:00:00.000Z".to_owned(),
+    };
+    std::fs::write(
+        dir.join("backend.json"),
+        serde_json::to_string_pretty(&target).expect("target json"),
+    )
+    .expect("backend file");
+
+    let fake = tokio::spawn(async move {
+        // First attempt: take the hello, then drop the door without
+        // answering — the dial sees an unreachable door and retries.
+        let (stream, _) = listener.accept().await.expect("accept 1");
+        let ws = tokio_tungstenite::accept_async(stream).await.expect("ws 1");
+        let mut door = TestDoor::Ws(Box::new(ws));
+        let _hello = door.recv_frame().await.expect("hello frame");
+        drop(door);
+        // Second attempt: the full handshake, then the door closes.
+        let (stream, _) = listener.accept().await.expect("accept 2");
+        let ws = tokio_tungstenite::accept_async(stream).await.expect("ws 2");
+        let mut door = TestDoor::Ws(Box::new(ws));
+        handshake(&mut door, token, &origin).await;
+    });
+
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[tokio::test]
+async fn a_legacy_daemon_refusing_hello_falls_back_to_auth_first() {
+    let dir = temp_data_dir("dial-legacy");
+    let token = "synthetic-session-token";
+    write_credential(&dir, token);
+    let origin = config::machine_id(&dir);
+
+    let endpoint = openbutler_daemon::server::socket::endpoint_for(&dir);
+    let listener = bind_pipe(&endpoint).await;
+    let fake = tokio::spawn(async move {
+        let mut door = wait_connected(listener).await;
+        // This fake speaks the pre-hello door: hello is refused as an
+        // unknown action, then auth and subscribe carry the day.
+        let hello_frame = parse(door.recv_frame().await.expect("hello frame"));
+        assert_eq!(hello_frame.action, "executor.hello");
+        door.send_frame(&response(
+            &hello_frame.id,
+            false,
+            serde_json::json!("Unknown IPC action"),
+        ))
+        .await;
+        let auth = parse(door.recv_frame().await.expect("auth frame after fallback"));
+        assert_eq!(auth.action, "auth", "fallback speaks auth first");
+        door.send_frame(&response(
+            &auth.id,
+            true,
+            serde_json::json!({ "authenticated": true }),
+        ))
+        .await;
+        let subscribe = parse(door.recv_frame().await.expect("subscribe frame"));
+        assert_eq!(subscribe.action, "executor.subscribe");
+        assert_eq!(
+            subscribe
+                .payload
+                .get("originId")
+                .and_then(serde_json::Value::as_str),
+            Some(origin.as_str())
+        );
+        door.send_frame(&response(
+            &subscribe.id,
+            true,
+            serde_json::json!({ "subscribed": true }),
+        ))
+        .await;
+    });
+
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }

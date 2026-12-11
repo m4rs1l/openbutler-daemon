@@ -2,27 +2,47 @@
 //! everywhere so its pure builders are pinned by tests on every
 //! platform; only the call sites are macos-only.
 
-use super::Entry;
+use super::{Entry, EntryKind};
 use std::path::{Path, PathBuf};
 
 /// The label launchd knows this product by; the plist file carries it
 /// too, so the file on disk is ours by name.
 pub const LABEL: &str = "com.openbutler.daemon";
+/// The executor agent's own label, beside the host's.
+pub const EXECUTOR_LABEL: &str = "com.openbutler.executor";
+
+/// The label an entry kind owns.
+pub fn label_for(kind: EntryKind) -> &'static str {
+    match kind {
+        EntryKind::Host => LABEL,
+        EntryKind::Executor => EXECUTOR_LABEL,
+    }
+}
 
 /// The agent's plist path under a home directory (pure, so the layout
 /// is pinned without reading the environment).
 pub fn plist_path_in(home: &Path) -> PathBuf {
+    plist_path_in_for(home, LABEL)
+}
+
+/// The plist path for one label under a home directory.
+pub fn plist_path_in_for(home: &Path, label: &str) -> PathBuf {
     home.join("Library")
         .join("LaunchAgents")
-        .join(format!("{LABEL}.plist"))
+        .join(format!("{label}.plist"))
 }
 
 /// The agent's plist path under this machine's home directory.
 pub fn plist_path() -> Result<PathBuf, String> {
+    plist_path_for(EntryKind::Host)
+}
+
+/// The plist path for one entry kind under this machine's home.
+pub fn plist_path_for(kind: EntryKind) -> Result<PathBuf, String> {
     let home = std::env::var_os("HOME")
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "HOME is not set; cannot place the launch agent.".to_owned())?;
-    Ok(plist_path_in(Path::new(&home)))
+    Ok(plist_path_in_for(Path::new(&home), label_for(kind)))
 }
 
 /// XML-escapes the characters a path may carry into a `<string>`.
@@ -47,7 +67,7 @@ pub fn plist(entry: &Entry) -> String {
     for argument in &entry.arguments {
         arguments.push_str(&format!("\n    <string>{}</string>", escape(argument)));
     }
-    format!(
+    let text = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n\
@@ -67,8 +87,12 @@ pub fn plist(entry: &Entry) -> String {
              </dict>\n\
              </dict>\n\
              </plist>\n",
-        label = LABEL,
+        label = label_for(entry.kind),
         arguments = arguments
+    );
+    text.replace(
+        "</plist>",
+        "<key>ThrottleInterval</key>\n             <integer>10</integer>\n             </plist>",
     )
 }
 
@@ -85,8 +109,11 @@ pub fn bootstrap_arguments(domain: &str, plist: &Path) -> Vec<String> {
 
 /// The `launchctl` arguments that unregister the agent. launchd names
 /// the loaded job by domain plus label.
-pub fn bootout_arguments(domain: &str) -> Vec<String> {
-    vec!["bootout".to_owned(), format!("{domain}/{LABEL}")]
+pub fn bootout_arguments(domain: &str, kind: EntryKind) -> Vec<String> {
+    vec![
+        "bootout".to_owned(),
+        format!("{domain}/{}", label_for(kind)),
+    ]
 }
 
 /// `gui/<uid>`: the domain a per-user LaunchAgent lives in.
@@ -120,27 +147,35 @@ fn launchctl(arguments: &[String]) -> Result<(), String> {
     }
 }
 
-/// Writes the plist and registers it for the next login (and now).
-pub fn install(entry: &Entry) -> Result<(), String> {
-    let path = plist_path()?;
+/// Writes the plist without loading it: registration from inside a
+/// running serve must not spawn a competing instance beside the
+/// lock holder. The next sign-in loads it.
+pub fn register(entry: &Entry) -> Result<(), String> {
+    let path = plist_path_for(entry.kind)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    std::fs::write(&path, plist(entry)).map_err(|error| error.to_string())?;
+    std::fs::write(&path, plist(entry)).map_err(|error| error.to_string())
+}
+
+/// Writes the plist and registers it for the next login (and now).
+pub fn install(entry: &Entry) -> Result<(), String> {
+    register(entry)?;
+    let path = plist_path_for(entry.kind)?;
     let domain = domain()?;
     // A previous registration is replaced, not stacked; a first install
     // has nothing to boot out, and that failure is not an error.
-    let _ = launchctl(&bootout_arguments(&domain));
+    let _ = launchctl(&bootout_arguments(&domain, entry.kind));
     launchctl(&bootstrap_arguments(&domain, &path))
 }
 
 /// Unregisters the agent and removes its file. Idempotent: a missing
 /// file or an unloaded job is still success.
-pub fn remove() -> Result<bool, String> {
-    let path = plist_path()?;
+pub fn remove(kind: EntryKind) -> Result<bool, String> {
+    let path = plist_path_for(kind)?;
     let existed = path.is_file();
     if let Ok(domain) = domain() {
-        let _ = launchctl(&bootout_arguments(&domain));
+        let _ = launchctl(&bootout_arguments(&domain, kind));
     }
     if existed {
         std::fs::remove_file(&path).map_err(|error| error.to_string())?;

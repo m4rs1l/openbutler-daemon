@@ -33,7 +33,9 @@ use crate::executor::{OriginBinding, OriginHandle, SubscribeOutcome};
 mod admission;
 mod outbound;
 
-use admission::{admit, next_frame, opens_with_admission, pump_session_valid};
+use admission::{
+    admit, negotiate_hello, next_frame, opens_with_admission, peek_hello, pump_session_valid,
+};
 use outbound::{ClientGuard, EventBuffer, Outbound, RosterGuard, reply};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
@@ -120,23 +122,56 @@ where
     // Every frame this connection may publish (`attach` subscribes it).
     dispatch_state.set_sink(sink);
 
+    let mut negotiated_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+    let mut negotiated_capabilities: Vec<String> = Vec::new();
     let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
     let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
         dispatch_state.set_remote(true);
         let admission = async {
-            let frame = next_frame(
+            let mut frame = next_frame(
                 &mut reader,
                 &mut admission_decoder,
                 &mut buffer,
                 &mut pending,
             )
             .await?;
-            admit(&auth, &frame, &outbound, &data_dir, "tcp").await
+            // An executor may open with hello instead of auth: agree
+            // the wire version first, then admit the frame after it
+            // against the negotiated one. No hello means the legacy
+            // default, exactly as before.
+            let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+            let mut capabilities: Vec<String> = Vec::new();
+            if peek_hello(&frame).is_some() {
+                let outcome = negotiate_hello(&outbound, &frame).await?;
+                expected_version = outcome.version;
+                capabilities = outcome.capabilities;
+                frame = next_frame(
+                    &mut reader,
+                    &mut admission_decoder,
+                    &mut buffer,
+                    &mut pending,
+                )
+                .await?;
+            }
+            admit(&auth, &frame, &outbound, &data_dir, "tcp", expected_version)
+                .await
+                .map(|identity| (identity, expected_version, capabilities))
         };
-        remote_identity = tokio::time::timeout(auth_timeout, admission)
+        let admitted = tokio::time::timeout(auth_timeout, admission)
             .await
             .unwrap_or(None);
+        let (admitted_identity, version, capabilities) = match admitted {
+            Some((identity, version, capabilities)) => (Some(identity), version, capabilities),
+            None => (
+                None,
+                openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+                Vec::new(),
+            ),
+        };
+        remote_identity = admitted_identity;
+        negotiated_version = version;
+        negotiated_capabilities = capabilities;
         if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
@@ -186,9 +221,49 @@ where
         // pipe's historical first request - it waits in the queue the
         // main loop below already drains.
         let opening = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await;
-        if let Some(frame) = opening {
+        if let Some(mut frame) = opening {
+            // An executor may open with hello instead of admission:
+            // negotiate first, then the frame after it is the opening
+            // frame proper. A refused hello closes the door the same
+            // way a refused admission does.
+            let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+            let mut refused = false;
+            while peek_hello(&frame).is_some() {
+                match negotiate_hello(&outbound, &frame).await {
+                    Some(outcome) => {
+                        expected_version = outcome.version;
+                        negotiated_version = outcome.version;
+                        negotiated_capabilities = outcome.capabilities;
+                    }
+                    None => {
+                        refused = true;
+                        break;
+                    }
+                }
+                match next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await {
+                    Some(next) => frame = next,
+                    None => {
+                        refused = true;
+                        break;
+                    }
+                }
+            }
+            if refused {
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            }
             if opens_with_admission(&frame) {
-                let Some(identity) = admit(&auth, &frame, &outbound, &data_dir, "pipe").await
+                let Some(identity) = admit(
+                    &auth,
+                    &frame,
+                    &outbound,
+                    &data_dir,
+                    "pipe",
+                    expected_version,
+                )
+                .await
                 else {
                     // The refusal is already on the wire; the door
                     // closes the way the remote one does.
@@ -277,7 +352,9 @@ where
     if let Some(frame) = first_frame {
         let subscribed = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
             .ok()
-            .filter(|request| request.action == EXECUTOR_SUBSCRIBE)
+            .filter(|request| {
+                request.action == EXECUTOR_SUBSCRIBE && request.version == negotiated_version
+            })
             .and_then(|request| {
                 let origin = request.payload.get("originId")?.as_str()?.to_owned();
                 (!origin.is_empty() && origin.len() <= 64 && origin.is_ascii())
@@ -320,21 +397,40 @@ where
                 .payload
                 .get("originCredential")
                 .and_then(Value::as_str);
-            let (enrolled_credential, claim_refusal) =
-                match origin_store.claim(&origin, &claim_account, presented) {
-                    Ok(crate::store::executor_origins::ClaimOutcome::Enrolled(credential)) => {
-                        (Some(credential), None)
-                    }
-                    Ok(crate::store::executor_origins::ClaimOutcome::Existing) => (None, None),
-                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedAccount) => (
-                        None,
-                        Some("That origin is already claimed by another account."),
-                    ),
-                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedCredential) => {
-                        (None, Some("The origin credential was refused."))
-                    }
-                    Err(_) => (None, Some("The origin could not be claimed.")),
-                };
+            let field = |key: &str| {
+                request
+                    .payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.chars().count() <= 64
+                            && value.chars().all(|c| !c.is_control())
+                    })
+                    .map(str::to_owned)
+            };
+            let origin_label = field("originLabel");
+            let origin_platform = field("originPlatform");
+            let (enrolled_credential, claim_refusal) = match origin_store.claim_with_fields(
+                &origin,
+                &claim_account,
+                presented,
+                origin_label.as_deref(),
+                origin_platform.as_deref(),
+            ) {
+                Ok(crate::store::executor_origins::ClaimOutcome::Enrolled(credential)) => {
+                    (Some(credential), None)
+                }
+                Ok(crate::store::executor_origins::ClaimOutcome::Existing) => (None, None),
+                Ok(crate::store::executor_origins::ClaimOutcome::RefusedAccount) => (
+                    None,
+                    Some("That origin is already claimed by another account."),
+                ),
+                Ok(crate::store::executor_origins::ClaimOutcome::RefusedCredential) => {
+                    (None, Some("The origin credential was refused."))
+                }
+                Err(_) => (None, Some("The origin could not be claimed.")),
+            };
             if let Some(sentence) = claim_refusal {
                 let _ = reply(&outbound, dispatch::envelope_failure(&request.id, sentence)).await;
                 drop(dispatch_state);
@@ -347,6 +443,9 @@ where
             // cannot happen for a Value payload) leaves no slot behind
             // (and a just-minted enrollment is rolled back below).
             let mut ack_payload = serde_json::json!({ "subscribed": true });
+            if !negotiated_capabilities.is_empty() {
+                ack_payload["capabilities"] = serde_json::json!(negotiated_capabilities);
+            }
             if let Some(credential) = &enrolled_credential {
                 ack_payload["originCredential"] = serde_json::json!(credential);
             }
@@ -431,6 +530,9 @@ where
                         // Only job frames belong to the pump; anything
                         // else is not this connection's business.
                         if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame) {
+                            if request.version != negotiated_version {
+                                continue;
+                            }
                             match request.action.as_str() {
                                 JOB_RESULT => {
                                     if let Ok(result) = serde_json::from_value::<JobResult>(Value::Object(request.payload)) {

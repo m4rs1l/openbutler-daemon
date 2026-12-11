@@ -124,6 +124,7 @@ jobs:
           stage="openbutlerd-${version}-${{ matrix.asset }}"
           mkdir -p "$stage/node" "$stage/sidecar"
           cp "target/${{ matrix.target }}/release/openbutlerd" "$stage/openbutlerd"
+          cp "target/${{ matrix.target }}/release/openbutler-executor" "$stage/openbutler-executor"
           curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/${{ matrix.node_dist }}.tar.xz" -o node.tar.xz
           curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/SHASUMS256.txt" -o SHASUMS256.txt
           expected="$(awk -v name="${{ matrix.node_dist }}.tar.xz" '$2 == name { print $1 }' SHASUMS256.txt)"
@@ -136,8 +137,12 @@ jobs:
           rm -f "$stage/sidecar/dist/metafile.json"
           cp LICENSE README.md "$stage/"
           tar -czf "${stage}.tar.gz" "$stage"
+          mkdir -p exec-stage
+          cp "$stage/openbutler-executor" exec-stage/openbutler-executor
+          tar -czf "openbutler-executor-${version}-${{ matrix.asset }}.tar.gz" -C exec-stage openbutler-executor
           if [ "${{ matrix.asset }}" = "linux-amd64" ]; then
             "./$stage/openbutlerd" --version
+            "./$stage/openbutler-executor" --version
           fi
 
       - name: assemble (windows)
@@ -150,6 +155,7 @@ jobs:
           New-Item -ItemType Directory -Force -Path "$stage/node" | Out-Null
           New-Item -ItemType Directory -Force -Path "$stage/sidecar" | Out-Null
           Copy-Item "target/${{ matrix.target }}/release/openbutlerd.exe" "$stage/openbutlerd.exe"
+          Copy-Item "target/${{ matrix.target }}/release/openbutler-executor.exe" "$stage/openbutler-executor.exe"
           Invoke-WebRequest -Uri "https://nodejs.org/dist/v$env:NODE_RUNTIME/win-x64/node.exe" -OutFile "$stage/node/node.exe"
           $checksums = (Invoke-WebRequest -Uri "https://nodejs.org/dist/v$env:NODE_RUNTIME/SHASUMS256.txt").Content
           $line = $checksums -split "`n" | Where-Object { $_.TrimEnd() -match ' ${{ matrix.node_dist }}/node.exe$' } | Select-Object -First 1
@@ -160,7 +166,11 @@ jobs:
           Remove-Item "$stage/sidecar/dist/metafile.json" -ErrorAction SilentlyContinue
           Copy-Item LICENSE, README.md $stage
           Compress-Archive -Path $stage -DestinationPath "$stage.zip"
+          New-Item -ItemType Directory -Force exec-stage | Out-Null
+          Copy-Item "$stage/openbutler-executor.exe" "exec-stage/openbutler-executor.exe"
+          tar -czf "openbutler-executor-$version-${{ matrix.asset }}.tar.gz" -C exec-stage openbutler-executor.exe
           & "./$stage/openbutlerd.exe" --version
+          & "./$stage/openbutler-executor.exe" --version
 
       - name: assemble (macos)
         if: matrix.os == 'macos-latest'
@@ -171,6 +181,7 @@ jobs:
           stage="openbutlerd-${version}-${{ matrix.asset }}"
           mkdir -p "$stage/node" "$stage/sidecar"
           cp "target/${{ matrix.target }}/release/openbutlerd" "$stage/openbutlerd"
+          cp "target/${{ matrix.target }}/release/openbutler-executor" "$stage/openbutler-executor"
           curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/${{ matrix.node_dist }}.tar.xz" -o node.tar.xz
           curl -fsSL "https://nodejs.org/dist/v${NODE_RUNTIME}/SHASUMS256.txt" -o SHASUMS256.txt
           expected="$(awk -v name="${{ matrix.node_dist }}.tar.xz" '$2 == name { print $1 }' SHASUMS256.txt)"
@@ -183,8 +194,12 @@ jobs:
           rm -f "$stage/sidecar/dist/metafile.json"
           cp LICENSE README.md "$stage/"
           tar -czf "${stage}.tar.gz" "$stage"
+          mkdir -p exec-stage
+          cp "$stage/openbutler-executor" exec-stage/openbutler-executor
+          tar -czf "openbutler-executor-${version}-${{ matrix.asset }}.tar.gz" -C exec-stage openbutler-executor
           if [ "${{ matrix.asset }}" = "darwin-arm64" ]; then
             "./$stage/openbutlerd" --version
+            "./$stage/openbutler-executor" --version
           fi
 
       - uses: actions/upload-artifact@v4
@@ -193,6 +208,7 @@ jobs:
           path: |
             openbutlerd-*.tar.gz
             openbutlerd-*.zip
+            openbutler-executor-*.tar.gz
           retention-days: 1
 
   release:

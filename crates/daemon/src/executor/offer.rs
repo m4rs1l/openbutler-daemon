@@ -141,10 +141,16 @@ pub(super) async fn run_offered_job(
     if let Some(frame) = job_frame(JOB_RESULT, &result) {
         let _ = out_tx.send(frame).await;
     }
-    registry
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .remove(&offer.job_id);
+    let remaining = {
+        let mut jobs = registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        jobs.remove(&offer.job_id);
+        jobs.keys().cloned().collect::<Vec<String>>()
+    };
+    if let Err(error) = super::lifecycle::write_jobs_state(data_dir, &remaining) {
+        eprintln!("openbutler-executor: jobs state not written: {error}");
+    }
 }
 
 /// One job frame as the wire spells it: camelCase payload flattened

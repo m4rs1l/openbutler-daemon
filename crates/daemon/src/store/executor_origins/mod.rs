@@ -33,6 +33,14 @@ pub enum ClaimOutcome {
     RefusedCredential,
 }
 
+/// One durable enrollment row as listings read it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OriginEnrollment {
+    pub origin: String,
+    pub label: String,
+    pub platform: String,
+}
+
 /// The enrollment store. Every method is safe on a fresh data directory.
 pub struct ExecutorOriginStore {
     data_dir: PathBuf,
@@ -60,11 +68,27 @@ impl ExecutorOriginStore {
     /// enrolls on first sight (minting the credential), verifies on
     /// every later claim. One transaction: two racing claims cannot
     /// both enroll.
+    #[allow(dead_code)]
     pub fn claim(
         &self,
         origin: &str,
         account: &str,
         presented: Option<&str>,
+    ) -> Result<ClaimOutcome, AuthError> {
+        self.claim_with_fields(origin, account, presented, None, None)
+    }
+
+    /// [`claim`](Self::claim) with the machine's self-description:
+    /// a first claim stores the label/platform it arrives with, a
+    /// later claim refreshes them when it presents new values.
+    #[allow(clippy::too_many_arguments)]
+    pub fn claim_with_fields(
+        &self,
+        origin: &str,
+        account: &str,
+        presented: Option<&str>,
+        label: Option<&str>,
+        platform: Option<&str>,
     ) -> Result<ClaimOutcome, AuthError> {
         let mut connection = self.open()?;
         let transaction = connection
@@ -90,9 +114,16 @@ impl ExecutorOriginStore {
                 })?;
                 transaction
                     .execute(
-                        "INSERT INTO executor_origins (origin, account_id, credential_hash, created_at_ms)
-                         VALUES (?1, ?2, ?3, ?4)",
-                        params![origin, account, hash_credential(&credential), created_at_ms],
+                        "INSERT INTO executor_origins (origin, account_id, credential_hash, label, platform, created_at_ms)
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                        params![
+                            origin,
+                            account,
+                            hash_credential(&credential),
+                            label.unwrap_or(""),
+                            platform.unwrap_or(""),
+                            created_at_ms
+                        ],
                     )
                     .map_err(|error| self.database_error(error))?;
                 ClaimOutcome::Enrolled(credential)
@@ -115,6 +146,24 @@ impl ExecutorOriginStore {
                 }
             }
         };
+        if outcome == ClaimOutcome::Existing {
+            if let Some(label) = label.filter(|value| !value.is_empty()) {
+                transaction
+                    .execute(
+                        "UPDATE executor_origins SET label = ?1 WHERE origin = ?2",
+                        params![label, origin],
+                    )
+                    .map_err(|error| self.database_error(error))?;
+            }
+            if let Some(platform) = platform.filter(|value| !value.is_empty()) {
+                transaction
+                    .execute(
+                        "UPDATE executor_origins SET platform = ?1 WHERE origin = ?2",
+                        params![platform, origin],
+                    )
+                    .map_err(|error| self.database_error(error))?;
+            }
+        }
         transaction
             .commit()
             .map_err(|error| self.database_error(error))?;
@@ -134,6 +183,45 @@ impl ExecutorOriginStore {
             )
             .map_err(|error| self.database_error(error))?;
         Ok(removed > 0)
+    }
+
+    /// The platform an origin enrolled with, when it told us one.
+    pub fn platform_of(&self, origin: &str) -> Result<Option<String>, AuthError> {
+        let connection = self.open()?;
+        let platform: Option<String> = connection
+            .query_row(
+                "SELECT platform FROM executor_origins WHERE origin = ?1",
+                [origin],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|error| self.database_error(error))?;
+        Ok(platform.filter(|value| !value.is_empty()))
+    }
+
+    /// Every enrollment this account holds, oldest first.
+    pub fn list_for_account(&self, account: &str) -> Result<Vec<OriginEnrollment>, AuthError> {
+        let connection = self.open()?;
+        let mut statement = connection
+            .prepare(
+                "SELECT origin, label, platform FROM executor_origins
+                 WHERE account_id = ?1 ORDER BY created_at_ms, origin",
+            )
+            .map_err(|error| self.database_error(error))?;
+        let rows = statement
+            .query_map([account], |row| {
+                Ok(OriginEnrollment {
+                    origin: row.get(0)?,
+                    label: row.get(1)?,
+                    platform: row.get(2)?,
+                })
+            })
+            .map_err(|error| self.database_error(error))?;
+        let mut enrollments = Vec::new();
+        for row in rows {
+            enrollments.push(row.map_err(|error| self.database_error(error))?);
+        }
+        Ok(enrollments)
     }
 }
 
@@ -210,6 +298,73 @@ mod tests {
         };
         assert_ne!(second, credential, "a fresh enrollment mints fresh");
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn enrollment_persists_label_and_platform() {
+        let dir = temp_dir("label");
+        let store = ExecutorOriginStore::new(&dir);
+        let ClaimOutcome::Enrolled(credential) = store
+            .claim_with_fields(
+                "machine-a",
+                "usr-A",
+                None,
+                Some("DESK-1"),
+                Some("windows-x86_64"),
+            )
+            .unwrap()
+        else {
+            panic!("first claim enrolls");
+        };
+        assert_eq!(
+            store
+                .claim_with_fields(
+                    "machine-a",
+                    "usr-A",
+                    Some(&credential),
+                    Some("DESK-1"),
+                    Some("windows-x86_64"),
+                )
+                .unwrap(),
+            ClaimOutcome::Existing
+        );
+        let rows = store.list_for_account("usr-A").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].origin, "machine-a");
+        assert_eq!(rows[0].label, "DESK-1");
+        assert_eq!(rows[0].platform, "windows-x86_64");
+        assert_eq!(
+            store.platform_of("machine-a").unwrap().as_deref(),
+            Some("windows-x86_64")
+        );
+        assert!(store.list_for_account("usr-B").unwrap().is_empty());
+        assert_eq!(store.platform_of("machine-never").unwrap(), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_shape_database_gains_the_label_columns_on_open() {
+        let dir = temp_dir("migrate");
+        {
+            let conn = rusqlite::Connection::open(crate::ledger::db_path(&dir)).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE executor_origins (
+                    origin TEXT PRIMARY KEY,
+                    account_id TEXT NOT NULL,
+                    credential_hash TEXT NOT NULL,
+                    created_at_ms INTEGER NOT NULL
+                );
+                INSERT INTO executor_origins VALUES ('machine-old', 'usr-A', 'hash', 1);
+                PRAGMA user_version = 18;",
+            )
+            .unwrap();
+        }
+        let store = ExecutorOriginStore::new(&dir);
+        let rows = store.list_for_account("usr-A").unwrap();
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].origin, "machine-old");
+        assert!(rows[0].label.is_empty() && rows[0].platform.is_empty());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
