@@ -135,3 +135,28 @@ pub fn classify_trusted_path(path: &Path, roots: &[PathBuf], data_dir: &Path) ->
         WorkspaceScope::Unknown
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::{WorkspaceScope, classify_trusted_path, resolve_through_existing_parents};
+    use std::path::{Path, PathBuf};
+
+    /// Regression (security hunt): classification must never dial a
+    /// foreign SMB host — a UNC path naming another machine answers
+    /// Unknown without touching the filesystem.
+    #[cfg(windows)]
+    #[test]
+    fn a_foreign_unc_path_is_never_resolved() {
+        let foreign = Path::new(r"\\attacker-host.invalid\share\keys.json");
+        assert!(
+            resolve_through_existing_parents(foreign).is_none(),
+            "a foreign UNC never reaches a metadata call"
+        );
+        let scope = classify_trusted_path(
+            foreign,
+            &[PathBuf::from("C:\\workspace")],
+            Path::new("C:\\state"),
+        );
+        assert_eq!(scope, WorkspaceScope::Unknown);
+    }
+}
