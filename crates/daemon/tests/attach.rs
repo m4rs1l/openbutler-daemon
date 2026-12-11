@@ -2140,3 +2140,149 @@ fn a_client_root_is_declared_and_a_sandbox_root_is_container() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// A remote member's state, for the provenance pins below.
+fn member_remote_state() -> DispatchState {
+    let mut state = DispatchState::new();
+    state.set_actor("ses-TEST0000001");
+    state.set_user("usr-MEMBER001");
+    state.set_role("member");
+    state.set_capabilities(
+        [
+            "sessions.read",
+            "sessions.write",
+            "catalog.read",
+            "status.read",
+            "notifications",
+            "self",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+    );
+    state.set_remote(true);
+    state
+}
+
+/// Regression (security hunt): re-attaching an existing chat without
+/// an origin must never re-stamp locality. The legacy branch used to
+/// default the origin to this daemon, flipping a foreign row to
+/// `local_ok=true` — the exact bit routing trusts for daemon-local
+/// execution.
+#[test]
+fn a_legacy_reattach_never_flips_a_foreign_rows_locality() {
+    let dir = temp_data_dir("attach-locality-flip");
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    let root = std::env::temp_dir()
+        .join(format!("ob-attach-flip-{}-{stamp}", std::process::id()))
+        .join("ws-root");
+    std::fs::create_dir_all(&root).unwrap();
+    let root = std::fs::canonicalize(&root).unwrap();
+    #[cfg(windows)]
+    let root = {
+        let text = root.to_string_lossy().into_owned();
+        std::path::PathBuf::from(text.strip_prefix(r"\\?\").unwrap_or(&text).to_owned())
+    };
+    let host = Host::new();
+    let record_for = |dir: &Path| {
+        WorkspaceStore::new(dir)
+            .list_for_owner("usr-MEMBER001")
+            .expect("records")
+            .into_iter()
+            .find(|r| r.root.ends_with("ws-root"))
+    };
+
+    let mut member = member_remote_state();
+    let result = success_result(call(
+        &host,
+        &dir,
+        &mut member,
+        request(
+            "f1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("workspaceRoot", json!(root.display().to_string())),
+                ("originId", json!("machine-other-1")),
+            ],
+        ),
+    ));
+    let draft_id = result["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("draft id")
+        .to_owned();
+    let record = record_for(&dir).expect("stamped");
+    assert_eq!(record.origin, "machine-other-1");
+    assert!(!record.local_ok, "a foreign selection is never local");
+
+    // Re-attach the same chat omitting originId: provenance stands.
+    let mut member2 = member_remote_state();
+    let _ = success_result(call(
+        &host,
+        &dir,
+        &mut member2,
+        request(
+            "f2",
+            &[
+                ("clientKind", json!("terminal")),
+                ("chatSessionId", json!(draft_id)),
+            ],
+        ),
+    ));
+    let record = record_for(&dir).expect("still stamped");
+    assert_eq!(
+        record.origin, "machine-other-1",
+        "origin is never rewritten"
+    );
+    assert!(
+        !record.local_ok,
+        "a legacy re-attach must not earn daemon locality"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(root.parent().unwrap());
+}
+
+/// Regression (security hunt): the custodian session is the machine's
+/// own conversation, not a chat a connection opens. `session.load`
+/// refuses it; `attach` must refuse it the same way instead of
+/// handing back the snapshot.
+#[test]
+fn the_custodian_cannot_be_opened_through_attach() {
+    let dir = temp_data_dir("attach-custodian");
+    let body = json!({
+        "version": 1,
+        "id": "ses-CSTDN0000",
+        "title": "Custodian",
+        "createdAt": "2026-11-17T21:00:00.000Z",
+        "updatedAt": "2026-11-17T21:00:00.000Z",
+        "providerId": "mock",
+        "modelId": "test-model",
+        "entries": [
+            { "kind": "user", "id": "e1", "at": 1763400000000i64, "text": "internal" }
+        ],
+        "conversation": [],
+    });
+    write_session(&dir, "ses-CSTDN0000", &body.to_string());
+    let host = Host::new();
+    let mut state = common::signed_in_state();
+    let text = failure_text(call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "a1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("chatSessionId", json!("ses-CSTDN0000")),
+            ],
+        ),
+    ));
+    assert!(
+        text.contains("not a chat"),
+        "attach answers the custodian refusal: {text}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -12,7 +12,7 @@ mod acknowledge;
 
 pub(super) use acknowledge::acknowledge_root;
 
-use super::{CHAT_NOT_FOUND, DispatchState, Host, load_view};
+use super::{CHAT_NOT_FOUND, CUSTODIAN_LOAD_ERROR, DispatchState, Host, load_view};
 use crate::state::{self, WorkspaceFilter};
 
 /// The chat path of `attachChat` — the two local client kinds are the
@@ -278,6 +278,12 @@ fn attach_session(
     origin_id: Option<&str>,
     selection: Option<ResolvedSelection>,
 ) -> Result<Value, String> {
+    // The custodian is the machine's own conversation, never a chat a
+    // connection opens — the same refusal `session.load` answers, on
+    // every attach variant that shares this tail.
+    if session_id == crate::state::CUSTODIAN_SESSION_ID {
+        return Err(CUSTODIAN_LOAD_ERROR.to_owned());
+    }
     let Some(mut view) = load_view(data_dir, &session_id) else {
         return Err(CHAT_NOT_FOUND.to_owned());
     };
@@ -293,22 +299,41 @@ fn attach_session(
         Some(root) => {
             // A fresh selection arrives resolved by its caller; an
             // existing session's stored root is grandfathered (never
-            // refused retroactively): its record stamps with the
-            // historical locality outcome, origin as declared then.
+            // refused retroactively): its record keeps the provenance
+            // it was stamped with, or resolves fresh below.
             let legacy;
             let selection = match &selection {
                 Some(selected) => selected,
                 None => {
-                    let daemon_origin = crate::config::machine_id(data_dir);
-                    let origin = origin_id
-                        .map(str::to_owned)
-                        .unwrap_or_else(|| daemon_origin.clone());
-                    let local_ok = origin == daemon_origin;
-                    legacy = ResolvedSelection {
-                        root: root.to_owned(),
-                        host: ExecutionHost::Client,
-                        origin,
-                        local_ok,
+                    // A legacy attach never earns locality it did not
+                    // already have: an existing row's provenance (host,
+                    // origin, local_ok) stands verbatim, and a missing
+                    // row resolves by the fresh-selection rules — a
+                    // remote or scoped caller cannot stamp a
+                    // daemon-local claim here either. When resolution
+                    // itself fails (a grandfathered root that no
+                    // longer exists), the fail-closed shape stamps
+                    // instead of refusing the read.
+                    let existing = crate::WorkspaceStore::new(data_dir)
+                        .list_for_owner(state.user())
+                        .ok()
+                        .and_then(|rows| rows.into_iter().find(|r| r.root == root));
+                    legacy = match existing {
+                        Some(record) => ResolvedSelection {
+                            root: root.to_owned(),
+                            host: record.host,
+                            origin: record.origin,
+                            local_ok: record.local_ok,
+                        },
+                        None => match resolve_selection(data_dir, state, root, origin_id) {
+                            Ok(resolved) => resolved,
+                            Err(_) => ResolvedSelection {
+                                root: root.to_owned(),
+                                host: ExecutionHost::Client,
+                                origin: origin_id.unwrap_or_default().to_owned(),
+                                local_ok: false,
+                            },
+                        },
                     };
                     &legacy
                 }
