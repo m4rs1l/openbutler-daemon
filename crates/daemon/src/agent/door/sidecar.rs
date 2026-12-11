@@ -1,7 +1,6 @@
-//! The spawn seam between dispatch and the turn loop: dispatch accepts a
-//! turn and hands it over; everything after that is background work whose
-//! failures become notices, never the response — the shape of the legacy
-//! `controller.sendMessage` fire-and-forget.
+//! `DoorExecutor`: the production `TurnExecutor` over the sidecar door —
+//! one shared door (spawned on first use) and one runner per session.
+//! The only sidecar-aware module in `agent/`.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -12,74 +11,10 @@ use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{NoticeTone, SessionEntry};
 use tokio::runtime::Handle;
 
-use super::{TurnError, TurnRequest, TurnRunner};
+use super::super::{TurnError, TurnRequest, TurnRunner};
+use super::TurnExecutor;
 use crate::sidecar::{DoorConfig, SidecarDoor};
 use crate::state;
-
-/// What dispatch does with an accepted turn. The receiver is `Arc<Self>`
-/// so the spawned task can own a share of the executor.
-pub trait TurnExecutor: Send + Sync {
-    fn spawn_turn(self: Arc<Self>, session_id: String, request: TurnRequest);
-    /// `session.approve`: resolves the pending approval of the session's
-    /// running turn (id-guarded) and reports whether one matched — a
-    /// stale id or an inactive session is the source's silent no-op.
-    /// Synchronous: the queue's locks are all short, never spanning an
-    /// await, so dispatch stays a sync surface.
-    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> bool;
-    /// `session.stop`: asks the session's runner to end its turn
-    /// (id-less fire-and-forget, like the source's `controller.stop`).
-    /// `keep_queue` is the source's `keepQueue === true`: the queued
-    /// sends survive the stop; without it they are cancelled. Returns
-    /// whether a runner existed; a chat with no live turn reports
-    /// false and the action still answers.
-    fn stop(&self, session_id: &str, keep_queue: bool) -> bool;
-    /// `session.answer`: resolves the session's waiting question
-    /// (id-guarded; a stale id no-ops like the source's
-    /// `answerQuestion`). `None` is the dismissal the source sends.
-    fn answer(&self, session_id: &str, question_id: &str, answer: Option<String>) -> bool;
-    /// Whether a session's run is still live (`session.new` refuses to
-    /// open a chat while the current one runs).
-    fn is_busy(&self, session_id: &str) -> bool;
-
-    /// `session.queue`: steers or removes one queued message of the
-    /// session (id-guarded like the source's `manageQueuedMessage`);
-    /// the runner's refusals are the client's error text.
-    fn manage_queue(
-        &self,
-        session_id: &str,
-        message_id: &str,
-        action: crate::agent::QueueAction,
-    ) -> Result<(), String>;
-    /// `session.compact`: run (or defer) the session's compaction — the
-    /// source's fire-and-forget `controller.compact`, whose failures
-    /// become `Could not compact the session: …` notices, never the
-    /// response.
-    fn compact(self: Arc<Self>, session_id: String, recovery: bool);
-    /// Whether a session has a live runner without opening one — the
-    /// schedule pump's `findSessionController`: the run attaches to the
-    /// origin only while that session still exists, and must never
-    /// create it just to ask.
-    fn has_live_session(&self, session_id: &str) -> bool;
-
-    fn stop_all(&self) {}
-
-    fn busy_count(&self) -> usize {
-        0
-    }
-
-    fn shutdown(self: Arc<Self>) -> BoxFuture<'static, ()> {
-        Box::pin(async {})
-    }
-    /// Spawns a turn and hands back a receiver that settles when the
-    /// enqueued turn ends — the schedule pump's awaited
-    /// `controller.sendMessage`. `Err` is the turn error (already
-    /// noticed on the record), `Ok` the settled run.
-    fn spawn_turn_for_event(
-        self: Arc<Self>,
-        session_id: String,
-        request: TurnRequest,
-    ) -> tokio::sync::oneshot::Receiver<Result<(), String>>;
-}
 
 /// The production executor: one shared door (spawned on first use — an
 /// idle daemon never pays for the sidecar) and one runner per session, so
@@ -380,7 +315,7 @@ impl TurnExecutor for DoorExecutor {
 fn convert_images(
     data_dir: &Path,
     session_id: &str,
-    images: &[super::QueuedImage],
+    images: &[super::super::QueuedImage],
 ) -> Result<Vec<openbutler_protocol::entry::FileAttachment>, String> {
     images
         .iter()

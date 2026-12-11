@@ -19,9 +19,9 @@
 mod approval;
 mod compaction;
 pub mod context;
+pub mod door;
 mod entry;
 pub mod events;
-pub mod executor;
 pub mod memory;
 pub mod prompt;
 mod question;
@@ -29,7 +29,7 @@ pub mod queue;
 mod retry;
 pub mod skills;
 
-pub use executor::TurnExecutor;
+pub use door::TurnExecutor;
 pub use queue::QueueAction;
 
 /// Every review call gets its own id: two reviews in one turn - a step and a

@@ -180,7 +180,7 @@ impl TurnRunner {
             };
             let result = self.send(turn.request).await;
             if let Err(error) = &result {
-                crate::agent::executor::report_turn_error(
+                crate::agent::door::report_turn_error(
                     &self.data_root,
                     &self.session_id,
                     &error.to_string(),

@@ -7,7 +7,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
 
-use openbutler_daemon::agent::executor::DoorExecutor;
+use openbutler_daemon::agent::door::DoorExecutor;
 use openbutler_daemon::sidecar::DoorConfig;
 use openbutler_daemon::{config, dispatch::Host, server};
 
