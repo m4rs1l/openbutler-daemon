@@ -37,7 +37,7 @@ pub use queue::QueueAction;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use chrono::Utc;
 use openbutler_protocol::SessionEntryMeta;
@@ -337,48 +337,6 @@ impl TurnRunner {
     pub fn with_retry_delays(mut self, delays: Vec<u64>) -> Self {
         self.retry_delays = delays;
         self
-    }
-
-    /// Waits out a retry backoff, waking early when the owner stops the
-    /// run. Returns true when the stop arrived.
-    async fn wait_or_stop(&self, total: Duration) -> bool {
-        let deadline = Instant::now() + total;
-        loop {
-            if self.stop.load(Ordering::SeqCst) {
-                return true;
-            }
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return false;
-            }
-            tokio::time::sleep(left.min(Duration::from_millis(50))).await;
-        }
-    }
-
-    /// The one notice a retry sequence owns: the first attempt appends it
-    /// and each further attempt replaces that same line (the source's
-    /// `retryNotice`), so a slow turn is one line, not one per second.
-    fn upsert_retry_notice(
-        &self,
-        state: &mut SessionState,
-        turn_id: &str,
-        slot: Option<usize>,
-        text: &str,
-    ) -> usize {
-        if let Some(index) = slot
-            && let Some(SessionEntry::Notice {
-                text: current,
-                tone,
-                ..
-            }) = state.record.entries.get_mut(index)
-        {
-            *current = text.to_owned();
-            *tone = Some(NoticeTone::Warn);
-            state.dirty = true;
-            return index;
-        }
-        push_notice(state, turn_id, text, Some(NoticeTone::Warn));
-        state.record.entries.len().saturating_sub(1)
     }
 
     /// Runs one turn to settlement: the user entry lands and is saved
