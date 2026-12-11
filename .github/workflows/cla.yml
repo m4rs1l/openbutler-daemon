@@ -7,12 +7,6 @@ on:
 
 # The signatures file is committed to this repository, so the workflow token
 # needs write access; the repository default is read-only.
-permissions:
-  actions: write
-  contents: write
-  pull-requests: write
-  statuses: write
-
 jobs:
   CLAAssistant:
     name: "CLA Assistant"
