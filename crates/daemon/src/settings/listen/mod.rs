@@ -17,7 +17,6 @@ use serde_json::{Value, json};
 
 use crate::dispatch::Host;
 use crate::listen_target::parse_listen_target;
-use crate::settings::schema::DaemonSettings;
 
 /// Saves or clears `daemon.listen` and answers the stored value.
 pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
