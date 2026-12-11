@@ -122,6 +122,8 @@ where
     // Every frame this connection may publish (`attach` subscribes it).
     dispatch_state.set_sink(sink);
 
+    let mut negotiated_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+    let mut negotiated_capabilities: Vec<String> = Vec::new();
     let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
     let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
@@ -139,8 +141,11 @@ where
             // against the negotiated one. No hello means the legacy
             // default, exactly as before.
             let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+            let mut capabilities: Vec<String> = Vec::new();
             if peek_hello(&frame).is_some() {
-                expected_version = negotiate_hello(&outbound, &frame).await?;
+                let outcome = negotiate_hello(&outbound, &frame).await?;
+                expected_version = outcome.version;
+                capabilities = outcome.capabilities;
                 frame = next_frame(
                     &mut reader,
                     &mut admission_decoder,
@@ -149,11 +154,23 @@ where
                 )
                 .await?;
             }
-            admit(&auth, &frame, &outbound, &data_dir, "tcp", expected_version).await
+            admit(&auth, &frame, &outbound, &data_dir, "tcp", expected_version)
+                .await
+                .map(|identity| (identity, expected_version, capabilities))
         };
-        remote_identity = tokio::time::timeout(auth_timeout, admission)
+        let admitted = tokio::time::timeout(auth_timeout, admission)
             .await
             .unwrap_or(None);
+        let (remote_identity, version, capabilities) = match admitted {
+            Some((identity, version, capabilities)) => (Some(identity), version, capabilities),
+            None => (
+                None,
+                openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+                Vec::new(),
+            ),
+        };
+        negotiated_version = version;
+        negotiated_capabilities = capabilities;
         if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
@@ -212,7 +229,11 @@ where
             let mut refused = false;
             while peek_hello(&frame).is_some() {
                 match negotiate_hello(&outbound, &frame).await {
-                    Some(chosen) => expected_version = chosen,
+                    Some(outcome) => {
+                        expected_version = outcome.version;
+                        negotiated_version = outcome.version;
+                        negotiated_capabilities = outcome.capabilities;
+                    }
                     None => {
                         refused = true;
                         break;
@@ -330,7 +351,9 @@ where
     if let Some(frame) = first_frame {
         let subscribed = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
             .ok()
-            .filter(|request| request.action == EXECUTOR_SUBSCRIBE)
+            .filter(|request| {
+                request.action == EXECUTOR_SUBSCRIBE && request.version == negotiated_version
+            })
             .and_then(|request| {
                 let origin = request.payload.get("originId")?.as_str()?.to_owned();
                 (!origin.is_empty() && origin.len() <= 64 && origin.is_ascii())
@@ -419,6 +442,9 @@ where
             // cannot happen for a Value payload) leaves no slot behind
             // (and a just-minted enrollment is rolled back below).
             let mut ack_payload = serde_json::json!({ "subscribed": true });
+            if !negotiated_capabilities.is_empty() {
+                ack_payload["capabilities"] = serde_json::json!(negotiated_capabilities);
+            }
             if let Some(credential) = &enrolled_credential {
                 ack_payload["originCredential"] = serde_json::json!(credential);
             }
@@ -503,6 +529,9 @@ where
                         // Only job frames belong to the pump; anything
                         // else is not this connection's business.
                         if let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame) {
+                            if request.version != negotiated_version {
+                                continue;
+                            }
                             match request.action.as_str() {
                                 JOB_RESULT => {
                                     if let Ok(result) = serde_json::from_value::<JobResult>(Value::Object(request.payload)) {

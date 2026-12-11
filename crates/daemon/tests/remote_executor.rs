@@ -719,14 +719,33 @@ async fn hello_disjoint_ranges_refuse_with_the_update_sentence() {
         "disjoint hello refuses with the update sentence: {refused}"
     );
     assert!(
-        refused.contains("update"),
-        "the sentence names the way out: {refused}"
+        refused.contains("Update the daemon"),
+        "an executor ahead of the daemon is sent to update the daemon: {refused}"
     );
 
     use tokio::io::AsyncReadExt;
     let mut probe = [0u8; 8];
     let read = stream.read(&mut probe).await.unwrap_or(0);
     assert_eq!(read, 0, "the refused hello closes the connection");
+
+    stop(&host, served).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn hello_below_range_refuses_toward_updating_the_executor() {
+    let data_dir = temp_data_dir("remote-hello-below");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let refused = exchange(
+        &mut stream,
+        r#"{"version":0,"id":"hello1","action":"executor.hello","protocolMin":0,"protocolMax":1,"executorVersion":"0.0.1","capabilities":[]}"#,
+    )
+    .await;
+    assert!(
+        refused.contains("openbutler executor update"),
+        "an executor behind the daemon is sent to update itself: {refused}"
+    );
 
     stop(&host, served).await;
     let _ = std::fs::remove_dir_all(&data_dir);

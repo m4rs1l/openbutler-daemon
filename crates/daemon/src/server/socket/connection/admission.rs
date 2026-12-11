@@ -81,10 +81,18 @@ pub(super) fn peek_hello(frame: &[u8]) -> Option<(String, HelloRequest)> {
     Some((id, hello))
 }
 
+/// One successful negotiation: the wire version both sides speak
+/// for this connection, and the capabilities the executor declared.
+pub(super) struct HelloOutcome {
+    pub(super) version: u32,
+    pub(super) capabilities: Vec<String>,
+}
+
 /// Answers one hello: the chosen common version on success, the
-/// fixed refusal sentence when no version overlaps. `None` means the
-/// connection closes without admission.
-pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option<u32> {
+/// direction-named refusal sentence when no version overlaps —
+/// the executor is told to update itself only when it is the stale
+/// side. `None` means the connection closes without admission.
+pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option<HelloOutcome> {
     let (id, hello) = peek_hello(frame)?;
     let chosen = select_common_version(
         hello.protocol_min,
@@ -93,21 +101,25 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
         crate::executor::PROTOCOL_MAX,
     );
     match chosen {
-        Some(chosen) => {
+        Some(version) => {
             reply(
                 outbound,
-                dispatch::envelope_success(&id, serde_json::json!({ "chosenVersion": chosen })),
+                dispatch::envelope_success(&id, serde_json::json!({ "chosenVersion": version })),
             )
             .await
             .ok()?;
-            Some(chosen)
+            Some(HelloOutcome {
+                version,
+                capabilities: hello.capabilities,
+            })
         }
         None => {
-            let _ = reply(
-                outbound,
-                dispatch::envelope_failure(&id, crate::executor::HELLO_REFUSED_SENTENCE),
-            )
-            .await;
+            let sentence = if hello.protocol_min > crate::executor::PROTOCOL_MAX {
+                crate::executor::HELLO_REFUSED_DAEMON_STALE
+            } else {
+                crate::executor::HELLO_REFUSED_EXECUTOR_STALE
+            };
+            let _ = reply(outbound, dispatch::envelope_failure(&id, sentence)).await;
             None
         }
     }

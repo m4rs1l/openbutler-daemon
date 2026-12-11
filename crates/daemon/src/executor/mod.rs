@@ -24,10 +24,13 @@ pub mod update;
 /// time and reused verbatim when a classify probe dies mid-flight.
 pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace is offline: start its executor with openbutler executor start.";
 
-/// No wire version survived hello negotiation (packaging spec
-/// section 7): the sentence names both ways out, because the fix
-/// may belong to either side.
-pub const HELLO_REFUSED_SENTENCE: &str = "No common executor protocol version. Update the executor (openbutler executor update) or the daemon, then reconnect.";
+/// No common wire version at hello because the executor is behind
+/// (packaging spec section 7): the sentence names its fix.
+pub const HELLO_REFUSED_EXECUTOR_STALE: &str = "No common executor protocol version. Update the executor (openbutler executor update), then reconnect.";
+/// No common wire version at hello because the daemon is behind:
+/// updating the executor can never fix this direction.
+pub const HELLO_REFUSED_DAEMON_STALE: &str =
+    "No common executor protocol version. Update the daemon, then reconnect.";
 
 /// The wire versions this daemon speaks on the executor door. The
 /// executor negotiates against this range at hello; widening it is
