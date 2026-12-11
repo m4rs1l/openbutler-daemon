@@ -28,23 +28,11 @@ pub mod prompt;
 mod question;
 pub mod queue;
 mod retry;
+mod review;
 pub mod skills;
 
 pub use door::TurnExecutor;
 pub use queue::QueueAction;
-
-/// Every review call gets its own id: two reviews in one turn - a step and a
-/// single call - would otherwise share one route, and an answer could land on
-/// the wrong request.
-static REVIEW_SEQUENCE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
-
-/// The id of one review call.
-fn review_id(session: &str) -> String {
-    format!(
-        "{session}-rv{}",
-        REVIEW_SEQUENCE.fetch_add(1, Ordering::SeqCst)
-    )
-}
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -69,7 +57,7 @@ use crate::state::{self, SaveOutcome, SessionRecord, StateError, save_session_wi
 use crate::tool_runtime::catalog::native_definition;
 use crate::tool_runtime::format::format_tool_result;
 use crate::tool_runtime::pipeline::{
-    ApprovalOutcome, AskFuture, AskPort, GateDecision, GateReason, ToolCallContext, assess,
+    ApprovalOutcome, AskFuture, AskPort, GateDecision, GateReason, ToolCallContext,
     proposal_failure, run_tool_call, stop_result, stopped_result,
 };
 use entry::{
@@ -157,7 +145,7 @@ pub enum TurnError {
     Json(#[from] serde_json::Error),
 }
 
-struct SessionState {
+pub(crate) struct SessionState {
     record: SessionRecord,
     /// Last persisted record used to merge concurrent disk changes on save.
     baseline: SessionRecord,
@@ -259,7 +247,7 @@ struct DrainResult {
 }
 
 /// A model-requested tool call awaiting host execution.
-struct CollectedCall {
+pub(crate) struct CollectedCall {
     call_id: String,
     name: String,
     arguments: Value,
@@ -967,281 +955,6 @@ impl TurnRunner {
         Ok(TurnReport { turn_id, outcome })
     }
 
-    /// One review per step: every call the prover cannot vouch for is judged in
-    /// a single request, so the reviewer reads the step as one intent and the
-    /// host pays for one decision instead of one per call.
-    ///
-    /// A single such call keeps the cheaper one-call prompt, and anything this
-    /// pass cannot judge leaves `None` for the loop's per-call path.
-    async fn review_step(
-        &self,
-        request: &TurnRequest,
-        state: &SessionState,
-        calls: &[CollectedCall],
-        workspace: &Path,
-    ) -> Vec<Option<crate::auto_review::reviewer::Answer>> {
-        let mut answers: Vec<Option<crate::auto_review::reviewer::Answer>> =
-            vec![None; calls.len()];
-        let Some(host) = self.host.upgrade() else {
-            return answers;
-        };
-        // Abort means abort: a stopped run asks nobody, so no review is spent.
-        if self.stop.load(Ordering::SeqCst) {
-            return answers;
-        }
-        let mut pending: Vec<(
-            usize,
-            crate::tool_runtime::pipeline::ToolDefinition,
-            ToolCallContext,
-            String,
-        )> = Vec::new();
-        for (index, call) in calls.iter().enumerate() {
-            let Some(definition) =
-                native_definition(&call.name, workspace, request.command_shell.as_deref())
-            else {
-                continue;
-            };
-            let Ok((workspace_host, owner, origin, local_ok)) = self.workspace_binding() else {
-                // Fail closed: a bound session whose record cannot be
-                // read gets no auto-review probe on a guessed host.
-                continue;
-            };
-            let Ok(context) = ToolCallContext::with_ask(
-                call.arguments.clone(),
-                request.approval_mode,
-                workspace.to_path_buf(),
-                workspace_host,
-                crate::config::session_scratch_root(&owner, &self.session_id),
-                self.data_root.clone(),
-                self.session_id.clone(),
-                request.command_shell.clone(),
-                Some(Arc::new(self.ask_channel())),
-            ) else {
-                continue;
-            };
-            let context = context.with_stop(Some(Arc::clone(&self.stop)));
-            let context = context
-                .with_account(owner.clone())
-                .with_sessions_unrestricted(account_is_unrestricted(&self.data_root, &owner))
-                .with_origin(origin)
-                .with_local_ok(local_ok);
-            let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
-                continue;
-            };
-            if gate_reason != GateReason::ManualReview {
-                continue;
-            }
-            let fingerprint = crate::auto_review::approvals::fingerprint(
-                definition.name,
-                &context.input,
-                &context.workspace_root.display().to_string(),
-            );
-            // The loop lifts a waiting marker exactly once; a call carrying one
-            // is not reviewed again here.
-            if crate::auto_review::approvals::has_approval(
-                &self.data_root,
-                &fingerprint,
-                &context.account_id,
-            ) {
-                continue;
-            }
-            if let Some(answer) = host.review_cache().get(&context.account_id, &fingerprint) {
-                answers[index] = Some(answer);
-                continue;
-            }
-            pending.push((index, definition, context, fingerprint));
-        }
-        if pending.is_empty() {
-            return answers;
-        }
-        if pending.len() == 1 {
-            // A one-element vector cannot fail here, and the crate forbids
-            // expect: the shape carries the same guarantee.
-            let popped = pending.pop();
-            let (index, definition, context, fingerprint) = match popped {
-                Some(item) => item,
-                None => return answers,
-            };
-            answers[index] = self
-                .review_action(request, state, &definition, &context, &fingerprint)
-                .await;
-            return answers;
-        }
-        // The stop may have landed while the contexts were built.
-        if self.stop.load(Ordering::SeqCst) {
-            return answers;
-        }
-        let step = self
-            .review_step_call(request, state, &pending, "review")
-            .await;
-        if let Some(step) = step {
-            for ((index, _, context, fingerprint), answer) in pending.iter().zip(step) {
-                host.review_cache()
-                    .put(&context.account_id, fingerprint, answer.clone());
-                answers[*index] = Some(answer);
-            }
-        }
-        answers
-    }
-
-    /// The one request a multi-call step spends: settings pick the model and
-    /// the budget, the door answers one decision per call.
-    async fn review_step_call(
-        &self,
-        request: &TurnRequest,
-        state: &SessionState,
-        pending: &[(
-            usize,
-            crate::tool_runtime::pipeline::ToolDefinition,
-            ToolCallContext,
-            String,
-        )],
-        role: &str,
-    ) -> Option<Vec<crate::auto_review::reviewer::Answer>> {
-        let host = self.host.upgrade()?;
-        let (model, timeout) = {
-            let guard = host.settings();
-            let loaded = guard.as_ref()?;
-            let choice = crate::default_model::resolve_role_model(
-                &loaded.store,
-                host.catalog().as_deref(),
-                &[],
-                role,
-            );
-            let model = match choice {
-                Some(choice) if choice.provider_id == request.provider_key => choice.model_id,
-                _ => request.model.clone(),
-            };
-            let timeout = loaded
-                .store
-                .auto_review_timeout_seconds
-                .unwrap_or(30)
-                .clamp(5, 600);
-            (model, Duration::from_secs(timeout))
-        };
-        let transcript = crate::auto_review::reviewer::transcript(&state.record.conversation);
-        let gap = transcript["dropped"].as_u64().unwrap_or(0) > 0;
-        let entries: Vec<Value> = pending
-            .iter()
-            .enumerate()
-            .map(|(position, (_, definition, context, _))| {
-                let effect: Value =
-                    serde_json::from_str(definition.effect_json).unwrap_or(Value::Null);
-                crate::auto_review::reviewer::call_entry(
-                    position,
-                    definition.name,
-                    &context.input,
-                    &effect,
-                    &context.workspace_root.display().to_string(),
-                )
-            })
-            .collect();
-        let document = crate::auto_review::reviewer::step_document(entries, gap, transcript);
-        let count = pending.len();
-        let call = crate::auto_review::request::step_call(
-            crate::auto_review::request::ReviewCall {
-                id: review_id(&self.session_id),
-                provider: openbutler_protocol::sidecar::SidecarProvider {
-                    key: request.provider_key.clone(),
-                    url: request.provider_url.clone(),
-                    api_key: request.provider_api_key.clone(),
-                },
-                model,
-                messages: json!([{ "role": "user", "content": document.to_string() }]),
-                max_output_tokens: Some((256 * count as u64).min(2048)),
-            },
-            count,
-        );
-        Some(
-            crate::auto_review::reviewer::ask_step(
-                &self.door,
-                call,
-                timeout,
-                count,
-                Some(self.stop_watch.subscribe()),
-                gap,
-            )
-            .await,
-        )
-    }
-
-    /// auto-review's judge: one structured decision before the owner is asked.
-    ///
-    /// `None` means "ask the owner" - no reviewer configured, a door that will
-    /// not take the call, a timeout, or an answer that chose to escalate. The
-    /// review rides the turn's own provider because that key is already in
-    /// hand; a `review` role bound to another provider falls back to the turn's
-    /// model (divergence recorded in the CHANGELOG).
-    async fn review_action(
-        &self,
-        request: &TurnRequest,
-        state: &SessionState,
-        definition: &crate::tool_runtime::pipeline::ToolDefinition,
-        context: &ToolCallContext,
-        fingerprint: &str,
-    ) -> Option<crate::auto_review::reviewer::Answer> {
-        let host = self.host.upgrade()?;
-        // The same call, asked twice by the same account, is answered
-        // once: only an identical fingerprint under the same owner is
-        // reused, and an escalation is never cached.
-        if let Some(answer) = host.review_cache().get(&context.account_id, fingerprint) {
-            return Some(answer);
-        }
-        let (model, timeout) = {
-            let guard = host.settings();
-            let loaded = guard.as_ref()?;
-            let choice = crate::default_model::resolve_role_model(
-                &loaded.store,
-                host.catalog().as_deref(),
-                &[],
-                "review",
-            );
-            let model = match choice {
-                Some(choice) if choice.provider_id == request.provider_key => choice.model_id,
-                _ => request.model.clone(),
-            };
-            let timeout = loaded
-                .store
-                .auto_review_timeout_seconds
-                .unwrap_or(30)
-                .clamp(5, 600);
-            (model, std::time::Duration::from_secs(timeout))
-        };
-        let effect: Value = serde_json::from_str(definition.effect_json).unwrap_or(Value::Null);
-        let transcript = crate::auto_review::reviewer::transcript(&state.record.conversation);
-        let gap = transcript["dropped"].as_u64().unwrap_or(0) > 0;
-        let document = crate::auto_review::reviewer::document(
-            definition.name,
-            &context.input,
-            &effect,
-            &context.workspace_root.display().to_string(),
-            gap,
-            transcript,
-        );
-        let call = crate::auto_review::request::call(crate::auto_review::request::ReviewCall {
-            id: review_id(&context.session_id),
-            provider: openbutler_protocol::sidecar::SidecarProvider {
-                key: request.provider_key.clone(),
-                url: request.provider_url.clone(),
-                api_key: request.provider_api_key.clone(),
-            },
-            model,
-            messages: serde_json::json!([{ "role": "user", "content": document.to_string() }]),
-            max_output_tokens: Some(256),
-        });
-        let answer = crate::auto_review::reviewer::ask(
-            &self.door,
-            call,
-            timeout,
-            Some(self.stop_watch.subscribe()),
-            gap,
-        )
-        .await;
-        host.review_cache()
-            .put(&context.account_id, fingerprint, answer.clone());
-        Some(answer)
-    }
-
     /// Drains one door stream into the transcript: the step's outcome,
     /// its streamed reply, and the tool calls collected for the host to
     /// execute between steps.
@@ -1686,7 +1399,7 @@ impl Drop for BusyGuard<'_> {
 
 #[cfg(test)]
 mod review_id_tests {
-    use super::review_id;
+    use super::review::review_id;
 
     #[test]
     fn every_review_call_gets_its_own_id() {
