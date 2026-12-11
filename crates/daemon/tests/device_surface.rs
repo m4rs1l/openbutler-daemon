@@ -98,7 +98,7 @@ fn device_list_shows_only_this_accounts_rows_with_the_current_marker() {
     let stamp = now_ms();
     let store = SessionStore::new(&dir);
     let mine = store
-        .mint("usr-MEMBER0001", "ZXSMIND", stamp)
+        .mint("usr-MEMBER0001", "laptop", stamp)
         .expect("my session");
     let theirs = store
         .mint(&admin.id, "MACBOOK", stamp + 1_000)
@@ -118,7 +118,7 @@ fn device_list_shows_only_this_accounts_rows_with_the_current_marker() {
     let rows = result["sessions"].as_array().expect("sessions array");
     assert_eq!(rows.len(), 1, "only this account's rows: {rows:?}");
     assert_eq!(rows[0]["id"], mine.id.as_str());
-    assert_eq!(rows[0]["device"], "ZXSMIND");
+    assert_eq!(rows[0]["device"], "laptop");
     assert_eq!(rows[0]["current"], true);
     assert_iso(&rows[0]["createdAt"]);
     assert_iso(&rows[0]["lastSeenAt"]);
@@ -132,7 +132,7 @@ fn device_list_shows_only_this_accounts_rows_with_the_current_marker() {
         .collect();
     assert_eq!(lines[0], "sessions:  1");
     assert!(
-        lines[1].starts_with(&format!("  {} (ZXSMIND) — since ", mine.id)),
+        lines[1].starts_with(&format!("  {} (laptop) — since ", mine.id)),
         "the row names this session: {}",
         lines[1]
     );

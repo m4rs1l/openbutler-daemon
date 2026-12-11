@@ -8,7 +8,6 @@
 
 pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
-use crate::sandbox::InstallShape;
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
@@ -23,13 +22,18 @@ pub use remote::RemoteExecutorBackend;
 /// `catalog::sidecar_tool`, the same way the timeout field is — a tool
 /// that declares its own `host` is refused there.
 ///
-/// The enum follows the install shape (spec: the install chooses the
-/// backend): only a docker install ever offers `container`, so a
-/// native or approval-gated install never shows an option it cannot
-/// honour — no runtime fallback, no usage-time surprise.
+/// The enum follows the feature setting (spec: the install chooses the
+/// backend, resolved live): only with the agent computer on does the
+/// schema offer `container`, so a call never asks for a computer that
+/// does not exist — no runtime fallback, no usage-time surprise.
 pub fn host_property() -> serde_json::Value {
-    let has_container =
-        InstallShape::read(&crate::config::data_dir()).is_some_and(|shape| shape.has_container());
+    host_property_in(&crate::config::data_dir())
+}
+
+/// [`host_property`] over an explicit data directory (the tests drive
+/// the setting without touching the machine's own).
+pub fn host_property_in(data_dir: &std::path::Path) -> serde_json::Value {
+    let has_container = crate::sandbox::lifecycle::agent_computer_on(data_dir);
     let hosts: &[&str] = if has_container {
         &["client", "container"]
     } else {
@@ -176,10 +180,9 @@ pub fn resolve(host: ExecutionHost) -> Result<Box<dyn ToolBackend>, ExecutionErr
 }
 
 /// [`resolve`] with the call's account: the container backend names the
-/// account's own sandbox. The install shape decides - only a docker
-/// install carries a container boundary, so a native or approval
-/// install answers the fixed refusal instead of probing docker at call
-/// time.
+/// account's own sandbox. The feature setting decides - only with the
+/// agent computer on does a container boundary exist here, so off
+/// answers the fixed refusal instead of probing docker at call time.
 pub fn resolve_for(
     host: ExecutionHost,
     account_id: &str,
@@ -197,8 +200,7 @@ pub fn resolve_for_in(
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
         ExecutionHost::Container => {
-            let has_container =
-                InstallShape::read(data_dir).is_some_and(|shape| shape.has_container());
+            let has_container = crate::sandbox::lifecycle::agent_computer_on(data_dir);
             if !has_container || account_id.is_empty() {
                 return Err(ExecutionError::BackendUnavailable(host));
             }
@@ -250,21 +252,25 @@ mod tests {
 
     #[test]
     fn resolve_for_with_an_account_hands_out_the_container_backend() {
-        // The shape marker drives the decision: a docker shape in a
-        // throwaway data dir hands out the backend; any other shape
-        // refuses (pinned below).
+        // The feature setting drives the decision: agentSandbox on in a
+        // throwaway data dir hands out the backend; off refuses (pinned
+        // below).
         let dir = std::env::temp_dir().join(format!("ob-shape-resolve-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::sandbox::InstallShape::DOCKER.write(&dir).unwrap();
+        std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").unwrap();
         let backend =
-            resolve_for_in(ExecutionHost::Container, "alice", &dir).expect("docker shape resolves");
+            resolve_for_in(ExecutionHost::Container, "alice", &dir).expect("feature on resolves");
         assert_eq!(backend.host(), ExecutionHost::Container);
 
-        crate::sandbox::InstallShape::NATIVE.write(&dir).unwrap();
+        std::fs::write(
+            dir.join("settings.yaml"),
+            "daemon:\n  agentSandbox: false\n",
+        )
+        .unwrap();
         let error = resolve_for_in(ExecutionHost::Container, "alice", &dir)
             .err()
-            .expect("a native shape refuses");
+            .expect("feature off refuses");
         assert_eq!(
             error.to_string(),
             "The container execution backend is not available on this host yet."

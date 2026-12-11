@@ -16,7 +16,6 @@ pub mod default_model;
 pub mod dispatch;
 pub mod executor;
 pub mod id;
-pub mod indexing;
 pub mod keys;
 pub mod ledger;
 pub mod listen_target;
@@ -43,4 +42,5 @@ pub mod tools;
 pub mod update;
 pub mod workspace_warning;
 
+pub use store::index;
 pub use store::workspaces::{WorkspaceRecord, WorkspaceStore};

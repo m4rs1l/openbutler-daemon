@@ -1,0 +1,317 @@
+//! The sandbox spec: container naming, labels, mounts, and the fail-closed
+//! validation every create payload passes before it may reach the Docker
+//! socket (spec: "Docker isolation rules", "Docker socket — the control
+//! plane holds it").
+//!
+//! Everything here is pure. The control plane calls [`validate_create`]
+//! and refuses on the first violated rule; the daemon never imports a
+//! socket path, it only builds requests from these constructors.
+
+pub mod client;
+pub mod lifecycle;
+pub mod native;
+pub mod transport;
+pub use transport::{DockerTransport, UNAVAILABLE};
+
+use std::path::{Path, PathBuf};
+
+/// The container path every account's workspace is mounted at.
+/// Where the account's root appears inside the container: the
+/// `openbutler` user's own home, so the agent's workspace is its home
+/// directory (a bare `cd` lands on the root) and the user owns the
+/// path without any permission carve-outs.
+pub const WORKSPACE_TARGET: &str = "/home/openbutler";
+
+/// A mount: where the host tree appears inside the container.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Mount {
+    pub source: PathBuf,
+    pub target: String,
+    pub readonly: bool,
+}
+
+/// Network policy for a create: off unless an allowlist is configured.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub enum NetworkPolicy {
+    Disabled,
+    Allowlist(Vec<String>),
+}
+
+/// The exact shape the control plane accepts for `sandbox create`.
+/// Unknown fields never decode: the request type is the allowlist.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct CreateRequest {
+    pub name: String,
+    pub labels: Vec<(String, String)>,
+    pub mounts: Vec<Mount>,
+    pub privileged: bool,
+    pub network: NetworkPolicy,
+}
+
+/// The account id alphabet: letters, digits, underscore and dash, 1-64.
+/// Anything else (path separators, dots, spaces, shell metacharacters)
+/// never becomes part of a name or a path.
+fn is_account_id(account_id: &str) -> bool {
+    !account_id.is_empty()
+        && account_id.len() <= 64
+        && account_id
+            .chars()
+            .all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, '_' | '-'))
+}
+
+fn refuse(reason: &str) -> Result<(), String> {
+    Err(format!("Sandbox create refused: {reason}"))
+}
+
+/// The deterministic container name for one account.
+///
+/// Panics on an invalid account id: callers resolve the id from the
+/// authenticated account record, so an invalid id is a programming
+/// error, not user input. The validation tests pin the alphabet.
+pub fn container_name(account_id: &str) -> String {
+    assert!(
+        is_account_id(account_id),
+        "account id `{account_id}` is outside the sandbox alphabet"
+    );
+    format!("openbutler-sandbox-{account_id}")
+}
+
+/// The ownership labels a container carries (create filters and inspect
+/// checks read them back).
+pub fn labels(account_id: &str) -> Vec<(String, String)> {
+    assert!(
+        is_account_id(account_id),
+        "account id `{account_id}` is outside the sandbox alphabet"
+    );
+    vec![("openbutler.account".to_owned(), account_id.to_owned())]
+}
+
+/// The one mount for an account: its sandbox tree appears at
+/// `sandbox_root/<account>` inside the container as `/workspace`.
+pub fn mount_for(account_id: &str, sandbox_root: &Path) -> (PathBuf, String) {
+    assert!(
+        is_account_id(account_id),
+        "account id `{account_id}` is outside the sandbox alphabet"
+    );
+    // The account's root, not the account directory: the tree holds
+    // exactly `root/`, and below it only the agent's own folders live
+    // (`root/proje1/...`) - the mount shows the root itself.
+    (
+        sandbox_root.join(account_id).join("root"),
+        WORKSPACE_TARGET.to_owned(),
+    )
+}
+
+/// True when `path` is inside `root` after a lexical normalisation that
+/// collapses `.` and `..` (no filesystem access: this is a predicate
+/// over the payload, and the real boundary is the container itself).
+fn lexical_inside(path: &Path, root: &Path) -> bool {
+    let normalise = |value: &Path| -> PathBuf {
+        let mut parts: Vec<std::ffi::OsString> = Vec::new();
+        for component in value.components() {
+            match component {
+                std::path::Component::ParentDir => {
+                    parts.pop();
+                }
+                std::path::Component::CurDir => {}
+                other => parts.push(other.as_os_str().to_owned()),
+            }
+        }
+        parts.iter().collect()
+    };
+    let path = normalise(path);
+    let root = normalise(root);
+    path.starts_with(&root)
+}
+
+/// The transport the control plane drives after validation. Task 3 ships
+/// the docker implementation; the seam exists so validation and the
+/// action's framing are testable without a socket. Futures are boxed so
+/// the trait stays object-safe behind `&dyn`.
+pub trait SandboxTransport: Send + Sync {
+    fn create<'a>(
+        &'a self,
+        request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn start<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn stop<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    fn inspect<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>;
+    /// Removes the container (the account was removed: its container
+    /// dies with it). A missing container is success - removal is
+    /// idempotent.
+    fn remove<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    /// Runs one argv inside the running container and answers with its
+    /// stdout, stderr and exit code (the shell path of `host=container`).
+    fn exec<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+        working_dir: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>;
+}
+
+/// What one exec answered: the three fields the shell tool reports.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ExecOutput {
+    pub stdout: String,
+    pub stderr: String,
+    pub exit_code: i64,
+}
+
+/// A transport that always answers the fixed unavailable sentence: the
+/// default until the docker implementation lands (Task 3), so a valid
+/// request never half-runs.
+pub struct UnavailableTransport;
+
+impl SandboxTransport for UnavailableTransport {
+    fn create<'a>(
+        &'a self,
+        _request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn start<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn stop<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn inspect<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn remove<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    fn exec<'a>(
+        &'a self,
+        _name: &'a str,
+        _command: &'a [String],
+        _working_dir: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
+    {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+}
+
+/// The fixed copy every unavailable answer carries.
+const UNAVAILABLE_TEXT: &str = "The container execution backend is not available on this host yet.";
+
+/// The container name a lifecycle op may name: exactly the shape
+/// `container_name` produces, so an op can never address a foreign
+/// container.
+pub fn validate_container_name(name: &str) -> Result<(), String> {
+    let Some(account) = name.strip_prefix("openbutler-sandbox-") else {
+        return refuse("name is not a sandbox container");
+    };
+    if !is_account_id(account) {
+        return refuse("account id outside the sandbox alphabet");
+    }
+    Ok(())
+}
+
+/// The fail-closed validation the control plane runs before any docker
+/// call. Every refusal starts with the fixed prefix.
+pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), String> {
+    if request.privileged {
+        return refuse("privileged mode is never granted");
+    }
+    if request.name
+        != request
+            .labels
+            .iter()
+            .find(|(key, _)| key == "openbutler.account")
+            .map(|(_, account)| container_name(account))
+            .unwrap_or_default()
+    {
+        return refuse("name does not match the account label");
+    }
+    for (key, _) in &request.labels {
+        if !key.starts_with("openbutler.") {
+            return refuse("only openbutler.* labels are accepted");
+        }
+    }
+    if request.mounts.is_empty() {
+        return refuse("a container without its workspace is refused");
+    }
+    let account = request
+        .labels
+        .iter()
+        .find(|(key, _)| key == "openbutler.account")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_default();
+    let sandbox_root = request
+        .mounts
+        .first()
+        .map(|mount| {
+            // The mount is the account's root:
+            // <sandbox-root>/<account>/root - the sandbox root sits
+            // two levels up.
+            mount
+                .source
+                .parent()
+                .and_then(Path::parent)
+                .map(Path::to_path_buf)
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    if !is_account_id(account) {
+        return refuse("the account label is outside the sandbox alphabet");
+    }
+    for mount in &request.mounts {
+        if mount.target != WORKSPACE_TARGET {
+            return refuse("only the workspace target may be mounted");
+        }
+        if !lexical_inside(&mount.source, &sandbox_root) {
+            return refuse("a mount source lies outside the sandbox prefix");
+        }
+        if lexical_inside(&mount.source, state_dir) {
+            return refuse("the state directory never mounts");
+        }
+        let expected = sandbox_root.join(account).join("root");
+        if mount.source != expected {
+            return refuse("a mount source is not this account's sandbox tree");
+        }
+    }
+    match &request.network {
+        NetworkPolicy::Disabled => {}
+        NetworkPolicy::Allowlist(domains) if domains.is_empty() => {
+            return refuse("an enabled network needs at least one domain");
+        }
+        NetworkPolicy::Allowlist(domains) => {
+            for domain in domains {
+                if domain.is_empty() || domain.contains(char::is_whitespace) {
+                    return refuse("allowlist domains must be non-empty names");
+                }
+            }
+        }
+    }
+    Ok(())
+}

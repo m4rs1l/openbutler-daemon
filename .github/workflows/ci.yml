@@ -99,6 +99,16 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo build --release
 
+  sizes:
+    name: file-size ratchet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      # The modular restructure's ratchet (scripts/check_sizes.py):
+      # no source file over 800 lines may land unallowlisted, and
+      # allowlisted files may only shrink.
+      - run: python3 scripts/check_sizes.py
+
   deny:
     name: supply chain
     runs-on: ubuntu-latest

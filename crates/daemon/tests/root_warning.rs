@@ -50,32 +50,27 @@ fn a_trailing_slash_is_the_same_root() {
     assert!(needs_root_warning(Path::new("/\\")));
 }
 
-/// The cold-start rule's observable half: on a docker install the
+/// The cold-start rule's observable half: with the feature on the
 /// account's tree exists the moment the account does (created before
-/// the container call, so the mount source is ready), and every other
-/// shape is a no-op that never touches the disk.
+/// the container call, so the mount source is ready), and with the
+/// feature off nothing touches the disk.
 #[test]
 fn the_account_tree_exists_at_account_creation() {
-    use openbutler_daemon::sandbox::InstallShape;
     use openbutler_daemon::sandbox::lifecycle::{account_root, account_tree, ensure_account};
 
     let dir = std::env::temp_dir().join(format!("ob-lifecycle-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).expect("temp dir");
 
-    // Without a docker marker nothing is created (native/approval are
-    // no-ops): the disk stays untouched.
-    ensure_account(&dir, "usr-test0001").expect("no-op shape");
-    assert!(
-        !account_tree(&dir).exists(),
-        "a non-docker install creates no tree"
-    );
+    // Feature off: nothing is created, the disk stays untouched.
+    ensure_account(&dir, "usr-test0001", false).expect("feature off");
+    assert!(!account_tree(&dir).exists(), "feature off creates no tree");
 
-    // With the docker marker the tree (and the agent's root inside it)
-    // exists before any container answers - cold start belongs to
-    // account creation.
-    InstallShape::DOCKER.write(&dir).expect("marker");
-    let result = ensure_account(&dir, "usr-test0001");
+    // Feature on: the tree (and the agent's root inside it) exists
+    // before any container answers - cold start belongs to account
+    // creation.
+    std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").expect("settings");
+    let result = ensure_account(&dir, "usr-test0001", true);
     let tree = account_tree(&dir).join("usr-test0001");
     assert!(
         account_root(&tree).is_dir(),

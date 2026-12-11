@@ -5,6 +5,8 @@
 //! owns what a document may say, `load` is the only reader of the two
 //! files, `save` is the only writer.
 
+pub mod agent_computer;
+pub mod backup_schedule;
 pub mod listen;
 mod load;
 pub mod mcp;
@@ -20,9 +22,9 @@ pub use load::{config_path, load_secrets, load_settings, settings_path};
 pub use remember::remember_provider_model;
 pub use save::{save_settings, save_settings_with_secrets};
 pub use schema::{
-    ApprovalMode, CustodianSettings, DaemonSettings, McpServerState, ProviderModelSpec,
-    ProviderSecrets, ProviderState, RoleBinding, SecretsStore, SettingsStore, TelegramSettings,
-    Theme, WorkerCaps, default_settings,
+    ApprovalMode, BackupScheduleSettings, CustodianSettings, DaemonSettings, McpServerState,
+    ProviderModelSpec, ProviderSecrets, ProviderState, RoleBinding, SecretsStore, SettingsStore,
+    TelegramSettings, Theme, WorkerCaps, default_settings,
 };
 
 /// A settings refusal. The message *is* the contract: closed schemas report

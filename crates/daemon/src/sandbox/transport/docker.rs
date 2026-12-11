@@ -1,0 +1,300 @@
+//! The inherent connection logic: endpoint walk and negotiation.
+
+use super::super::{CreateRequest, NetworkPolicy, UNAVAILABLE_TEXT};
+use super::DockerTransport;
+
+/// A refused connection (endpoint missing, access denied, dead port)
+/// is the honest unavailable sentence; anything else keeps its text.
+pub(super) fn unavailable(error: bollard::errors::Error) -> String {
+    let text = error.to_string();
+    if text.contains("No such file")
+        || text.contains("not found")
+        || text.contains("Cannot connect")
+        || text.contains("Access is denied")
+        || text.contains("The system cannot find the file")
+        || text.contains("client error (Connect)")
+        || text.contains("Connection refused")
+    {
+        UNAVAILABLE_TEXT.to_owned()
+    } else {
+        format!("Sandbox transport refused: {text}")
+    }
+}
+
+#[cfg(windows)]
+fn is_unavailable(message: &str) -> bool {
+    message == UNAVAILABLE_TEXT
+}
+
+#[cfg(windows)]
+fn pipe_hosts() -> Vec<String> {
+    if let Some(host) = std::env::var("DOCKER_HOST")
+        .ok()
+        .filter(|value| !value.is_empty())
+    {
+        return vec![host];
+    }
+    vec![
+        "npipe:////./pipe/docker_engine".to_owned(),
+        "npipe:////./pipe/dockerDesktopLinuxEngine".to_owned(),
+    ]
+}
+
+impl DockerTransport {
+    /// Connects to the platform's docker endpoint(s). The client is
+    /// lazy: the socket is dialled on the first call, so a missing
+    /// engine surfaces there and maps to [`UNAVAILABLE`]. Before it
+    /// returns, the engine's own API version is learned - the docker
+    /// CLI's negotiation - because bollard's default tracks the newest
+    /// release and outruns older engines ("client version1.57 is too
+    /// new" against a1.56 engine).
+    pub fn connect() -> Result<Self, String> {
+        let transport = Self::connect_raw()?;
+        // The exchange is async I/O and connect is called from inside
+        // the runtime, so it runs on its own thread with its own
+        // runtime - the same rule as the plane op. An engine that
+        // cannot answer /version keeps the client as built: the op
+        // itself reports the outage in the fixed words. A panicked
+        // negotiation (a dead unix socket can panic inside the
+        // connector) degrades the same way - the unnegotiated client
+        // answers unavailable on first use, never here.
+        let fallback = transport.clone();
+        let handle = std::thread::spawn(move || {
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()
+                .map_err(|error| format!("the docker negotiation runtime: {error}"))?;
+            runtime.block_on(async move { Ok(transport.negotiate().await) })
+        });
+        match handle.join() {
+            Ok(Ok(transport)) => Ok(transport),
+            Ok(Err(error)) => Err(error),
+            Err(_panic) => Ok(fallback),
+        }
+    }
+
+    /// The body of [`Self::connect`] before the version exchange.
+    fn connect_raw() -> Result<Self, String> {
+        #[cfg(unix)]
+        {
+            // Lazy like the Windows pipe constructor: bollard's unix
+            // constructors stat the socket eagerly, so a host without
+            // docker (CI runners, docker-less installs) would fail at
+            // resolve time - but the shape gate already decided, and
+            // "no engine" must surface on first use as the fixed
+            // sentence. Defer it: no client is built until an engine
+            // answers at call time.
+            match bollard::Docker::connect_with_unix_defaults() {
+                Ok(docker) => Ok(Self {
+                    docker: Some(docker),
+                    deferred: None,
+                }),
+                Err(error) => {
+                    let text = error.to_string();
+                    if text.contains("No such file")
+                        || text.contains("cannot find")
+                        || text.contains("not found")
+                    {
+                        Ok(Self {
+                            docker: None,
+                            deferred: Some(UNAVAILABLE_TEXT.to_owned()),
+                        })
+                    } else {
+                        Err(format!("Sandbox transport refused: {text}"))
+                    }
+                }
+            }
+        }
+        #[cfg(windows)]
+        {
+            let mut candidates = Vec::new();
+            let mut last = None;
+            for host in pipe_hosts() {
+                match bollard::Docker::connect_with_named_pipe(
+                    host.as_str(),
+                    // The engine's own default request timeout (bollard
+                    // keeps its constant private).
+                    120,
+                    bollard::API_DEFAULT_VERSION,
+                ) {
+                    Ok(docker) => candidates.push(docker),
+                    Err(error) => last = Some(error),
+                }
+            }
+            if candidates.is_empty() {
+                return Err(match last {
+                    Some(error) => {
+                        let text = error.to_string();
+                        if text.contains("cannot find") || text.contains("No such file") {
+                            UNAVAILABLE_TEXT.to_owned()
+                        } else {
+                            format!("Sandbox transport refused: {text}")
+                        }
+                    }
+                    None => UNAVAILABLE_TEXT.to_owned(),
+                });
+            }
+            Ok(Self { candidates })
+        }
+    }
+
+    /// Asks every endpoint which API version it speaks and keeps the
+    /// answer; a dead endpoint keeps the client as built.
+    #[cfg(windows)]
+    async fn negotiate(self) -> Self {
+        let mut negotiated = Vec::with_capacity(self.candidates.len());
+        for docker in self.candidates {
+            negotiated.push(docker.clone().negotiate_version().await.unwrap_or(docker));
+        }
+        Self {
+            candidates: negotiated,
+        }
+    }
+
+    /// The single-endpoint form of [`Self::negotiate`] (unix).
+    #[cfg(unix)]
+    async fn negotiate(self) -> Self {
+        match self.docker {
+            Some(docker) => Self {
+                docker: Some(docker.clone().negotiate_version().await.unwrap_or(docker)),
+                deferred: self.deferred,
+            },
+            None => self,
+        }
+    }
+
+    fn binds(request: &CreateRequest) -> Vec<String> {
+        request
+            .mounts
+            .iter()
+            .map(|mount| {
+                let flag = if mount.readonly { ":ro" } else { "" };
+                format!("{}:{}{}", mount.source.display(), mount.target, flag)
+            })
+            .collect()
+    }
+
+    /// The image every account's container runs: pulled on the first
+    /// create (a fresh install has no images) and cached by the
+    /// engine afterwards.
+    const IMAGE: &str = "debian:stable-slim";
+
+    /// The account's identity inside its own computer: the user every
+    /// agent command runs as, and the hostname the agent reports
+    /// (`openbutler@sandbox` is user@hostname).
+    const AGENT_USER: &str = "openbutler";
+    const SANDBOX_HOSTNAME: &str = "sandbox";
+
+    /// The one-time identity setup the first start runs as root: the
+    /// `openbutler` user (idempotent) and the ownership of the mounted
+    /// home. Script-shaped so one exec carries both steps.
+    pub(super) fn setup_script() -> String {
+        format!(
+            "id {user} >/dev/null 2>&1 || useradd -m {user}; \
+             chown {user}:{user} {target} 2>/dev/null || true",
+            user = Self::AGENT_USER,
+            target = super::super::WORKSPACE_TARGET,
+        )
+    }
+
+    /// The container body every account's box is built from: the
+    /// account's image, a PID1 that simply stays, and the identity the
+    /// agent reports.
+    pub(super) fn container_body(request: &CreateRequest) -> bollard::models::ContainerCreateBody {
+        let host_config = bollard::models::HostConfig {
+            binds: Some(Self::binds(request)),
+            privileged: Some(false),
+            ..Default::default()
+        };
+        bollard::models::ContainerCreateBody {
+            image: Some(Self::IMAGE.to_owned()),
+            // The box exists to be exec'd into: PID1 must simply
+            // stay (the image's own shell would exit at once with
+            // no terminal, and the container with it).
+            cmd: Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
+            hostname: Some(Self::SANDBOX_HOSTNAME.to_owned()),
+            labels: Some(
+                request
+                    .labels
+                    .iter()
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect(),
+            ),
+            network_disabled: Some(matches!(request.network, NetworkPolicy::Disabled)),
+            host_config: Some(host_config),
+            tty: Some(false),
+            ..Default::default()
+        }
+    }
+
+    /// The exec body every agent command runs under: attached streams,
+    /// the requested working directory, and the account's user - never
+    /// root inside the agent's own computer.
+    pub(super) fn exec_body(
+        command: &[String],
+        working_dir: Option<&str>,
+    ) -> bollard::models::ExecConfig {
+        bollard::models::ExecConfig {
+            attach_stdout: Some(true),
+            attach_stderr: Some(true),
+            cmd: Some(command.to_vec()),
+            working_dir: working_dir.map(str::to_owned),
+            user: Some(Self::AGENT_USER.to_owned()),
+            ..Default::default()
+        }
+    }
+
+    /// Asks the engine for [`Self::IMAGE`] and waits out the pull.
+    pub(super) async fn pull_image(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
+        let options = bollard::query_parameters::CreateImageOptionsBuilder::new()
+            .from_image(Self::IMAGE)
+            .build();
+        let mut stream = docker.create_image(Some(options), None, None);
+        while let Some(progress) = futures_util::StreamExt::next(&mut stream).await {
+            progress?;
+        }
+        Ok(())
+    }
+
+    /// Runs one docker operation across the endpoints until one of
+    /// them answers with something other than "unavailable". A real
+    /// refusal (validation passed, engine said no) stops the walk.
+    #[cfg(windows)]
+    pub(super) async fn first_answer<'a, F, Fut, T>(&'a self, mut call: F) -> Result<T, String>
+    where
+        F: FnMut(&'a bollard::Docker) -> Fut,
+        Fut: std::future::Future<Output = Result<T, bollard::errors::Error>> + 'a,
+    {
+        let mut last = None;
+        for docker in &self.candidates {
+            match call(docker).await {
+                Ok(value) => return Ok(value),
+                Err(error) => {
+                    let message = unavailable(error);
+                    if !is_unavailable(&message) {
+                        return Err(message);
+                    }
+                    last = Some(message);
+                }
+            }
+        }
+        Err(last.unwrap_or_else(|| UNAVAILABLE_TEXT.to_owned()))
+    }
+
+    /// The single-endpoint walk (unix): identity, kept so both
+    /// platforms share one call shape in the trait impl.
+    #[cfg(unix)]
+    pub(super) async fn first_answer<'a, F, Fut, T>(&'a self, mut call: F) -> Result<T, String>
+    where
+        F: FnMut(&'a bollard::Docker) -> Fut,
+        Fut: std::future::Future<Output = Result<T, bollard::errors::Error>> + 'a,
+    {
+        match &self.docker {
+            Some(docker) => call(docker).await.map_err(unavailable),
+            None => Err(self
+                .deferred
+                .clone()
+                .unwrap_or_else(|| UNAVAILABLE_TEXT.to_owned())),
+        }
+    }
+}

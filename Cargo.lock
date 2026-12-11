@@ -1377,6 +1377,7 @@ checksum = "2270074a3d26bcac93c1dc5d2845eb4c089e8d761ccf6e0ea266a16004640627"
 dependencies = [
  "apple-native-keyring-store",
  "keyring-core",
+ "linux-keyutils-keyring-store",
  "windows-native-keyring-store",
  "zbus-secret-service-keyring-store",
 ]
@@ -1425,6 +1426,26 @@ dependencies = [
  "cc",
  "pkg-config",
  "vcpkg",
+]
+
+[[package]]
+name = "linux-keyutils"
+version = "0.2.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c4d249d0a1e4ca042bc7e1689de82ce7b9756cbea5e75a079e5b3093932816d7"
+dependencies = [
+ "bitflags",
+ "libc",
+]
+
+[[package]]
+name = "linux-keyutils-keyring-store"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "39fbed79f71dc21eb21d3d07c0e908a3c58ff9a1fdbf5cf44230fb3deb6d994b"
+dependencies = [
+ "keyring-core",
+ "linux-keyutils",
 ]
 
 [[package]]
@@ -1772,7 +1793,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 
 [[package]]
 name = "openbutler-daemon"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "argon2",
  "axum",
@@ -1786,6 +1807,8 @@ dependencies = [
  "getrandom 0.4.3",
  "if-addrs",
  "keyring",
+ "keyring-core",
+ "linux-keyutils-keyring-store",
  "mxc-sdk",
  "notify",
  "openbutler-protocol",
@@ -1811,8 +1834,8 @@ dependencies = [
 
 [[package]]
 name = "openbutler-protocol"
-version = "0.0.7"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=f95981c1d49c0ac1728e2eecc29962001612e979#f95981c1d49c0ac1728e2eecc29962001612e979"
+version = "0.0.8"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=97711266fd0616a6c9ba008d8735e2890b0c6649#97711266fd0616a6c9ba008d8735e2890b0c6649"
 dependencies = [
  "schemars",
  "serde",

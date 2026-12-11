@@ -102,11 +102,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     std::fs::create_dir_all(&scratch).unwrap();
     std::fs::create_dir_all(&data).unwrap();
     // The whitelist may skip the prompt only inside a real boundary:
-    // this fixture simulates a native install, the marker written the
-    // way the installer writes it.
-    openbutler_daemon::sandbox::InstallShape::NATIVE
-        .write(&data)
-        .expect("native shape marker");
+    // this fixture pins the bounded arm explicitly on the context.
 
     // The exception list covers the outside tree this test touches.
     let trusted = vec!["/etc".to_owned()];
@@ -122,7 +118,9 @@ fn the_whitelist_skips_only_the_outside_prompt() {
             None,
         )
         .expect("valid context");
-        context = context.with_trusted_paths(trusted);
+        context = context
+            .with_trusted_paths(trusted)
+            .with_native_boundary(true);
         context
     };
 
@@ -189,12 +187,12 @@ fn the_whitelist_skips_only_the_outside_prompt() {
         "state refuses even when whitelisted: {decision:?}"
     );
 
-    // Without a boundary (approval-gated shape, marker removed) the
+    // Without a boundary (no native layer on this machine) the
     // whitelist no longer skips the prompt: an unbounded shell could
     // reach past the listed paths through code the token walk —
     // `outside_candidates` included — cannot see.
-    std::fs::remove_file(data.join(openbutler_daemon::sandbox::InstallShape::FILE)).unwrap();
-    let decision = assess(&definition, &command_context(outside, trusted));
+    let unbounded = command_context(outside, trusted).with_native_boundary(false);
+    let decision = assess(&definition, &unbounded);
     assert!(
         matches!(decision, GateDecision::NeedsApproval { .. }),
         "a whitelisted outside call still asks without a boundary: {decision:?}"
@@ -225,9 +223,7 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
     for dir in [&workspace, &scratch, &data, &trusted_dir] {
         std::fs::create_dir_all(dir).unwrap();
     }
-    openbutler_daemon::sandbox::InstallShape::NATIVE
-        .write(&data)
-        .expect("native shape marker");
+    // (The bounded arm is pinned on the context in the fixture closure.)
     let trusted_file = trusted_dir.join("hello.txt");
     std::fs::write(&trusted_file, "trusted").unwrap();
 
@@ -253,7 +249,9 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
             None,
         )
         .expect("valid context");
-        context = context.with_trusted_paths(trusted);
+        context = context
+            .with_trusted_paths(trusted)
+            .with_native_boundary(true);
         context
     };
 

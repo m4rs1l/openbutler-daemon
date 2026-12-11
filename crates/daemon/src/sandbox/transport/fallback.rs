@@ -1,0 +1,243 @@
+//! The `SandboxTransport` trait implementation over docker calls.
+
+use super::super::{CreateRequest, ExecOutput, SandboxTransport};
+use super::DockerTransport;
+use super::docker::unavailable;
+
+impl SandboxTransport for DockerTransport {
+    fn create<'a>(
+        &'a self,
+        request: &'a CreateRequest,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let config = Self::container_body(request);
+
+            let options = bollard::query_parameters::CreateContainerOptionsBuilder::new()
+                .name(request.name.as_str())
+                .build();
+
+            self.first_answer(|docker| {
+                let options = options.clone();
+                let config = config.clone();
+                async move {
+                    // A fresh install has no images: the create carries
+                    // its own pull (the engine caches it afterwards).
+                    Self::pull_image(docker).await?;
+                    match docker.create_container(Some(options), config).await {
+                        Ok(_) => Ok(()),
+                        // Idempotent create: the account's container
+                        // already exists - the reuse path, not a
+                        // failure (the plan's daemon-side decision).
+                        Err(bollard::errors::Error::DockerResponseServerError {
+                            status_code: 409,
+                            ..
+                        }) => Ok(()),
+                        Err(error) => Err(error),
+                    }
+                }
+            })
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn start<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.first_answer(|docker| async move {
+                docker
+                    .start_container(
+                        name,
+                        None::<bollard::query_parameters::StartContainerOptions>,
+                    )
+                    .await
+            })
+            .await?;
+            // The identity setup rides every start (idempotent): the
+            // `openbutler` user must exist before the first agent exec,
+            // and the mounted home must be theirs to write. It runs as
+            // root - only the container's own setup may create a user.
+            let body = bollard::models::ExecConfig {
+                attach_stdout: Some(true),
+                attach_stderr: Some(true),
+                cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), Self::setup_script()]),
+                ..Default::default()
+            };
+            let created = self
+                .first_answer(|docker| {
+                    let body = body.clone();
+                    async move { docker.create_exec(name, body).await }
+                })
+                .await?;
+            let exec_id = created.id;
+            let results = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move {
+                        docker
+                            .start_exec(&exec_id, None::<bollard::exec::StartExecOptions>)
+                            .await
+                    }
+                })
+                .await?;
+            let mut stderr = String::new();
+            if let bollard::exec::StartExecResults::Attached { mut output, .. } = results {
+                use futures_util::StreamExt;
+                while let Some(chunk) = output.next().await {
+                    if let Ok(bollard::container::LogOutput::StdErr { message }) = chunk {
+                        stderr.push_str(&String::from_utf8_lossy(&message));
+                    }
+                }
+            }
+            let inspected = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move { docker.inspect_exec(&exec_id).await }
+                })
+                .await?;
+            match inspected.exit_code {
+                Some(0) | None => Ok(()),
+                Some(code) => Err(format!(
+                    "The sandbox identity setup failed (exit {code}): {stderr}"
+                )),
+            }
+        })
+    }
+
+    fn stop<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            self.first_answer(|docker| async move {
+                docker
+                    .stop_container(
+                        name,
+                        None::<bollard::query_parameters::StopContainerOptions>,
+                    )
+                    .await
+            })
+            .await
+            .map(|_| ())
+        })
+    }
+
+    fn inspect<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let value = self
+                .first_answer(|docker| async move {
+                    docker
+                        .inspect_container(
+                            name,
+                            None::<bollard::query_parameters::InspectContainerOptions>,
+                        )
+                        .await
+                })
+                .await?;
+            serde_json::to_string(&value)
+                .map_err(|error| format!("Sandbox inspect refused: {error}"))
+        })
+    }
+
+    fn remove<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let removed = self
+                .first_answer(|docker| async move {
+                    docker
+                        .remove_container(
+                            name,
+                            Some(
+                                bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                                    .force(true)
+                                    .build(),
+                            ),
+                        )
+                        .await
+                        .map(|_| ())
+                })
+                .await;
+            match removed {
+                Ok(()) => Ok(()),
+                // A container that is already gone is the goal state:
+                // removal is idempotent by contract.
+                Err(error)
+                    if error.contains("No such container") || error.contains("not found") =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn exec<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+        working_dir: Option<&'a str>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let config = Self::exec_body(command, working_dir);
+            let created = self
+                .first_answer(|docker| {
+                    let config = config.clone();
+                    async move { docker.create_exec(name, config).await }
+                })
+                .await?;
+            let exec_id = created.id;
+
+            let results = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move {
+                        docker
+                            .start_exec(&exec_id, None::<bollard::exec::StartExecOptions>)
+                            .await
+                    }
+                })
+                .await?;
+
+            let mut stdout = String::new();
+            let mut stderr = String::new();
+            if let bollard::exec::StartExecResults::Attached { mut output, .. } = results {
+                use futures_util::StreamExt;
+                while let Some(chunk) = output.next().await {
+                    let chunk = chunk.map_err(unavailable)?;
+                    match chunk {
+                        bollard::container::LogOutput::StdOut { message }
+                        | bollard::container::LogOutput::Console { message } => {
+                            stdout.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        bollard::container::LogOutput::StdErr { message } => {
+                            stderr.push_str(&String::from_utf8_lossy(&message));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+
+            let inspected = self
+                .first_answer(|docker| {
+                    let exec_id = exec_id.clone();
+                    async move { docker.inspect_exec(&exec_id).await }
+                })
+                .await?;
+            let exit_code = inspected.exit_code.unwrap_or(-1);
+            Ok(ExecOutput {
+                stdout,
+                stderr,
+                exit_code,
+            })
+        })
+    }
+}

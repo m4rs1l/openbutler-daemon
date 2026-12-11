@@ -15,6 +15,47 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `signatures/version1/cla.json`, and the existing per-commit DCO sign-off
   continues to apply alongside it.
 
+- Backup lifecycle: snapshots are named (`<YYYYMMDD-HHMMSS>-<4hex>`),
+  built in staging and atomically renamed with a `manifest.json`,
+  listed/deleted/restored by id, and pruned to the newest
+  `daemon.backupKeep` (default 10) after every create. Restore is
+  supervised: the host verifies the snapshot, swaps the data
+  directory and sandbox trees with the previous state kept beside
+  it, and the control plane brings the host back on the restored
+  state. `settings.set-backup-schedule` turns on automatic
+  time-based snapshots through the same path.
+
+## [0.1.1] - 2026-12-11
+
+### Added
+
+- `settings.set-agent-computer` ({op}): the agent computer - the
+  per-account docker containers - is now a runtime feature the admin
+  opens and closes from settings instead of an install-time shape.
+  Enable requires docker answering live, persists
+  `daemon.agentSandbox`, provisions every account's container, and
+  answers per-account results; disable persists off first, then stops
+  every container; remove stops and deletes every container with all
+  sandbox data. Absent setting means off. While the feature is on,
+  account add/disable/enable/remove refuse before mutating when docker
+  or the control plane cannot answer, boot heals missing containers,
+  and an upgrade with existing sandbox trees persists the feature on
+  once. `status` reports the computed state.
+- Refused control-plane sandbox operations land in the audit chain as
+  `audit.sandbox_lifecycle` failures carrying the refusal sentence;
+  previously only successes were audited on that door.
+
+### Changed
+
+- The install-shape marker is retired: installs are identical, docker
+  is probed live where an operation needs it (never at install), and
+  a leftover `install-shape` file is ignored. The OS-native boundary
+  is resolved by the spawner's own cached probe (with MXC proving
+  itself by a real container run on Windows) instead of a recorded
+  daemon-side fact.
+- The control plane binds loopback only (127.0.0.1:8318), per the
+  spec's machine-local decision; it previously bound all interfaces.
+
 ## [0.1.0] - 2026-12-10
 
 ### Added

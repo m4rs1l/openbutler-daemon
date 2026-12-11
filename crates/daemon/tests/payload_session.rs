@@ -31,11 +31,11 @@ fn signed_in_bound() -> openbutler_daemon::dispatch::DispatchState {
 fn protocol_and_daemon_search_limits_agree() {
     assert_eq!(
         openbutler_protocol::payloads::session::SEARCH_LIMIT_MAX,
-        openbutler_daemon::indexing::MAX_LIMIT as u64
+        openbutler_daemon::index::MAX_LIMIT as u64
     );
     assert_eq!(
         openbutler_protocol::payloads::session::SEARCH_LIMIT_DEFAULT,
-        openbutler_daemon::indexing::DEFAULT_LIMIT
+        openbutler_daemon::index::DEFAULT_LIMIT
     );
     assert_eq!(
         openbutler_protocol::payloads::session::WORKSPACE_ROOT_MAX_BYTES,

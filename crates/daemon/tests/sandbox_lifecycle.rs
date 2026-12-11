@@ -6,7 +6,6 @@
 mod common;
 
 use common::temp_data_dir;
-use openbutler_daemon::sandbox::InstallShape;
 use openbutler_daemon::sandbox::lifecycle::{account_root, account_tree, remove_account};
 
 /// A pre-existing account tree, the shape `ensure_account` leaves
@@ -38,32 +37,32 @@ fn the_sandbox_root_is_a_sibling_of_the_state_directory() {
 }
 
 /// Remove deletes fundamentally: the account's tree is account data
-/// and goes on every install shape, even when the engine cannot
+/// and goes whether the feature is on or off, even when the engine cannot
 /// answer. Before this, a native install returned before touching
 /// the tree and a docker install stopped at the first plane failure -
 /// both orphaned the directory the account left behind.
 #[test]
 fn remove_deletes_the_tree_whatever_the_engine_answers() {
-    // Native shape (no marker): the container part is a no-op, the
+    // Feature off (no setting): the container part is a no-op, the
     // tree still goes.
     let dir = temp_data_dir("lifecycle-remove-native");
     let native = seed_tree(&dir, "usr-treetest01");
-    let result = remove_account(&dir, "usr-treetest01");
+    let result = remove_account(&dir, "usr-treetest01", false);
     assert!(
         !native.exists(),
-        "the tree goes on a native install: {result:?}"
+        "the tree goes with the feature off: {result:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 
-    // Docker shape: same verdict whether the plane answers or not
+    // Feature on: same verdict whether the plane answers or not
     // (a made-up id removes nothing real on either side).
     let dir = temp_data_dir("lifecycle-remove-docker");
-    InstallShape::DOCKER.write(&dir).expect("marker");
+    std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").expect("settings");
     let docker = seed_tree(&dir, "usr-treetest02");
-    let result = remove_account(&dir, "usr-treetest02");
+    let result = remove_account(&dir, "usr-treetest02", true);
     assert!(
         !docker.exists(),
-        "the tree goes on a docker install too: {result:?}"
+        "the tree goes with the feature on too: {result:?}"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
