@@ -113,23 +113,29 @@ pub async fn update_from(
         super::shutdown(data_dir)?;
     }
     let backup = crate::update::swap_binary(exe, &staged)?;
-    if !was_running {
-        return Ok(format!(
-            "Executor updated. The executor was stopped and stays stopped. Previous build kept as {}.",
-            backup.display()
-        ));
-    }
-    match spawn_serve(exe, data_dir)
-        .and_then(|_child| wait_running(data_dir))
-        .and_then(|()| version_probe(exe, expected_version))
-    {
-        Ok(()) => Ok(format!(
+    // The version probe runs either way: a replacement that cannot
+    // even report itself rolls back before anyone relies on it.
+    let verified = version_probe(exe, expected_version).and_then(|()| {
+        if was_running {
+            spawn_serve(exe, data_dir).and_then(|_child| wait_running(data_dir))
+        } else {
+            Ok(())
+        }
+    });
+    match verified {
+        Ok(()) if was_running => Ok(format!(
             "Executor updated to {expected_version}. Previous build kept as {}.",
+            backup.display()
+        )),
+        Ok(()) => Ok(format!(
+            "Executor updated. The executor was stopped and stays stopped. Previous build kept as {}.",
             backup.display()
         )),
         Err(_) => {
             let _ = crate::update::restore_binary(exe, &backup);
-            let _ = spawn_serve(exe, data_dir);
+            if was_running {
+                let _ = spawn_serve(exe, data_dir);
+            }
             Err("The updated executor did not start; the previous build was restored.".to_owned())
         }
     }

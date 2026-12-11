@@ -156,11 +156,11 @@ pub fn install_command_for(platform: Option<&str>) -> String {
             "irm https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.ps1 | iex"
                 .to_owned()
         }
-        Some(_) => {
+        Some(platform) if platform.starts_with("linux") || platform.starts_with("macos") => {
             "curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.sh | sh"
                 .to_owned()
         }
-        None => "Install OpenButler on the origin machine, then run: openbutler executor start"
+        _ => "Install OpenButler on the origin machine, then run: openbutler executor start"
             .to_owned(),
     }
 }
@@ -268,6 +268,10 @@ mod tests {
         assert!(install_command_for(Some("linux-x86_64")).contains("install.sh"));
         assert!(install_command_for(Some("macos-aarch64")).contains("install.sh"));
         assert!(install_command_for(None).contains("executor start"));
+        assert!(
+            install_command_for(Some("plan9-arm64")).contains("executor start"),
+            "unknown platforms get the instruction form, not a guessed dialect"
+        );
     }
 
     #[test]

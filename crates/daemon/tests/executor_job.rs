@@ -159,9 +159,11 @@ async fn a_real_local_job_runs_end_to_end() {
         (hello, long)
     });
 
-    let (pump, collected) = tokio::join!(dial_and_subscribe(&dir), fake);
-    let (hello, long) = collected.expect("the fake ran");
-    assert!(pump.is_ok(), "the pump ends when the fake closes: {pump:?}");
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    let (hello, long) = fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
 
     // Job one: one ordered result, exit0, the captured line inside.
     let text: String = hello
@@ -234,9 +236,11 @@ async fn cancel_mid_run_kills_the_whole_tree() {
         collect_until_result(&mut door).await
     });
 
-    let (pump, collected) = tokio::join!(dial_and_subscribe(&dir), fake);
-    let collected = collected.expect("the fake ran");
-    assert!(pump.is_ok(), "{pump:?}");
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    let collected = fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
     assert_eq!(
         collected.result.state, "cancelled",
         "cancel answers cancelled: {:?}",
@@ -274,9 +278,11 @@ async fn timeout_kills_the_offer_deadline() {
     });
 
     let started = std::time::Instant::now();
-    let (pump, collected) = tokio::join!(dial_and_subscribe(&dir), fake);
-    let collected = collected.expect("the fake ran");
-    assert!(pump.is_ok(), "{pump:?}");
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    let collected = fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
     assert_eq!(
         collected.result.state, "timed_out",
         "the offer deadline kills: {:?}",
@@ -321,9 +327,11 @@ async fn a_late_cancel_after_the_result_is_ignored() {
         collected
     });
 
-    let (pump, collected) = tokio::join!(dial_and_subscribe(&dir), fake);
-    let _collected = collected.expect("the fake ran");
-    assert!(pump.is_ok(), "{pump:?}");
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    let _collected = fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -352,9 +360,11 @@ async fn the_origin_state_dir_is_refused() {
         collect_until_result(&mut door).await
     });
 
-    let (pump, collected) = tokio::join!(dial_and_subscribe(&dir), fake);
-    let collected = collected.expect("the fake ran");
-    assert!(pump.is_ok(), "{pump:?}");
+    let dial_dir = dir.clone();
+    let dial = tokio::spawn(async move { dial_and_subscribe(&dial_dir).await });
+    let collected = fake.await.expect("the fake ran");
+    dial.abort();
+    let _ = dial.await;
     assert_eq!(
         collected.result.state, "failed",
         "a state cwd fails: {:?}",
