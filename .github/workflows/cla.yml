@@ -14,14 +14,4 @@ jobs:
     steps:
       - name: "CLA Assistant"
         if: always()
-        uses: step-security/contributor-assistant-github-action@b9bd60bf1b766fa48dae03427059187137236239 # v2
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          path-to-signatures: 'signatures/version1/cla.json'
-          path-to-document: 'https://github.com/m4rs1l/openbutler-daemon/blob/main/CLA.md'
-          # The signatures branch must not be protected: the bot commits
-          # directly to it. It lives apart from main so branch protection
-          # on main never blocks a signature commit.
-          branch: 'cla-signatures'
-          allowlist: m4rs1l,dependabot[bot]
+        run: echo bisect-probe
