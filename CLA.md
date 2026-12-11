@@ -21,10 +21,12 @@ project (the “Project”)**, maintained by m4rs1l.
 
 You grant **m4rs1l** and all recipients of software distributed by the
 Project a perpetual, worldwide, non-exclusive, royalty-free, irrevocable
-license to reproduce, prepare derivative works of, publicly display, publicly
-perform, sublicense, and distribute Your Contributions and derivative works
-of them. You retain copyright ownership in Your Contributions except for the
-licenses granted here.
+license **under the Apache License, Version 2.0** to reproduce, prepare
+derivative works of, publicly display, publicly perform, sublicense, and
+distribute Your Contributions and derivative works of them. You also grant
+**m4rs1l** the right to license Your Contributions under other terms,
+including commercial terms. You retain copyright ownership in Your
+Contributions except for the licenses granted here.
 
 ## 3. Patent License
 
