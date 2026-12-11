@@ -6,7 +6,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use openbutler_protocol::job::{ClassifyRequest, JOB_CANCEL, JOB_CLASSIFY, JOB_OFFER, JobOffer};
+use openbutler_protocol::job::{
+    ClassifyRequest, EXECUTOR_HELLO, HelloRequest, JOB_CANCEL, JOB_CLASSIFY, JOB_OFFER, JobOffer,
+};
 use serde_json::Value;
 use tokio::sync::mpsc;
 
@@ -342,36 +344,109 @@ fn wire_frame(request: &openbutler_protocol::envelope::DaemonRequest) -> Vec<u8>
     bytes
 }
 
+/// Why one dial attempt ended: transient unreachability retries
+/// with backoff; a refusal (auth, credential, hello) ends the serve
+/// with the daemon's sentence unchanged.
+enum DialFailure {
+    Unreachable,
+    Refused(String),
+}
+
+/// The wait before retry attempt `attempt` (0-based): 1s doubling to
+/// a 30s ceiling, no total cap while the process lives.
+pub fn retry_sleep(attempt: u32) -> std::time::Duration {
+    std::time::Duration::from_secs((1u64 << attempt.min(6)).min(30))
+}
+
+fn hostname() -> String {
+    sysinfo::System::host_name().unwrap_or_default()
+}
+
 /// Dials the door, authenticates with the stored session, subscribes
 /// this machine's origin, and pumps until the door closes (faz8b
 /// task2): `Ok(())` is a clean end, `Err` is a fixed sentence — the
 /// daemon's own refusal travels unchanged.
-pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
+async fn dial_once(data_dir: &Path) -> Result<(), DialFailure> {
     // The credential fails before any byte leaves (the plan's contract).
-    let token = read_credential_token(data_dir).ok_or_else(|| NO_SIGN_IN.to_owned())?;
-    let mut door = dial_door(data_dir).await?;
+    let token = read_credential_token(data_dir)
+        .ok_or_else(|| DialFailure::Refused(NO_SIGN_IN.to_owned()))?;
+    let mut door = dial_door(data_dir)
+        .await
+        .map_err(|_| DialFailure::Unreachable)?;
+
+    // Hello first (packaging spec section 7): declare the ranges and
+    // capabilities this executor speaks; the daemon answers with the
+    // one wire version both sides speak, and every frame after this
+    // (auth included) is stamped with it.
+    let hello = HelloRequest {
+        protocol_min: super::PROTOCOL_MIN,
+        protocol_max: super::PROTOCOL_MAX,
+        executor_version: env!("CARGO_PKG_VERSION").to_owned(),
+        capabilities: vec![
+            "classify".to_owned(),
+            "cancel".to_owned(),
+            "fingerprint".to_owned(),
+        ],
+    };
+    let mut hello_request = openbutler_protocol::envelope::DaemonRequest::new(
+        uuid::Uuid::new_v4().simple().to_string(),
+        EXECUTOR_HELLO,
+    );
+    hello_request.payload = serde_json::to_value(&hello)
+        .ok()
+        .and_then(|value| value.as_object().cloned())
+        .unwrap_or_default();
+    door.send_frame(&wire_frame(&hello_request))
+        .await
+        .map_err(|_| DialFailure::Unreachable)?;
+    let hello_answer = door
+        .recv_frame()
+        .await
+        .ok_or_else(|| DialFailure::Unreachable)?;
+    let hello_response: openbutler_protocol::envelope::DaemonResponse =
+        serde_json::from_slice(&hello_answer).map_err(|_| {
+            DialFailure::Refused("The daemon refused the executor handshake.".to_owned())
+        })?;
+    let chosen_version = match hello_response {
+        openbutler_protocol::envelope::DaemonResponse::Success { result, .. } => result
+            .get("chosenVersion")
+            .and_then(Value::as_u64)
+            .map(|version| version as u32)
+            .ok_or_else(|| {
+                DialFailure::Refused("The daemon refused the executor handshake.".to_owned())
+            })?,
+        openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
+            return Err(DialFailure::Refused(error));
+        }
+    };
 
     // The handshake leads with `auth` — the same frame the CLI's
     // `authenticate` builds, token inside, nothing else.
-    let auth = openbutler_protocol::envelope::DaemonRequest::new("auth-handshake", "auth")
+    let mut auth = openbutler_protocol::envelope::DaemonRequest::new("auth-handshake", "auth")
         .with("token", token);
-    door.send_frame(&wire_frame(&auth)).await?;
+    auth.version = chosen_version;
+    door.send_frame(&wire_frame(&auth))
+        .await
+        .map_err(|_| DialFailure::Unreachable)?;
     let answer = door
         .recv_frame()
         .await
-        .ok_or_else(|| "The OpenButler daemon is not reachable from this machine.".to_owned())?;
-    let response: openbutler_protocol::envelope::DaemonResponse =
-        serde_json::from_slice(&answer)
-            .map_err(|_| "The daemon sent an unreadable handshake answer.".to_owned())?;
+        .ok_or_else(|| DialFailure::Unreachable)?;
+    let response: openbutler_protocol::envelope::DaemonResponse = serde_json::from_slice(&answer)
+        .map_err(|_| {
+        DialFailure::Refused("The daemon sent an unreadable handshake answer.".to_owned())
+    })?;
     match response {
         openbutler_protocol::envelope::DaemonResponse::Success { result, .. }
             if result.get("authenticated").and_then(Value::as_bool) == Some(true) => {}
         openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
             // The daemon's sentence, unchanged (the plan's contract).
-            return Err(error);
+            return Err(DialFailure::Refused(error));
         }
         _ => {
-            return Err("The daemon refused the executor handshake.".to_owned());
+            return Err(DialFailure::Refused(
+                "The daemon refused the executor handshake.".to_owned(),
+            ));
         }
     }
 
@@ -384,18 +459,27 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
         uuid::Uuid::new_v4().simple().to_string(),
         openbutler_protocol::job::EXECUTOR_SUBSCRIBE,
     )
-    .with("originId", origin.clone());
+    .with("originId", origin.clone())
+    .with("originLabel", hostname())
+    .with(
+        "originPlatform",
+        format!("{}-{}", std::env::consts::OS, std::env::consts::ARCH),
+    );
+    subscribe.version = chosen_version;
     if let Some(credential) = read_origin_credential(data_dir, &origin) {
         subscribe = subscribe.with("originCredential", credential);
     }
-    door.send_frame(&wire_frame(&subscribe)).await?;
+    door.send_frame(&wire_frame(&subscribe))
+        .await
+        .map_err(|_| DialFailure::Unreachable)?;
     let answer = door
         .recv_frame()
         .await
-        .ok_or_else(|| "The OpenButler daemon is not reachable from this machine.".to_owned())?;
-    let response: openbutler_protocol::envelope::DaemonResponse =
-        serde_json::from_slice(&answer)
-            .map_err(|_| "The daemon sent an unreadable subscribe answer.".to_owned())?;
+        .ok_or_else(|| DialFailure::Unreachable)?;
+    let response: openbutler_protocol::envelope::DaemonResponse = serde_json::from_slice(&answer)
+        .map_err(|_| {
+        DialFailure::Refused("The daemon sent an unreadable subscribe answer.".to_owned())
+    })?;
     match response {
         openbutler_protocol::envelope::DaemonResponse::Success { result, .. }
             if result.get("subscribed").and_then(Value::as_bool) == Some(true) =>
@@ -404,14 +488,17 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
             // credential — persist it before the pump starts, or the
             // next claim can never present it.
             if let Some(credential) = result.get("originCredential").and_then(Value::as_str) {
-                persist_origin_credential(data_dir, &origin, credential)?;
+                persist_origin_credential(data_dir, &origin, credential)
+                    .map_err(DialFailure::Refused)?;
             }
         }
         openbutler_protocol::envelope::DaemonResponse::Failure { error, .. } => {
-            return Err(error);
+            return Err(DialFailure::Refused(error));
         }
         _ => {
-            return Err("The daemon refused the executor subscription.".to_owned());
+            return Err(DialFailure::Refused(
+                "The daemon refused the executor subscription.".to_owned(),
+            ));
         }
     }
 
@@ -451,6 +538,13 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
                     .lock()
                     .unwrap_or_else(std::sync::PoisonError::into_inner)
                     .insert(offer.job_id.clone(), stop.clone());
+                let running: Vec<String> = registry
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .keys()
+                    .cloned()
+                    .collect();
+                let _ = super::lifecycle::write_jobs_state(data_dir, &running);
                 let data_dir = data_dir.to_owned();
                 let out_tx = out_tx.clone();
                 let registry = Arc::clone(&registry);
@@ -490,7 +584,27 @@ pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
             _ => {}
         }
     }
+    let _ = super::lifecycle::write_jobs_state(data_dir, &[]);
     drop(out_tx);
     let _ = writer_task.await;
     Ok(())
+}
+
+/// Dials, authenticates, subscribes and pumps until the door closes.
+/// Transient unreachability retries with backoff — a serve that
+/// starts at sign-in, before the daemon or network is ready, must
+/// come up unaided — while a refusal ends with the daemon's sentence
+/// unchanged.
+pub async fn dial_and_subscribe(data_dir: &Path) -> Result<(), String> {
+    let mut attempt: u32 = 0;
+    loop {
+        match dial_once(data_dir).await {
+            Ok(()) => return Ok(()),
+            Err(DialFailure::Refused(sentence)) => return Err(sentence),
+            Err(DialFailure::Unreachable) => {
+                tokio::time::sleep(retry_sleep(attempt)).await;
+                attempt = attempt.saturating_add(1);
+            }
+        }
+    }
 }

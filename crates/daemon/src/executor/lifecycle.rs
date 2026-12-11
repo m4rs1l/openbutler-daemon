@@ -72,6 +72,67 @@ fn write_pid_file(data_dir: &Path, pid: u64) -> std::io::Result<()> {
     std::fs::write(pid_path(data_dir), format!("{pid}\n"))
 }
 
+/// The jobs-state file: which jobs this serve is currently running,
+/// written by the pump so a later update invocation can refuse to
+/// swap the binary under live work. Data, not proof — readers verify
+/// the pid is this serve's live pid before trusting the list.
+pub fn jobs_state_path(data_dir: &Path) -> PathBuf {
+    data_dir.join("executor-jobs.json")
+}
+
+/// Records the currently running job ids for this process (atomic
+/// temp-plus-rename, like every other state write here).
+pub fn write_jobs_state(data_dir: &Path, running: &[String]) -> Result<(), String> {
+    std::fs::create_dir_all(data_dir).map_err(|error| error.to_string())?;
+    let text = serde_json::json!({
+        "pid": u64::from(std::process::id()),
+        "jobs": running,
+    })
+    .to_string();
+    let staging = data_dir.join("executor-jobs.json.tmp");
+    std::fs::write(&staging, text).map_err(|error| error.to_string())?;
+    std::fs::rename(&staging, jobs_state_path(data_dir)).map_err(|error| error.to_string())
+}
+
+/// The jobs the live serve reports running: the state file's pid must
+/// be the pid file's pid and that process must still exist. Anything
+/// else — missing, stale, reused — reads as idle.
+pub fn jobs_running(data_dir: &Path) -> Vec<String> {
+    let Ok(text) = std::fs::read_to_string(jobs_state_path(data_dir)) else {
+        return Vec::new();
+    };
+    let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
+        return Vec::new();
+    };
+    let Some(pid) = state.get("pid").and_then(serde_json::Value::as_u64) else {
+        return Vec::new();
+    };
+    if read_pid_file(data_dir) != Some(pid) || !pid_alive(pid) {
+        return Vec::new();
+    }
+    state
+        .get("jobs")
+        .and_then(serde_json::Value::as_array)
+        .map(|jobs| {
+            jobs.iter()
+                .filter_map(serde_json::Value::as_str)
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+/// Whether any process currently holds `pid` (identity is the pid
+/// file's business; this only asks liveness).
+fn pid_alive(pid: u64) -> bool {
+    let Ok(mut system) = sysinfo::System::new() else {
+        return false;
+    };
+    let target = sysinfo::Pid::from_u32(pid as u32);
+    system.refresh_processes(sysinfo::ProcessesToUpdate::Some(&[target]), true);
+    system.process(target).is_some()
+}
+
 /// Whether `pid` is alive AND really this binary — the pid file is
 /// data, not proof: a crashed run's leftover and a pid the OS reused
 /// for another process both read as false.
@@ -85,7 +146,10 @@ fn is_executor_process(pid: u64) -> bool {
         return false;
     };
     let name = process.name().to_string_lossy().to_lowercase();
-    name == "openbutlerd" || name == "openbutlerd.exe"
+    name == "openbutlerd"
+        || name == "openbutlerd.exe"
+        || name == "openbutler-executor"
+        || name == "openbutler-executor.exe"
 }
 
 /// The status probe: the pid file names the serve and the process is

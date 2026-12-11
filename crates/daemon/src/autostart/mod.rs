@@ -218,6 +218,7 @@ pub fn installed_for(kind: EntryKind, program: &std::path::Path) -> bool {
 
 /// The file-name fragment an executor entry's stored command carries
 /// on text-shaped platforms (systemd unit, launchd plist).
+#[cfg(any(target_os = "linux", target_os = "macos"))]
 fn executor_marker(program: &std::path::Path) -> String {
     program
         .file_name()

@@ -356,8 +356,22 @@ impl TestDoor {
     }
 }
 
-/// The happy handshake both doors speak: auth first, then subscribe.
+/// Answers one executor hello with the version this fake speaks.
+pub async fn hello(door: &mut TestDoor) {
+    let frame = parse(door.recv_frame().await.expect("hello frame"));
+    assert_eq!(
+        frame.action, "executor.hello",
+        "the handshake leads with hello"
+    );
+    let id = frame.id.clone();
+    door.send_frame(&response(&id, true, json!({ "chosenVersion": 2 })))
+        .await;
+}
+
+/// The happy handshake both doors speak: hello first, then auth,
+/// then subscribe.
 pub async fn handshake(door: &mut TestDoor, token: &str, origin: &str) {
+    hello(door).await;
     let auth = parse(door.recv_frame().await.expect("auth frame"));
     assert_eq!(auth.action, "auth", "the handshake leads with auth");
     assert_eq!(

@@ -186,3 +186,31 @@ fn executor_binary_status_on_clean_dir_exits_2() {
     assert!(text.contains("not running"), "stopped sentence: {text}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn jobs_state_records_running_jobs_for_the_serve_pid() {
+    use openbutler_daemon::executor::lifecycle::{jobs_running, write_jobs_state};
+    let dir = temp_data_dir("executor-jobs-state");
+    write_jobs_state(&dir, &["job-1".to_owned()]).expect("state writes");
+    std::fs::write(
+        dir.join("executor.pid"),
+        format!("{}\n", std::process::id()),
+    )
+    .expect("pid file");
+    assert_eq!(jobs_running(&dir), vec!["job-1".to_owned()]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn jobs_state_from_a_dead_pid_reads_idle() {
+    use openbutler_daemon::executor::lifecycle::jobs_running;
+    let dir = temp_data_dir("executor-jobs-stale");
+    std::fs::write(
+        dir.join("executor-jobs.json"),
+        r#"{"pid":999999999,"jobs":["job-1"]}"#,
+    )
+    .expect("stale state");
+    std::fs::write(dir.join("executor.pid"), "999999999\n").expect("pid file");
+    assert!(jobs_running(&dir).is_empty(), "a dead serve is never busy");
+    let _ = std::fs::remove_dir_all(&dir);
+}
