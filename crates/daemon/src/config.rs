@@ -20,7 +20,7 @@ pub fn data_dir() -> PathBuf {
     absolute_path(dir)
 }
 
-fn absolute_path(path: PathBuf) -> PathBuf {
+pub(crate) fn absolute_path(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         return path;
     }

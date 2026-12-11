@@ -67,7 +67,7 @@ pub fn plist(entry: &Entry) -> String {
     for argument in &entry.arguments {
         arguments.push_str(&format!("\n    <string>{}</string>", escape(argument)));
     }
-    format!(
+    let text = format!(
         "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
              <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
              <plist version=\"1.0\">\n\
@@ -89,6 +89,10 @@ pub fn plist(entry: &Entry) -> String {
              </plist>\n",
         label = label_for(entry.kind),
         arguments = arguments
+    );
+    text.replace(
+        "</plist>",
+        "<key>ThrottleInterval</key>\n             <integer>10</integer>\n             </plist>",
     )
 }
 
@@ -143,13 +147,21 @@ fn launchctl(arguments: &[String]) -> Result<(), String> {
     }
 }
 
-/// Writes the plist and registers it for the next login (and now).
-pub fn install(entry: &Entry) -> Result<(), String> {
+/// Writes the plist without loading it: registration from inside a
+/// running serve must not spawn a competing instance beside the
+/// lock holder. The next sign-in loads it.
+pub fn register(entry: &Entry) -> Result<(), String> {
     let path = plist_path_for(entry.kind)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent).map_err(|error| error.to_string())?;
     }
-    std::fs::write(&path, plist(entry)).map_err(|error| error.to_string())?;
+    std::fs::write(&path, plist(entry)).map_err(|error| error.to_string())
+}
+
+/// Writes the plist and registers it for the next login (and now).
+pub fn install(entry: &Entry) -> Result<(), String> {
+    register(entry)?;
+    let path = plist_path_for(entry.kind)?;
     let domain = domain()?;
     // A previous registration is replaced, not stacked; a first install
     // has nothing to boot out, and that failure is not an error.

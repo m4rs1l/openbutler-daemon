@@ -23,7 +23,7 @@ pub fn unit(entry: &Entry) -> String {
         EntryKind::Executor => "OpenButler executor",
     };
     format!(
-        "[Unit]\nDescription={description}\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\n\n[Install]\nWantedBy=default.target\n",
+        "[Unit]\nDescription={description}\n\n[Service]\nType=simple\nExecStart={}\nRestart=on-failure\nRestartSec=10\n\n[Install]\nWantedBy=default.target\n",
         entry.command_line()
     )
 }
@@ -48,10 +48,18 @@ pub fn write_unit(config_dir: &Path, entry: &Entry) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-/// Writes the unit and enables it for the next login.
-pub fn install(config_dir: &Path, entry: &Entry) -> Result<(), String> {
+/// Writes the unit and enables it for the next login, without
+/// starting it now (registration from inside a running serve must
+/// not spawn a competing instance beside the lock holder).
+pub fn register(config_dir: &Path, entry: &Entry) -> Result<(), String> {
     write_unit(config_dir, entry)?;
     systemctl(&["daemon-reload"])?;
+    systemctl(&["enable", unit_name(entry.kind)])
+}
+
+/// Writes the unit and enables it for the next login.
+pub fn install(config_dir: &Path, entry: &Entry) -> Result<(), String> {
+    register(config_dir, entry)?;
     systemctl(&["enable", "--now", unit_name(entry.kind)])
 }
 

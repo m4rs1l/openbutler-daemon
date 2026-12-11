@@ -112,6 +112,32 @@ pub fn install(entry: &Entry) -> Result<String, String> {
     Ok(installed_sentence_for(entry.kind))
 }
 
+/// Registers the login entry without starting anything now: the
+/// write-only half of [`install`], for registration from inside a
+/// running serve (starting a second instance then would fight the
+/// lock the caller already holds).
+pub fn register(entry: &Entry) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        windows::install(entry)?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let config_dir = linux::config_dir()?;
+        linux::register(&config_dir, entry)?;
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos::register(entry)?;
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+    {
+        let _ = entry;
+        return Err(UNSUPPORTED.to_owned());
+    }
+    Ok(())
+}
+
 /// Whether a boot provisions the supervisor itself (the Docker-postinst
 /// rule: no operator runs an extra command). Only the standard data
 /// directory is owned end to end - a custom `OPENBUTLER_DATA_DIR` is an
@@ -257,15 +283,40 @@ pub fn installed(program: &std::path::Path) -> bool {
 
 /// Registers the executor's sign-in entry on first serve start under
 /// the standard layout — the same auto-provision the host runs for
-/// its supervisor: idempotent, standard-install only, and a failure
-/// is the caller's to report, never fatal to the serve.
-pub fn ensure_executor_entry(program: &std::path::Path) -> Result<(), String> {
-    if should_auto_supervise(std::env::var_os("OPENBUTLER_DATA_DIR"))
-        && !installed_for(EntryKind::Executor, program)
-    {
-        install(&Entry::executor(program.to_path_buf()))?;
+/// its supervisor: idempotent, and a failure is the caller's to
+/// report, never fatal to the serve. Registration writes the entry
+/// without starting a second instance beside the running serve.
+pub fn ensure_executor_entry(
+    data_dir: &std::path::Path,
+    program: &std::path::Path,
+) -> Result<(), String> {
+    if is_standard_layout(data_dir) && !installed_for(EntryKind::Executor, program) {
+        register(&Entry::executor(program.to_path_buf()))?;
     }
     Ok(())
+}
+
+/// The standard-layout rule, data-dir aware: no override means the
+/// standard layout; an override that resolves to the standard
+/// default directory counts too (the CLI always passes its resolved
+/// data directory explicitly, default or not).
+fn is_standard_layout(data_dir: &std::path::Path) -> bool {
+    is_standard_layout_for(data_dir, std::env::var_os("OPENBUTLER_DATA_DIR"))
+}
+
+fn is_standard_layout_for(
+    data_dir: &std::path::Path,
+    env_value: Option<std::ffi::OsString>,
+) -> bool {
+    match env_value {
+        None => true,
+        Some(value) if value.is_empty() => true,
+        Some(value) => {
+            crate::state::strip_windows_prefix(&crate::config::absolute_path(
+                std::path::PathBuf::from(value),
+            )) == crate::state::strip_windows_prefix(data_dir)
+        }
+    }
 }
 
 /// Removes the login entry for `kind`, whether or not it was there.

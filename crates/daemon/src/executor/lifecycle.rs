@@ -94,32 +94,40 @@ pub fn write_jobs_state(data_dir: &Path, running: &[String]) -> Result<(), Strin
     std::fs::rename(&staging, jobs_state_path(data_dir)).map_err(|error| error.to_string())
 }
 
-/// The jobs the live serve reports running: the state file's pid must
-/// be the pid file's pid and that process must still exist. Anything
-/// else — missing, stale, reused — reads as idle.
-pub fn jobs_running(data_dir: &Path) -> Vec<String> {
-    let Ok(text) = std::fs::read_to_string(jobs_state_path(data_dir)) else {
-        return Vec::new();
-    };
-    let Ok(state) = serde_json::from_str::<serde_json::Value>(&text) else {
-        return Vec::new();
-    };
-    let Some(pid) = state.get("pid").and_then(serde_json::Value::as_u64) else {
-        return Vec::new();
-    };
-    if read_pid_file(data_dir) != Some(pid) || !pid_alive(pid) {
-        return Vec::new();
-    }
-    state
-        .get("jobs")
-        .and_then(serde_json::Value::as_array)
+fn read_jobs_state(data_dir: &Path) -> Option<(u64, Vec<String>)> {
+    let text = std::fs::read_to_string(jobs_state_path(data_dir)).ok()?;
+    let state: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let pid = state.get("pid")?.as_u64()?;
+    let jobs = state
+        .get("jobs")?
+        .as_array()
         .map(|jobs| {
             jobs.iter()
                 .filter_map(serde_json::Value::as_str)
                 .map(str::to_owned)
                 .collect()
         })
-        .unwrap_or_default()
+        .unwrap_or_default();
+    Some((pid, jobs))
+}
+
+/// Whether the running serve's jobs state is known-fresh: the file
+/// parses, names the pid file's pid, and that pid lives.
+pub fn jobs_state_known(data_dir: &Path) -> bool {
+    match read_jobs_state(data_dir) {
+        Some((pid, _)) => read_pid_file(data_dir) == Some(pid) && pid_alive(pid),
+        None => false,
+    }
+}
+
+/// The jobs the live serve reports running: the state file's pid must
+/// be the pid file's pid and that process must still exist. Anything
+/// else — missing, stale, reused — reads as idle.
+pub fn jobs_running(data_dir: &Path) -> Vec<String> {
+    match read_jobs_state(data_dir) {
+        Some((pid, jobs)) if read_pid_file(data_dir) == Some(pid) && pid_alive(pid) => jobs,
+        _ => Vec::new(),
+    }
 }
 
 /// Whether any process currently holds `pid` (identity is the pid
@@ -200,7 +208,7 @@ pub async fn serve(data_dir: &Path) -> Result<(), String> {
     // own sign-in entry, the way the host provisions its supervisor:
     // reported, never fatal, because the serve runs either way.
     if let Ok(exe) = std::env::current_exe()
-        && let Err(error) = crate::autostart::ensure_executor_entry(&exe)
+        && let Err(error) = crate::autostart::ensure_executor_entry(data_dir, &exe)
     {
         eprintln!("openbutler-executor: start-at-sign-in was not registered: {error}");
     }
