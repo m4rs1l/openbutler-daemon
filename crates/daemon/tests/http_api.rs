@@ -412,6 +412,56 @@ async fn metrics_refuses_a_member_token() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Regression (security hunt): `stop` over the HTTP door used to
+/// broadcast "host stopping" and mark the operator stop, then
+/// silently drop the shutdown — nothing read
+/// `shutdown_after_response` on the per-request door, so the
+/// host kept running (and a restart spawned a replacement that
+/// waited forever on the start lock).
+#[tokio::test]
+async fn stop_over_http_actually_shuts_the_host_down() {
+    let dir = scratch("http-stop");
+    UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let host = std::sync::Arc::new(Host::new());
+    let addr = server::http::serve_ws(
+        "127.0.0.1:0",
+        host.clone(),
+        dir.clone(),
+        Duration::from_millis(200),
+    )
+    .await
+    .expect("the listener opens");
+
+    let (status, body) = login(addr, "correct horse battery").await;
+    assert_eq!(status, 200);
+    let token = json(&body)["token"]
+        .as_str()
+        .expect("a session token")
+        .to_owned();
+
+    let (status, body) = call(addr, "POST", "/api/stop", Some(&token), None).await;
+    assert_eq!(status, 200, "{body}");
+
+    let mut shutdown = host.subscribe_shutdown();
+    let stopped = tokio::time::timeout(Duration::from_secs(10), async {
+        loop {
+            if *shutdown.borrow() {
+                return;
+            }
+            shutdown.changed().await.expect("shutdown watch fires");
+        }
+    })
+    .await;
+    assert!(
+        stopped.is_ok(),
+        "the HTTP stop must reach the host's shutdown watch"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// Regression (security hunt): the HTTP action door parsed the
 /// request envelope without the JSON node/depth budget the framed
 /// door enforces before parsing, so a valid token could force a

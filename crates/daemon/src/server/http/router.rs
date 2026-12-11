@@ -315,6 +315,7 @@ async fn run_action(
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
     };
     let host = state.host.clone();
+    let shutdown_host = host.clone();
     let data_dir = state.data_dir.clone();
     let answered = tokio::task::spawn_blocking(move || {
         let mut dispatch_state = DispatchState::new();
@@ -331,11 +332,20 @@ async fn run_action(
             dispatch_state.set_role(&role);
             dispatch_state.set_capabilities(capabilities);
         }
-        dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
+        let answer = dispatch::handle(&host, &data_dir, &mut dispatch_state, &request);
+        // The per-request state dies with this call, so the shutdown
+        // ask has to ride the return value: `stop`/`daemon.update`
+        // set it, and the WS loop honors it after the ack — this
+        // door must convert it before the state is dropped.
+        let shutdown = dispatch_state.take_shutdown_request();
+        (answer, shutdown)
     })
     .await;
     match answered {
-        Ok(answer) => {
+        Ok((answer, shutdown)) => {
+            if shutdown {
+                shutdown_host.request_shutdown();
+            }
             let status = match &answer {
                 DaemonResponse::Failure { error, .. } => failure_status(error),
                 DaemonResponse::Success { .. } => StatusCode::OK,
