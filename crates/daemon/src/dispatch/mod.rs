@@ -33,6 +33,7 @@ pub mod session_send;
 pub(crate) mod session_write;
 mod sessions;
 mod sessions_prune;
+mod settings;
 mod skills;
 mod status;
 
@@ -375,144 +376,17 @@ fn route(
             }
         }
         "stop" => lifecycle::stop(host, data_dir, state, request),
-        "settings.reload" => match host.reload_settings(data_dir) {
-            // The source handler answers a successful reload with `status()`.
-            Ok(()) => success(
-                request,
-                serde_json::to_value(host.status()).unwrap_or_else(|_| json!({})),
-            ),
-            Err(error) => failure(request, error.to_string()),
-        },
+        "settings.reload" => settings::reload(host, data_dir, request),
         "mcp.manage" => match crate::settings::mcp::manage(host, data_dir, request, state.remote) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "settings.setup.review" => match crate::settings::setup::review(request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
-        // The wizard writes the same secret store `keys.add` writes. Both are
-        // open to a signed-in remote session: the admin account is the trust
-        // boundary, so a remote admin configures the host it owns. The
-        // local-only rule that remains covers identity and process control
-        // (`logs.tail`, `mcp.manage` add, `sessions.prune`).
-        "settings.setup" => match crate::settings::setup::handle(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(data_dir, state, "audit.settings_changed", "setup", "ok", "");
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.settings_changed",
-                    "setup",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "settings.set-listen" => match crate::settings::listen::handle(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.settings_changed",
-                    "listen",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.settings_changed",
-                    "listen",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "settings.set-agent-computer" => {
-            match crate::settings::agent_computer::handle(host, data_dir, request) {
-                Ok(payload) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "agent-computer",
-                        "ok",
-                        "",
-                    );
-                    success(request, payload)
-                }
-                Err(error) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "agent-computer",
-                        "failed",
-                        &error,
-                    );
-                    failure(request, error)
-                }
-            }
-        }
-        "settings.set-trusted-paths" => {
-            match crate::settings::trusted_paths::handle(host, data_dir, request) {
-                Ok(payload) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "trusted-paths",
-                        "ok",
-                        "",
-                    );
-                    success(request, payload)
-                }
-                Err(error) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.settings_changed",
-                        "trusted-paths",
-                        "failed",
-                        &error,
-                    );
-                    failure(request, error)
-                }
-            }
-        }
-        "settings.set-update" => match crate::settings::update::handle(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.settings_changed",
-                    "update",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.settings_changed",
-                    "update",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        "settings.setup.review" => settings::setup_review(request),
+        "settings.setup" => settings::setup(host, data_dir, state, request),
+        "settings.set-listen" => settings::listen(host, data_dir, state, request),
+        "settings.set-agent-computer" => settings::agent_computer(host, data_dir, state, request),
+        "settings.set-trusted-paths" => settings::trusted_paths(host, data_dir, state, request),
+        "settings.set-update" => settings::update(host, data_dir, state, request),
 
         // The manager screen's whole state: host-wide, needs no binding, and
         // safe on a view-only attachment (counts, never key material).
