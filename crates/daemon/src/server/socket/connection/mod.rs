@@ -243,7 +243,38 @@ where
     // its pump — outbound commands ride the writer, `job.result` frames
     // complete pending jobs. Any other first frame joins the queue the
     // main loop below already drains, exactly as before.
-    if let Some(frame) = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await {
+    // The session lease, from here on: an idle connection's identity
+    // is re-verified on this tick too, not only when it next speaks —
+    // a revoked or disabled account's connection ends within one
+    // lease even while silent, instead of receiving live pushes
+    // indefinitely. The executor pump below carries the same lease.
+    // The interval is created here so the executor-door peek below
+    // shares it: that peek awaits the first post-admission frame
+    // and would otherwise park a revoked connection forever.
+    let mut lease = tokio::time::interval(Duration::from_secs(30));
+    lease.tick().await;
+    let first_frame = loop {
+        tokio::select! {
+            changed = close_rx.changed() => {
+                if changed.is_err() || *close_rx.borrow() {
+                    drop(dispatch_state);
+                    drop(roster);
+                    drop_connection(outbound, writer_task).await;
+                    return;
+                }
+            }
+            _ = lease.tick() => {
+                if !pump_session_valid(&auth, &remote_identity).await {
+                    drop(dispatch_state);
+                    drop(roster);
+                    drop_connection(outbound, writer_task).await;
+                    return;
+                }
+            }
+            frame = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending) => break frame,
+        }
+    };
+    if let Some(frame) = first_frame {
         let subscribed = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
             .ok()
             .filter(|request| request.action == EXECUTOR_SUBSCRIBE)
@@ -472,10 +503,17 @@ where
         pending.push_front(frame);
     }
 
+    // The lease created above the executor-door peek guards this loop too.
     loop {
         let frame = tokio::select! {
             _ = close_rx.changed() => {
                 if *close_rx.borrow() {
+                    break;
+                }
+                continue;
+            }
+            _ = lease.tick() => {
+                if !pump_session_valid(&auth, &remote_identity).await {
                     break;
                 }
                 continue;

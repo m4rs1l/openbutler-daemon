@@ -768,3 +768,55 @@ fn a_stale_uninstall_ask_points_at_the_control_plane() {
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Regression (security hunt): a revoked session's idle framed
+/// connection must end within one session lease (30 s, the same
+/// cadence the executor pump uses) instead of living forever —
+/// before the lease, a revoked connection kept receiving live
+/// pushes (notifications, fan-out) because revalidation only ran
+/// when the connection next spoke. This test pays the lease wait
+/// once; the deadline is the lease plus slack for a loaded runner.
+#[tokio::test]
+async fn a_revoked_idle_connection_ends_within_one_lease() {
+    let dir = scratch("revoked-lease");
+    let host = std::sync::Arc::new(Host::new());
+    let account = UserStore::new(&dir)
+        .create("owner", "correct horse battery")
+        .expect("account");
+    let sessions = SessionStore::new(&dir);
+    let now = chrono::Utc::now().timestamp_millis() as u64;
+    let issued = sessions
+        .mint(&account.id, "thief-device", now)
+        .expect("mint");
+    let addr = server::http::serve_ws(
+        "127.0.0.1:0",
+        host.clone(),
+        dir.clone(),
+        Duration::from_secs(5),
+    )
+    .await
+    .expect("bind");
+
+    let (mut write, mut lines) = connect(addr).await;
+    send(
+        &mut write,
+        &json!({"version": openbutler_protocol::DAEMON_PROTOCOL_VERSION, "id": "a1", "action": "auth", "token": issued.token}),
+    )
+    .await;
+    let ack = recv(&mut lines).await;
+    assert_eq!(ack["ok"], true, "admitted: {ack}");
+
+    // Revoke out from under the idle connection; it sends nothing more.
+    sessions.revoke(&issued.id, now).expect("revoke");
+
+    // Within one lease the door closes it: EOF or a close frame, and
+    // categorically before the 45 s bound below.
+    let outcome = tokio::time::timeout(Duration::from_secs(45), lines.next()).await;
+    assert!(
+        matches!(outcome, Ok(None) | Ok(Some(Ok(Message::Close(_))))),
+        "the revoked connection ends within one lease: {outcome:?}"
+    );
+
+    host.request_shutdown();
+    let _ = std::fs::remove_dir_all(&dir);
+}
