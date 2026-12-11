@@ -16,6 +16,7 @@ mod catalog_pick;
 pub mod clients;
 mod commands;
 mod config_report;
+mod executor_origins;
 pub mod fanout;
 mod host;
 mod identity;
@@ -72,6 +73,7 @@ const PRE_ATTACH: &[&str] = &[
     "auth.logout",
     "device.list",
     "device.revoke",
+    "executor.origins",
     "settings.reload",
     "settings.setup",
     "settings.setup.review",
@@ -457,6 +459,9 @@ fn route(
         // — the machine identity signs in nowhere, so it has no account.
         "device.list" => identity::list(data_dir, state, request),
         "device.revoke" => identity::revoke(data_dir, state, request),
+        // This account's enrolled origin machines (packaging spec
+        // section 6): durable rows plus live flags, computed here.
+        "executor.origins" => executor_origins::list(data_dir, state, request),
         "user.list" => match users::list(data_dir) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),

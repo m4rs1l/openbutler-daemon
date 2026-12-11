@@ -373,21 +373,40 @@ where
                 .payload
                 .get("originCredential")
                 .and_then(Value::as_str);
-            let (enrolled_credential, claim_refusal) =
-                match origin_store.claim(&origin, &claim_account, presented) {
-                    Ok(crate::store::executor_origins::ClaimOutcome::Enrolled(credential)) => {
-                        (Some(credential), None)
-                    }
-                    Ok(crate::store::executor_origins::ClaimOutcome::Existing) => (None, None),
-                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedAccount) => (
-                        None,
-                        Some("That origin is already claimed by another account."),
-                    ),
-                    Ok(crate::store::executor_origins::ClaimOutcome::RefusedCredential) => {
-                        (None, Some("The origin credential was refused."))
-                    }
-                    Err(_) => (None, Some("The origin could not be claimed.")),
-                };
+            let field = |key: &str| {
+                request
+                    .payload
+                    .get(key)
+                    .and_then(Value::as_str)
+                    .filter(|value| {
+                        !value.is_empty()
+                            && value.chars().count() <= 64
+                            && value.chars().all(|c| !c.is_control())
+                    })
+                    .map(str::to_owned)
+            };
+            let origin_label = field("originLabel");
+            let origin_platform = field("originPlatform");
+            let (enrolled_credential, claim_refusal) = match origin_store.claim_with_fields(
+                &origin,
+                &claim_account,
+                presented,
+                origin_label.as_deref(),
+                origin_platform.as_deref(),
+            ) {
+                Ok(crate::store::executor_origins::ClaimOutcome::Enrolled(credential)) => {
+                    (Some(credential), None)
+                }
+                Ok(crate::store::executor_origins::ClaimOutcome::Existing) => (None, None),
+                Ok(crate::store::executor_origins::ClaimOutcome::RefusedAccount) => (
+                    None,
+                    Some("That origin is already claimed by another account."),
+                ),
+                Ok(crate::store::executor_origins::ClaimOutcome::RefusedCredential) => {
+                    (None, Some("The origin credential was refused."))
+                }
+                Err(_) => (None, Some("The origin could not be claimed.")),
+            };
             if let Some(sentence) = claim_refusal {
                 let _ = reply(&outbound, dispatch::envelope_failure(&request.id, sentence)).await;
                 drop(dispatch_state);

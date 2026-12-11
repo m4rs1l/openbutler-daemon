@@ -150,10 +150,18 @@ impl TurnRunner {
                                 )
                                 .await
                                 {
-                                    Err(failure) => (
-                                        json!({ "status": "error", "error": failure.to_string() }),
-                                        false,
-                                    ),
+                                    Err(failure) => {
+                                        let mut result = json!({
+                                            "status": "error",
+                                            "error": failure.to_string()
+                                        });
+                                        if let Some(remediation) =
+                                            failure.remediation(&self.data_root, &context.origin)
+                                        {
+                                            result["remediation"] = remediation;
+                                        }
+                                        (result, false)
+                                    }
                                     Ok(GateDecision::Refused { message }) => {
                                         (json!({ "status": "error", "error": message }), false)
                                     }

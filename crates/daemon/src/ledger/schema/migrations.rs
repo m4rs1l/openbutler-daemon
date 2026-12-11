@@ -219,6 +219,21 @@ pub(super) fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), Le
                 ON openbutler_actions(state, updated_at);",
         ))?;
     }
+    // v19: an executor enrollment remembers the machine's label and
+    // platform (packaging spec section 6), claimed at subscribe time
+    // and shown in the origin listing. Existing rows read empty.
+    ensure_column(
+        connection,
+        "executor_origins",
+        "label",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
+    ensure_column(
+        connection,
+        "executor_origins",
+        "platform",
+        "TEXT NOT NULL DEFAULT ''",
+    )?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

@@ -27,7 +27,8 @@ pub const CLASSIFY_TIMEOUT_SECONDS: u64 = 10;
 fn origin_unreachable() -> Value {
     json!({
         "status": "error",
-        "error": BackendFailure::OriginUnreachable.to_string()
+        "error": BackendFailure::OriginUnreachable.to_string(),
+        "remediation": { "installCommand": super::install_command_for(None) }
     })
 }
 

@@ -131,6 +131,8 @@ pub fn schema_sql() -> String {
             origin TEXT PRIMARY KEY,
             account_id TEXT NOT NULL,
             credential_hash TEXT NOT NULL,
+            label TEXT NOT NULL DEFAULT '',
+            platform TEXT NOT NULL DEFAULT '',
             created_at_ms INTEGER NOT NULL
         );
         CREATE TABLE IF NOT EXISTS openbutler_usage (
