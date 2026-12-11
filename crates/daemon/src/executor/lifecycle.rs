@@ -157,7 +157,10 @@ fn is_executor_process(pid: u64) -> bool {
     // truncates comm to 15 chars, so `openbutler-executor` reads
     // back as `openbutler-exec` there while the exe path stays
     // exact on every platform.
-    let stem = process.exe().file_stem().map(|stem| stem.to_string_lossy().to_lowercase());
+    let stem = process
+        .exe()
+        .and_then(|path| path.file_stem())
+        .map(|stem| stem.to_string_lossy().to_lowercase());
     match stem {
         Some(stem) => stem == "openbutlerd" || stem == "openbutler-executor",
         None => {
