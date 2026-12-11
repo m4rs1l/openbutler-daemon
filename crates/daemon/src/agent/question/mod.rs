@@ -1,6 +1,11 @@
 //! Questions: the ask/answer queue the owner sees (`requestQuestion`,
 //! `answerQuestion` ports) and the channel the `question` tool holds.
-use super::*;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use super::{QueuedQuestion, TurnRunner};
+use crate::tool_runtime::pipeline::{AskFuture, AskPort};
 
 impl TurnRunner {
     /// Queues one model question and waits for the owner's answer

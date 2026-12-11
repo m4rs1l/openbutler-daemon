@@ -1,6 +1,10 @@
 //! Manual approvals: the queue the gate parks on, and how a decision
 //! reaches the run (`requestManualApproval` / `approveToolCall` ports).
-use super::*;
+use std::sync::atomic::Ordering;
+use std::time::Duration;
+
+use super::{PendingApproval, SessionState, TurnRunner};
+use crate::tool_runtime::pipeline::ApprovalOutcome;
 
 impl TurnRunner {
     /// The pending approval for visibility surfaces (c3): its id — the

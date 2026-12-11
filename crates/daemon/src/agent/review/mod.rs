@@ -19,3 +19,16 @@ pub(super) fn review_id(session: &str) -> String {
         REVIEW_SEQUENCE.fetch_add(1, Ordering::SeqCst)
     )
 }
+
+#[cfg(test)]
+mod tests {
+    use super::review_id;
+
+    #[test]
+    fn every_review_call_gets_its_own_id() {
+        let first = review_id("ses-CSTDN0000");
+        let second = review_id("ses-CSTDN0000");
+        assert_ne!(first, second, "two reviews must not share one route");
+        assert!(first.starts_with("ses-CSTDN0000-rv"), "{first}");
+    }
+}

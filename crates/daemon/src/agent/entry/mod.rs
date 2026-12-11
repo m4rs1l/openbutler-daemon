@@ -1,6 +1,12 @@
 //! Transcript entry construction: one owner message, one assistant block,
 //! one tool row and one notice - how they are built, grown and settled.
-use super::*;
+use chrono::Utc;
+use openbutler_protocol::SessionEntryMeta;
+use openbutler_protocol::entry::{NoticeTone, SessionEntry, TurnOutcome, UserEntrySource};
+use serde_json::{Value, json};
+
+use super::{SessionState, TurnRequest};
+use crate::state::SessionRecord;
 use openbutler_protocol::entry::EntryInternal;
 
 /// The model-visible user message: host-context labels in front of the raw
