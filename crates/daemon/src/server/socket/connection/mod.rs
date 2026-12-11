@@ -161,7 +161,7 @@ where
         let admitted = tokio::time::timeout(auth_timeout, admission)
             .await
             .unwrap_or(None);
-        let (remote_identity, version, capabilities) = match admitted {
+        let (admitted_identity, version, capabilities) = match admitted {
             Some((identity, version, capabilities)) => (Some(identity), version, capabilities),
             None => (
                 None,
@@ -169,6 +169,7 @@ where
                 Vec::new(),
             ),
         };
+        remote_identity = admitted_identity;
         negotiated_version = version;
         negotiated_capabilities = capabilities;
         if remote_identity.is_none() {
