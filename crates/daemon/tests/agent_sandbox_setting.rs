@@ -13,7 +13,7 @@ use common::temp_data_dir;
 use openbutler_daemon::dispatch::{DispatchState, Host, handle};
 use openbutler_daemon::sandbox::lifecycle::{agent_computer_on, migrate_agent_sandbox_setting};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn call(host: &Host, dir: &Path, op: &str) -> DaemonResponse {
     let mut state = DispatchState::new();
@@ -108,7 +108,9 @@ fn unknown_daemon_key_names_both_known_keys() {
     std::fs::write(dir.join("settings.yaml"), "daemon:\n  bogus: 1\n").unwrap();
     let error = openbutler_daemon::settings::load_settings(&dir).unwrap_err();
     assert!(
-        error.to_string().contains("(known: listen, agentSandbox)"),
+        error
+            .to_string()
+            .contains("(known: listen, agentSandbox, backupKeep, backupSchedule)"),
         "got: {error}"
     );
     let _ = std::fs::remove_dir_all(&dir);
@@ -184,5 +186,123 @@ fn enable_refuses_when_docker_does_not_answer() {
         settings_text(&dir)
     );
     assert!(!agent_computer_on(&dir));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn call_action(
+    host: &Host,
+    dir: &Path,
+    action: &str,
+    fields: Vec<(&str, Value)>,
+) -> DaemonResponse {
+    let mut state = DispatchState::new();
+    state.trust_machine_identity();
+    let mut request = DaemonRequest::new("r1", action);
+    for (key, value) in fields {
+        request = request.with(key, value);
+    }
+    handle(host, dir, &mut state, &request)
+}
+
+#[test]
+fn backup_schedule_enable_defaults_the_interval_and_persists() {
+    let dir = temp_data_dir("backup-schedule-on");
+    let host = Host::new();
+    host.reload_settings(&dir).unwrap();
+
+    let answer = success_json(call_action(
+        &host,
+        &dir,
+        "settings.set-backup-schedule",
+        vec![("enabled", json!(true))],
+    ));
+    assert_eq!(answer["enabled"], json!(true));
+    assert_eq!(
+        answer["everySeconds"],
+        json!(86_400),
+        "absent interval: the daemon default"
+    );
+    let loaded = openbutler_daemon::settings::load_settings(&dir).unwrap();
+    assert_eq!(
+        loaded
+            .store
+            .daemon
+            .and_then(|daemon| daemon.backup_schedule),
+        Some(openbutler_daemon::settings::BackupScheduleSettings {
+            enabled: true,
+            every_seconds: 86_400,
+        })
+    );
+
+    let answer = success_json(call_action(
+        &host,
+        &dir,
+        "settings.set-backup-schedule",
+        vec![("enabled", json!(false))],
+    ));
+    assert_eq!(answer["enabled"], json!(false));
+    let loaded = openbutler_daemon::settings::load_settings(&dir).unwrap();
+    assert_eq!(
+        loaded
+            .store
+            .daemon
+            .and_then(|daemon| daemon.backup_schedule)
+            .map(|schedule| schedule.enabled),
+        Some(false)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backup_schedule_below_the_minimum_refuses_before_writing() {
+    let dir = temp_data_dir("backup-schedule-small");
+    let host = Host::new();
+    host.reload_settings(&dir).unwrap();
+
+    let error = failure_text(call_action(
+        &host,
+        &dir,
+        "settings.set-backup-schedule",
+        vec![("enabled", json!(true)), ("everySeconds", json!(60))],
+    ));
+    assert!(error.contains("at least 300"), "got: {error}");
+    assert!(
+        !settings_text(&dir).contains("backupSchedule"),
+        "a refused schedule writes nothing: {}",
+        settings_text(&dir)
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn backup_keep_and_schedule_parse_from_the_document() {
+    let dir = temp_data_dir("backup-schema-fields");
+    std::fs::write(
+        dir.join("settings.yaml"),
+        "daemon:\n  backupKeep: 25\n  backupSchedule:\n    enabled: true\n    everySeconds: 3600\n",
+    )
+    .unwrap();
+    let loaded = openbutler_daemon::settings::load_settings(&dir).unwrap();
+    let daemon = loaded.store.daemon.clone().expect("the daemon section");
+    assert_eq!(daemon.backup_keep, Some(25));
+    assert_eq!(
+        daemon.backup_schedule,
+        Some(openbutler_daemon::settings::BackupScheduleSettings {
+            enabled: true,
+            every_seconds: 3600,
+        })
+    );
+
+    std::fs::write(dir.join("settings.yaml"), "daemon:\n  backupKeep: many\n").unwrap();
+    let error = openbutler_daemon::settings::load_settings(&dir).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("daemon.backupKeep must be a whole number"),
+        "got: {error}"
+    );
+
     let _ = std::fs::remove_dir_all(&dir);
 }

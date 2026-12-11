@@ -20,15 +20,9 @@ use crate::sandbox::lifecycle;
 
 fn persist(host: &Host, data_dir: &Path, value: bool) -> Result<(), String> {
     let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    let listen = loaded
-        .store
-        .daemon
-        .as_ref()
-        .and_then(|daemon| daemon.listen.clone());
-    loaded.store.daemon = Some(crate::settings::schema::DaemonSettings {
-        listen,
-        agent_sandbox: Some(value),
-    });
+    let mut daemon = loaded.store.daemon.clone().unwrap_or_default();
+    daemon.agent_sandbox = Some(value);
+    loaded.store.daemon = Some(daemon);
     crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())

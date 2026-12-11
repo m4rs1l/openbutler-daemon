@@ -617,7 +617,7 @@ fn daemon_listen_validates_through_the_shared_rule() {
     put(&root, "settings.yaml", "daemon:\n  extra: 1\n");
     assert_eq!(
         load_err(&root),
-        "extra is not a daemon setting openbutler knows (known: listen, agentSandbox)"
+        "extra is not a daemon setting openbutler knows (known: listen, agentSandbox, backupKeep, backupSchedule)"
     );
 }
 

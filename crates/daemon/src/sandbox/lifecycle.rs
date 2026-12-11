@@ -88,15 +88,9 @@ pub fn migrate_agent_sandbox_setting(data_dir: &Path) -> Result<bool, String> {
     if !has_trees {
         return Ok(false);
     }
-    let listen = loaded
-        .store
-        .daemon
-        .as_ref()
-        .and_then(|daemon| daemon.listen.clone());
-    loaded.store.daemon = Some(crate::settings::schema::DaemonSettings {
-        listen,
-        agent_sandbox: Some(true),
-    });
+    let mut daemon = loaded.store.daemon.clone().unwrap_or_default();
+    daemon.agent_sandbox = Some(true);
+    loaded.store.daemon = Some(daemon);
     crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
     Ok(true)
 }

@@ -76,6 +76,9 @@ const PRE_ATTACH: &[&str] = &[
     "settings.setup",
     "settings.setup.review",
     "admin.backup",
+    "admin.backup-list",
+    "admin.backup-delete",
+    "admin.backup-restore",
     "user.list",
     "user.add",
     "user.remove",
@@ -84,6 +87,7 @@ const PRE_ATTACH: &[&str] = &[
     "user.passwd",
     "mcp.manage",
     "settings.set-agent-computer",
+    "settings.set-backup-schedule",
     "settings.set-listen",
     "settings.set-trusted-paths",
     "settings.set-update",
@@ -549,6 +553,88 @@ fn route(
                 failure(request, error)
             }
         },
+        "admin.backup-list" => match crate::backup::list(data_dir, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "admin.backup-delete" => match crate::backup::delete(data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.backup_deleted",
+                    payload["id"].as_str().unwrap_or(""),
+                    "ok",
+                    "",
+                );
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.backup_deleted",
+                    "",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "admin.backup-restore" => match crate::backup::restore_prepare(data_dir, request) {
+            Ok(payload) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.backup_restored",
+                    payload["id"].as_str().unwrap_or(""),
+                    "ok",
+                    "",
+                );
+                // The swap runs with the host down (post-serve, in
+                // main); the control plane's health pass brings the
+                // host back on the restored state.
+                host.request_shutdown();
+                success(request, payload)
+            }
+            Err(error) => {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.backup_restored",
+                    "",
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            }
+        },
+        "settings.set-backup-schedule" => {
+            match crate::settings::backup_schedule::handle(host, data_dir, request) {
+                Ok(payload) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.settings_changed",
+                        "backup-schedule",
+                        "ok",
+                        "",
+                    );
+                    success(request, payload)
+                }
+                Err(error) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.settings_changed",
+                        "backup-schedule",
+                        "failed",
+                        &error,
+                    );
+                    failure(request, error)
+                }
+            }
+        }
         "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
             Ok(payload) => {
                 audit_event(

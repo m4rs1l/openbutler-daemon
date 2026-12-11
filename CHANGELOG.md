@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Backup lifecycle: snapshots are named (`<YYYYMMDD-HHMMSS>-<4hex>`),
+  built in staging and atomically renamed with a `manifest.json`,
+  listed/deleted/restored by id, and pruned to the newest
+  `daemon.backupKeep` (default 10) after every create. Restore is
+  supervised: the host verifies the snapshot, swaps the data
+  directory and sandbox trees with the previous state kept beside
+  it, and the control plane brings the host back on the restored
+  state. `settings.set-backup-schedule` turns on automatic
+  time-based snapshots through the same path.
+
 ## [0.1.1] - 2026-12-11
 
 ### Added

@@ -31,15 +31,13 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
         None => None,
     };
     let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    let agent_sandbox = loaded
-        .store
-        .daemon
-        .as_ref()
-        .and_then(|daemon| daemon.agent_sandbox);
-    loaded.store.daemon = listen.clone().map(|value| DaemonSettings {
-        listen: Some(value),
-        agent_sandbox,
-    });
+    let mut daemon = loaded.store.daemon.clone().unwrap_or_default();
+    daemon.listen = listen.clone();
+    loaded.store.daemon = (daemon.listen.is_some()
+        || daemon.agent_sandbox.is_some()
+        || daemon.backup_keep.is_some()
+        || daemon.backup_schedule.is_some())
+    .then_some(daemon);
     crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())?;

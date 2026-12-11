@@ -203,6 +203,29 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // The host is up: any earlier operator stop no longer applies -
         // starting is itself the decision to run again.
         openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir());
+        // An armed backup restore swaps the data directory before
+        // anything reads it (settings reload below must see the
+        // restored state). A failed completion refuses the boot
+        // rather than serving a half-swapped directory as truth.
+        match openbutler_daemon::backup::perform_pending_restore(&config::data_dir()) {
+            Ok(openbutler_daemon::backup::RestoreOutcome::Restored { pre_restore }) => {
+                eprintln!(
+                    "openbutlerd: backup restore completed; previous state kept at {}",
+                    pre_restore.display()
+                );
+            }
+            Ok(openbutler_daemon::backup::RestoreOutcome::Aborted) => {
+                eprintln!(
+                    "openbutlerd: pending backup restore aborted before the swap; previous state kept"
+                );
+            }
+            Ok(openbutler_daemon::backup::RestoreOutcome::None) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: backup restore: {error}");
+                return ExitCode::FAILURE;
+            }
+        }
+        openbutler_daemon::backup::cleanup_staging(&config::data_dir());
         let host = Arc::new(Host::new());
         // The host-wide log: every subsystem reaches it through
         // `host.logger()`; this process keeps its own clone for the
@@ -346,6 +369,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // racing it deadlocks the first pump pass on Windows
         // (`database is locked`).
         host.spawn_schedule_pump(&config::data_dir());
+        // The automatic snapshot loop: same due-check cadence as the
+        // supervisor's health pass, snapshots through the manual path.
+        tokio::spawn(openbutler_daemon::backup::schedule_loop(
+            config::data_dir(),
+        ));
         // The patch-update check retrieves in the background (jittered
         // first pass, then daily); the swap waits for the operator's
         // `openbutler daemon update`, never for this loop.
@@ -424,6 +452,21 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // Drain the writer queue before the process ends: the last
         // records must be on disk, not in the channel.
         logger.flush();
+        // An armed restore swaps now, with the host fully down; the
+        // supervisor's health pass brings the host back on the
+        // restored state (or the operator restarts it by hand).
+        match openbutler_daemon::backup::execute_armed_restore(&config::data_dir()) {
+            Ok(Some(pre_restore)) => {
+                eprintln!(
+                    "openbutlerd: backup restore swapped in; previous state kept at {}",
+                    pre_restore.display()
+                );
+            }
+            Ok(None) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: backup restore swap: {error}");
+            }
+        }
         code
     })
 }

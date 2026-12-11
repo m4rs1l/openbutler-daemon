@@ -39,7 +39,7 @@ pub struct SettingsStore {
 /// validated by the same rule the daemon binds by; the agent
 /// computer setting is the admin's on/off for the per-account
 /// containers (absent = off).
-#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
 /// The `settings.yaml` file shape (daemon section plus the store).
 pub struct DaemonSettings {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -50,6 +50,28 @@ pub struct DaemonSettings {
         skip_serializing_if = "Option::is_none"
     )]
     pub agent_sandbox: Option<bool>,
+    #[serde(
+        rename = "backupKeep",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_keep: Option<u64>,
+    #[serde(
+        rename = "backupSchedule",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub backup_schedule: Option<BackupScheduleSettings>,
+}
+
+/// The automatic snapshot switch: on/off plus the interval between
+/// scheduled snapshots, in seconds (the daemon validates the range
+/// when the setting is written; the file shape only carries facts).
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize)]
+pub struct BackupScheduleSettings {
+    pub enabled: bool,
+    #[serde(rename = "everySeconds")]
+    pub every_seconds: u64,
 }
 
 /// The empty machine: no providers, no MCP servers, folder-scoped approval.
