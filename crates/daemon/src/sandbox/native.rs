@@ -38,18 +38,27 @@ impl NativeSandbox {
     /// Detection for this machine: platform probes, fail-honest.
     /// Cached per process — a platform capability does not change
     /// at runtime, and hot paths (every spawn, every gate check)
-    /// must not re-probe the machine each call. On Windows the
-    /// build-number floor is necessary but not sufficient (MXC can
-    /// still refuse process creation on a given machine), so an MXC
-    /// verdict additionally proves itself with one real container
-    /// run; a machine whose MXC cannot spawn reads ApprovalGated,
-    /// never a boundary it cannot provide.
+    /// must not re-probe the machine each call. A present backend
+    /// binary is necessary but not sufficient (MXC can refuse
+    /// process creation, CI runners can refuse unshare), so an
+    /// MXC/Bwrap/Seatbelt verdict additionally proves itself with
+    /// one real boundary run mirroring the spawn shape; a machine
+    /// whose backend cannot spawn reads ApprovalGated, never a
+    /// boundary it cannot provide.
     pub fn detect() -> Self {
         static CACHE: std::sync::OnceLock<NativeSandbox> = std::sync::OnceLock::new();
         *CACHE.get_or_init(|| {
             let detected = Self::detect_with(&real_probe());
             #[cfg(windows)]
             if detected == Self::Mxc && !mxc_operational() {
+                return Self::ApprovalGated;
+            }
+            #[cfg(target_os = "linux")]
+            if detected == Self::Bwrap && !bwrap_operational() {
+                return Self::ApprovalGated;
+            }
+            #[cfg(target_os = "macos")]
+            if detected == Self::Seatbelt && !seatbelt_operational() {
                 return Self::ApprovalGated;
             }
             detected
@@ -159,9 +168,52 @@ fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
     probe.bwrap_available.then_some(NativeSandbox::Bwrap)
 }
 
+/// Whether bwrap can actually confine a process on this machine
+/// right now, under the shape a real spawn uses (bound temp root +
+/// chdir + unshared namespaces): one trivial run, cached by
+/// [`NativeSandbox::detect`]. Binary presence alone proved too
+/// weak — sandboxed CI runners refuse the unshare bwrap needs.
+#[cfg(target_os = "linux")]
+fn bwrap_operational() -> bool {
+    let temp = std::env::temp_dir();
+    let Some(temp) = temp.to_str() else {
+        return false;
+    };
+    std::process::Command::new("bwrap")
+        .args([
+            "--bind",
+            temp,
+            temp,
+            "--chdir",
+            temp,
+            "--unshare-all",
+            "--die-with-parent",
+            "/bin/true",
+        ])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
 #[cfg(target_os = "macos")]
 fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
     probe.seatbelt_available.then_some(NativeSandbox::Seatbelt)
+}
+
+/// Whether Seatbelt can actually confine a process on this machine
+/// right now: one trivial sandboxed run, cached by
+/// [`NativeSandbox::detect`].
+#[cfg(target_os = "macos")]
+fn seatbelt_operational() -> bool {
+    std::process::Command::new("sandbox-exec")
+        .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
 }
 
 #[cfg(target_os = "windows")]
