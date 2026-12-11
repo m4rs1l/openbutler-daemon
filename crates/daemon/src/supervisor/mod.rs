@@ -28,8 +28,6 @@ mod sandbox_ops;
 pub use host::{restart_host, start_host, stop_host};
 
 #[cfg(test)]
-use admission::{Admitted, admit};
-#[cfg(test)]
 use lifecycle::{lifecycle, lifecycle_with};
 
 /// The socket type this plane answers on: the same WebSocket the host's
@@ -205,7 +203,6 @@ mod tests {
     use tokio_tungstenite::tungstenite::Message;
 
     use super::*;
-    use crate::auth::AuthService;
     use crate::dispatch::{self, DispatchState};
 
     fn state_with(capabilities: &[&str]) -> DispatchState {
