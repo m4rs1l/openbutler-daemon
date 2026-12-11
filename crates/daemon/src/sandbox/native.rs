@@ -345,14 +345,12 @@ pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
     )
 }
 
-/// The `sandbox-exec` invocation for one run: the profile travels
-/// inline (`-p`), the command tail follows unchanged.
+/// The `sandbox-exec` arguments for one run: the profile travels
+/// inline (`-p`), the command tail follows unchanged. Like
+/// [`bwrap_shell_argv`], the result excludes the program itself -
+/// the caller spawns `sandbox-exec` with this argv.
 pub fn seatbelt_shell_argv(profile: &str, program: &str, args: &[String]) -> Vec<String> {
-    let mut argv = vec![
-        "/usr/bin/sandbox-exec".to_owned(),
-        "-p".to_owned(),
-        profile.to_owned(),
-    ];
+    let mut argv = vec!["-p".to_owned(), profile.to_owned()];
     argv.push(program.to_owned());
     argv.extend(args.iter().cloned());
     argv

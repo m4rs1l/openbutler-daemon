@@ -168,10 +168,9 @@ fn the_seatbelt_profile_grants_only_the_roots() {
         "/bin/sh",
         &["-c".to_owned(), "echo hi".to_owned()],
     );
-    assert_eq!(argv[0], "/usr/bin/sandbox-exec");
-    assert_eq!(argv[1], "-p");
-    assert_eq!(argv[2], profile);
-    assert_eq!(&argv[3..], ["/bin/sh", "-c", "echo hi"]);
+    assert_eq!(argv[0], "-p");
+    assert_eq!(argv[1], profile);
+    assert_eq!(&argv[2..], ["/bin/sh", "-c", "echo hi"]);
 }
 
 /// Review Focus 4: the wrap adds a layer, it never bypasses the
