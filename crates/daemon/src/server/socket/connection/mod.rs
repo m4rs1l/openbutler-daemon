@@ -33,7 +33,9 @@ use crate::executor::{OriginBinding, OriginHandle, SubscribeOutcome};
 mod admission;
 mod outbound;
 
-use admission::{admit, next_frame, opens_with_admission, pump_session_valid};
+use admission::{
+    admit, negotiate_hello, next_frame, opens_with_admission, peek_hello, pump_session_valid,
+};
 use outbound::{ClientGuard, EventBuffer, Outbound, RosterGuard, reply};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
@@ -125,14 +127,29 @@ where
     if let Admission::Remote { auth_timeout } = admission {
         dispatch_state.set_remote(true);
         let admission = async {
-            let frame = next_frame(
+            let mut frame = next_frame(
                 &mut reader,
                 &mut admission_decoder,
                 &mut buffer,
                 &mut pending,
             )
             .await?;
-            admit(&auth, &frame, &outbound, &data_dir, "tcp").await
+            // An executor may open with hello instead of auth: agree
+            // the wire version first, then admit the frame after it
+            // against the negotiated one. No hello means the legacy
+            // default, exactly as before.
+            let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+            if peek_hello(&frame).is_some() {
+                expected_version = negotiate_hello(&outbound, &frame).await?;
+                frame = next_frame(
+                    &mut reader,
+                    &mut admission_decoder,
+                    &mut buffer,
+                    &mut pending,
+                )
+                .await?;
+            }
+            admit(&auth, &frame, &outbound, &data_dir, "tcp", expected_version).await
         };
         remote_identity = tokio::time::timeout(auth_timeout, admission)
             .await
@@ -186,9 +203,45 @@ where
         // pipe's historical first request - it waits in the queue the
         // main loop below already drains.
         let opening = next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await;
-        if let Some(frame) = opening {
+        if let Some(mut frame) = opening {
+            // An executor may open with hello instead of admission:
+            // negotiate first, then the frame after it is the opening
+            // frame proper. A refused hello closes the door the same
+            // way a refused admission does.
+            let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+            let mut refused = false;
+            while peek_hello(&frame).is_some() {
+                match negotiate_hello(&outbound, &frame).await {
+                    Some(chosen) => expected_version = chosen,
+                    None => {
+                        refused = true;
+                        break;
+                    }
+                }
+                match next_frame(&mut reader, &mut decoder, &mut buffer, &mut pending).await {
+                    Some(next) => frame = next,
+                    None => {
+                        refused = true;
+                        break;
+                    }
+                }
+            }
+            if refused {
+                drop(dispatch_state);
+                drop(roster);
+                drop_connection(outbound, writer_task).await;
+                return;
+            }
             if opens_with_admission(&frame) {
-                let Some(identity) = admit(&auth, &frame, &outbound, &data_dir, "pipe").await
+                let Some(identity) = admit(
+                    &auth,
+                    &frame,
+                    &outbound,
+                    &data_dir,
+                    "pipe",
+                    expected_version,
+                )
+                .await
                 else {
                     // The refusal is already on the wire; the door
                     // closes the way the remote one does.

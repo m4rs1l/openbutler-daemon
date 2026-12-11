@@ -703,3 +703,66 @@ async fn an_origin_claim_requires_the_enrolled_credential() {
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
+
+#[tokio::test]
+async fn hello_disjoint_ranges_refuse_with_the_update_sentence() {
+    let data_dir = temp_data_dir("remote-hello-disjoint");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let refused = exchange(
+        &mut stream,
+        r#"{"version":99,"id":"hello1","action":"executor.hello","protocolMin":5,"protocolMax":6,"executorVersion":"9.9.9","capabilities":[]}"#,
+    )
+    .await;
+    assert!(
+        refused.contains("No common executor protocol version"),
+        "disjoint hello refuses with the update sentence: {refused}"
+    );
+    assert!(
+        refused.contains("update"),
+        "the sentence names the way out: {refused}"
+    );
+
+    use tokio::io::AsyncReadExt;
+    let mut probe = [0u8; 8];
+    let read = stream.read(&mut probe).await.unwrap_or(0);
+    assert_eq!(read, 0, "the refused hello closes the connection");
+
+    stop(&host, served).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn hello_overlap_then_subscribe_at_the_chosen_version() {
+    let data_dir = temp_data_dir("remote-hello-overlap");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let ack = exchange(
+        &mut stream,
+        r#"{"version":2,"id":"hello1","action":"executor.hello","protocolMin":1,"protocolMax":3,"executorVersion":"0.2.0","capabilities":["classify"]}"#,
+    )
+    .await;
+    let ack_value: serde_json::Value = serde_json::from_str(&ack).expect("hello ack parses");
+    assert_eq!(
+        ack_value["result"]["chosenVersion"], 2,
+        "the highest common version is chosen: {ack}"
+    );
+
+    let origin = "machine-hello-1";
+    let sub_ack = exchange(
+        &mut stream,
+        &format!(
+            r#"{{"version":2,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(
+        sub_ack.contains("subscribed"),
+        "subscribe after hello acks: {sub_ack}"
+    );
+    assert!(registry().get(origin).is_some(), "the pump registered");
+
+    stop(&host, served).await;
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}

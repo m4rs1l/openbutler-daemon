@@ -22,6 +22,18 @@ pub mod routing;
 /// time and reused verbatim when a classify probe dies mid-flight.
 pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace is offline: start its executor with openbutler executor start.";
 
+/// No wire version survived hello negotiation (packaging spec
+/// section 7): the sentence names both ways out, because the fix
+/// may belong to either side.
+pub const HELLO_REFUSED_SENTENCE: &str = "No common executor protocol version. Update the executor (openbutler executor update) or the daemon, then reconnect.";
+
+/// The wire versions this daemon speaks on the executor door. The
+/// executor negotiates against this range at hello; widening it is
+/// the one place a future protocol version joins.
+pub const PROTOCOL_MIN: u32 = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+/// See [`PROTOCOL_MIN`].
+pub const PROTOCOL_MAX: u32 = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+
 /// The output frame cap: chunks never grow past this many bytes
 /// (char-boundary safe - see `bounded_chunks`).
 pub(super) const OUTPUT_CHUNK_CHARS: usize = 4096;
