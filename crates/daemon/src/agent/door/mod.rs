@@ -4,8 +4,9 @@
 //! `controller.sendMessage` fire-and-forget.
 //!
 //! This module is the seam itself (`TurnExecutor`); the production
-//! sidecar-backed implementation lives in `sidecar.rs`, the only
-//! sidecar-aware module in `agent/`.
+//! sidecar-backed implementation lives in `sidecar.rs`. The seam
+//! covers dispatch-facing execution: the kernel still names
+//! `crate::sidecar` types (the door error, the call shapes) directly.
 
 mod sidecar;
 

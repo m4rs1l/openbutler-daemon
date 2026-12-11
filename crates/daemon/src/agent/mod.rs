@@ -19,10 +19,13 @@
 //! Layout: `kernel/` owns the turn types and the loop phases;
 //! `review/`, `approval/`, `question/`, `queue/`, `retry/`,
 //! `compaction/`, `entry/` and `events/` are the loop's subdomains;
-//! `door/` is the dispatch seam (the only sidecar-aware code);
-//! `context/`, `prompt/`, `memory/` and `skills/` build the prompt.
-//! Subdomains depend on kernel types and their own port traits,
-//! never on siblings.
+//! `door/` is the dispatch seam (`TurnExecutor` and its sidecar-backed
+//! implementation); the kernel still names `crate::sidecar` types
+//! directly, carried over from before the split.
+//! `context/`, `prompt/`, `memory/` and `skills/` build the prompt:
+//! `context/` composes the other three, and `entry/` is a shared leaf
+//! the queue, retry and compaction subdomains build on. Other
+//! subdomains depend on kernel types and their own port traits.
 
 mod approval;
 mod compaction;

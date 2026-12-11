@@ -1,6 +1,7 @@
 //! `DoorExecutor`: the production `TurnExecutor` over the sidecar door —
 //! one shared door (spawned on first use) and one runner per session.
-//! The only sidecar-aware module in `agent/`.
+//! The kernel still names `crate::sidecar` types directly; this module
+//! owns the session runners over the shared door.
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
