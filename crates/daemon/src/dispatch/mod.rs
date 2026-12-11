@@ -23,6 +23,7 @@ mod ledger_arms;
 mod lifecycle;
 mod logs;
 mod model_list;
+mod notifications;
 mod permissions;
 pub mod rate;
 pub(crate) mod schedule;
@@ -131,10 +132,9 @@ use openbutler_protocol::action::{Exposure, find as find_action, is_known};
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
 use openbutler_protocol::runtime::view::{ApprovalMode, ReasoningSupport};
-use openbutler_protocol::screen::Tone;
 use openbutler_protocol::session::SessionView;
 use openbutler_protocol::{
-    DAEMON_PROTOCOL_VERSION, DaemonRequest, DaemonResponse, ScreenLine, validate_request,
+    DAEMON_PROTOCOL_VERSION, DaemonRequest, DaemonResponse, validate_request,
 };
 use serde_json::{Value, json};
 
@@ -698,18 +698,9 @@ fn route(
         // — it validates, redacts and stores, pushes the live frame to
         // every other connection, and keeps the read state. View-only
         // sessions read (list); producing is not view-only work.
-        "notifications.emit" => match emit_notification(host, data_dir, state, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
-        "notifications.list" => match list_notifications(data_dir, state, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
-        "notifications.mark-read" => match mark_notifications_read(data_dir, state, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
+        "notifications.emit" => notifications::emit(host, data_dir, state, request),
+        "notifications.list" => notifications::list(data_dir, state, request),
+        "notifications.mark-read" => notifications::mark_read(data_dir, state, request),
         // The login entry: a machine change the host owns, so the host
         // writes it - the foreign-value guard, the unit text and the Run
         // command line all live beside the process that registers them.
@@ -981,136 +972,6 @@ fn bootstrap_runtime_view(
 fn load_view(data_dir: &Path, session_id: &str) -> Option<SessionView> {
     let path = state::record_path(data_dir, session_id)?;
     state::read_session_view(&path, session_id)
-}
-
-/// The caller's inbox scope, from the one identity predicate:
-/// `None` (unrestricted) or `Some(user)` for its own rows only.
-fn notification_scope(state: &DispatchState) -> Option<String> {
-    match state.session_scope() {
-        SessionScope::Unrestricted => None,
-        SessionScope::OwnedBy(user) => Some(user),
-    }
-}
-
-/// `notifications.emit`: parse the payload the contract documents, let
-/// the service validate, redact and store it under the caller's
-/// account, then push the live frame to that account's other
-/// connections. The record is the truth; the push is best effort —
-/// a dropped frame still leaves the inbox correct.
-fn emit_notification(
-    host: &Host,
-    data_dir: &Path,
-    state: &DispatchState,
-    request: &DaemonRequest,
-) -> Result<serde_json::Value, String> {
-    let payload: openbutler_protocol::payloads::integrations::NotificationsEmitPayload =
-        request.parse().map_err(|error| error.to_string())?;
-    let kind = payload.kind;
-    let title = payload.title;
-    let body = payload.body;
-    let level = payload.level;
-    let session = payload.session;
-    let dedupe_key = payload.dedupe_key;
-    let extra = payload.extra;
-    let emit = crate::notifications::Emit {
-        kind,
-        level,
-        title,
-        body,
-        session,
-        dedupe_key,
-        extra,
-        source: state.actor().to_owned(),
-        user_id: state.user().to_owned(),
-    };
-    let recipient = state.user().to_owned();
-    let (view, deduped) = crate::notifications::emit(data_dir, emit)?;
-    let requester = state.sink.clone();
-    let delivered = host.clients().broadcast_notification(
-        &view.title,
-        &view.body,
-        requester.as_ref(),
-        Some(recipient.as_str()),
-    );
-    Ok(serde_json::json!({
-        "id": view.id,
-        "deduped": deduped,
-        "notification": view,
-        "delivered": delivered,
-    }))
-}
-
-/// `notifications.list`: the rows, the count, and the screen the host
-/// composes — marks and attention tones included, so no client decides
-/// what a row says.
-fn list_notifications(
-    data_dir: &Path,
-    state: &DispatchState,
-    request: &DaemonRequest,
-) -> Result<serde_json::Value, String> {
-    let payload: openbutler_protocol::payloads::integrations::NotificationsListPayload =
-        request.parse().map_err(|error| error.to_string())?;
-    let limit = payload.limit;
-    let unread_only = payload.unread_only;
-    let kind = payload.kind;
-    let (rows, unread) = crate::notifications::list(
-        data_dir,
-        limit as usize,
-        unread_only,
-        kind.as_deref(),
-        notification_scope(state).as_deref(),
-    );
-    Ok(serde_json::json!({
-        "notifications": rows,
-        "unread": unread,
-        "lines": notification_lines(&rows),
-    }))
-}
-
-/// `notifications.mark-read`: one id or the whole inbox; the count of
-/// rows that actually changed comes back.
-fn mark_notifications_read(
-    data_dir: &Path,
-    state: &DispatchState,
-    request: &DaemonRequest,
-) -> Result<serde_json::Value, String> {
-    let payload: openbutler_protocol::payloads::integrations::NotificationsMarkReadPayload =
-        request.parse().map_err(|error| error.to_string())?;
-    let all = payload.all;
-    let id = payload.notification_id;
-    let marked = crate::notifications::mark_read(
-        data_dir,
-        if all { None } else { id.as_deref() },
-        notification_scope(state).as_deref(),
-    )?;
-    Ok(serde_json::json!({ "marked": marked }))
-}
-
-/// The inbox screen: one line per row — read mark, attention tag,
-/// headline, and the id (scripts select by it). Read rows fall to the
-/// plain tone; an unread error or warn carries the attention tone.
-fn notification_lines(
-    rows: &[openbutler_protocol::notifications::NotificationView],
-) -> Vec<ScreenLine> {
-    if rows.is_empty() {
-        return vec![ScreenLine::plain("No notifications.")];
-    }
-    rows.iter()
-        .map(|row| {
-            let mark = if row.read { "●" } else { "○" };
-            // if/else, not a string-literal match: the catalog test reads
-            // every line-starting arm literal in this file as an action.
-            let (tone, tag) = if row.level == "error" {
-                (Tone::Warn, "[error] ")
-            } else if row.level == "warn" {
-                (Tone::Warn, "[warn] ")
-            } else {
-                (Tone::Info, "")
-            };
-            let tone = if row.read { Tone::Plain } else { tone };
-            ScreenLine::with(tone, format!("{mark} {tag}{}  {}", row.title, row.id))
-        })
-        .collect()
 }
 
 /// `requireString(value, name, max)`: the protocol validator with its

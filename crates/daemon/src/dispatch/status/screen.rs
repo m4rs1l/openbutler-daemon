@@ -5,7 +5,7 @@ use std::path::Path;
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
-use super::super::notification_scope;
+use super::super::notifications::notification_scope;
 use crate::dispatch::{DispatchState, Host, SessionScope, failure, success};
 
 pub fn status(
