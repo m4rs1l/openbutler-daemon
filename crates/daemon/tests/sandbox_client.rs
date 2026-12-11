@@ -112,7 +112,11 @@ fn walk(dir: &std::path::Path, hits: &mut Vec<String>) {
             continue;
         }
         // The transport's docker module is the one place a socket path lives.
-        if path.ends_with("sandbox/transport/docker.rs") {
+        if path
+            .to_string_lossy()
+            .replace('\\', "/")
+            .ends_with("sandbox/transport/docker.rs")
+        {
             continue;
         }
         let Ok(text) = std::fs::read_to_string(&path) else {

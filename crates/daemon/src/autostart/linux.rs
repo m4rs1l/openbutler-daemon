@@ -68,7 +68,7 @@ fn systemctl(arguments: &[&str]) -> Result<(), String> {
 /// `$XDG_CONFIG_HOME`, else `~/.config`: the directory systemd reads user
 /// units from.
 #[cfg(target_os = "linux")]
-fn config_dir() -> Result<PathBuf, String> {
+pub(crate) fn config_dir() -> Result<PathBuf, String> {
     if let Some(dir) = std::env::var_os("XDG_CONFIG_HOME").filter(|value| !value.is_empty()) {
         return Ok(PathBuf::from(dir));
     }

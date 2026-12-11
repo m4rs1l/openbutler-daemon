@@ -67,7 +67,7 @@ pub fn install(entry: &Entry) -> Result<String, String> {
     }
     #[cfg(target_os = "linux")]
     {
-        let config_dir = config_dir()?;
+        let config_dir = linux::config_dir()?;
         linux::install(&config_dir, entry)?;
     }
     #[cfg(target_os = "macos")]
@@ -155,7 +155,7 @@ pub fn installed(program: &std::path::Path) -> bool {
     #[cfg(target_os = "linux")]
     {
         let _ = program;
-        config_dir()
+        linux::config_dir()
             .map(|dir| {
                 std::fs::read_to_string(linux::unit_path(&dir))
                     .map(|text| text.contains("supervise"))
@@ -190,7 +190,7 @@ pub fn uninstall(program: &std::path::Path) -> Result<String, String> {
     #[cfg(target_os = "linux")]
     {
         let _ = program;
-        let config_dir = config_dir()?;
+        let config_dir = linux::config_dir()?;
         linux::remove(&config_dir)?;
     }
     #[cfg(target_os = "macos")]

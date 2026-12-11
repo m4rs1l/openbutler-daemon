@@ -157,6 +157,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_host_binary_written_without_the_execute_bit_gains_it() {
+        use super::apply::make_executable;
         use std::os::unix::fs::PermissionsExt;
         let directory = std::env::temp_dir().join(format!("ob-exec-test-{}", std::process::id()));
         std::fs::create_dir_all(&directory).unwrap();
