@@ -132,6 +132,14 @@ pub async fn serve(data_dir: &Path) -> Result<(), String> {
     }
     write_pid_file(data_dir, u64::from(std::process::id()))
         .map_err(|error| format!("the executor pid: {error}"))?;
+    // First start under the standard layout registers the executor's
+    // own sign-in entry, the way the host provisions its supervisor:
+    // reported, never fatal, because the serve runs either way.
+    if let Ok(exe) = std::env::current_exe()
+        && let Err(error) = crate::autostart::ensure_executor_entry(&exe)
+    {
+        eprintln!("openbutler-executor: start-at-sign-in was not registered: {error}");
+    }
     // Hold the lock (`file`) for the whole dial: the pump below is this
     // process's life. A clean end or a refusal both return here; the
     // process exit releases the lock, and the pid file is cleared so
