@@ -15,6 +15,7 @@ permissions:
 
 jobs:
   CLAAssistant:
+    name: "CLA Assistant"
     runs-on: ubuntu-latest
     steps:
       - name: "CLA Assistant"
@@ -26,6 +27,7 @@ jobs:
           path-to-signatures: 'signatures/version1/cla.json'
           path-to-document: 'https://github.com/m4rs1l/openbutler-daemon/blob/main/CLA.md'
           # The signatures branch must not be protected: the bot commits
-          # directly to it.
-          branch: 'main'
+          # directly to it. It lives apart from main so branch protection
+          # on main never blocks a signature commit.
+          branch: 'cla-signatures'
           allowlist: m4rs1l,dependabot[bot]
