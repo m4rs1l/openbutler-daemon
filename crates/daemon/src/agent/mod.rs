@@ -42,27 +42,15 @@ use std::time::Duration;
 use chrono::Utc;
 use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{NoticeTone, SessionEntry, TurnOutcome, UserEntrySource};
-use openbutler_protocol::session::{
-    ToolCallRequest, ToolChange, ToolData, ToolEffect, ToolNetwork, ToolOutbound, ToolReversible,
-};
 use serde_json::{Value, json};
 use tokio::sync::Mutex;
 use uuid::Uuid;
 
-use crate::ledger::{LedgerWriter, StepUsageReport, UsageInput};
-use crate::sidecar::{DoorError, SidecarDoor, sidecar_call};
+use crate::ledger::StepUsageReport;
+use crate::sidecar::{DoorError, SidecarDoor};
 use crate::state::{self, SessionRecord, StateError};
-use crate::tool_runtime::catalog::native_definition;
-use crate::tool_runtime::format::format_tool_result;
-use crate::tool_runtime::pipeline::{
-    ApprovalOutcome, AskFuture, AskPort, GateDecision, GateReason, ToolCallContext,
-    proposal_failure, run_tool_call, stop_result, stopped_result,
-};
-use entry::{finish_user_entry, push_notice, settle_tool_entry};
+use crate::tool_runtime::pipeline::{ApprovalOutcome, AskFuture, AskPort};
 use events::PublishSnapshot;
-use kernel::binding::account_is_unrestricted;
-use kernel::settle::BusyGuard;
-use queue::push_user_entry;
 
 /// Host-authored stop: the source has no counter because its loop is
 /// SDK-owned; a runaway tool loop must not hold the turn (and the

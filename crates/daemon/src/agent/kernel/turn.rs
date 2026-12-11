@@ -1,7 +1,7 @@
 //! The turn loop: admission, the batch loop over door steps, and
 //! settlement. Tool execution between steps lives in `execution.rs`.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
@@ -16,8 +16,8 @@ use uuid::Uuid;
 use super::super::entry::{finish_user_entry, push_notice, settle_tool_entry};
 use super::super::queue::push_user_entry;
 use super::super::{
-    DEFAULT_APPROVAL_TIMEOUT_SECONDS, MAX_TOOL_STEPS, SessionState, TurnError, TurnReport,
-    TurnRequest, TurnRunner,
+    DEFAULT_APPROVAL_TIMEOUT_SECONDS, MAX_TOOL_STEPS, TurnError, TurnReport, TurnRequest,
+    TurnRunner,
 };
 use super::binding::account_is_unrestricted;
 use super::settle::BusyGuard;
