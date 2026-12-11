@@ -12,7 +12,7 @@
 //!   the settlement save — plus a best-effort 1 s dirty save during the
 //!   stream (the legacy debounce's role).
 //! - **The system prompt and its context are landed** (`prompt`,
-//!   `providers`, `context`); the batch loop executes tools host-side
+//!   `memory`, `skills`, `context`); the batch loop executes tools host-side
 //!   between steps, while the visible queue and the approval API live
 //!   in their own modules.
 
@@ -22,11 +22,12 @@ pub mod context;
 mod entry;
 pub mod events;
 pub mod executor;
+pub mod memory;
 pub mod prompt;
-pub mod providers;
 mod question;
 pub mod queue;
 mod retry;
+pub mod skills;
 
 pub use executor::TurnExecutor;
 pub use queue::QueueAction;

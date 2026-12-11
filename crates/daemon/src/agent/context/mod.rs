@@ -8,15 +8,15 @@
 
 use std::path::PathBuf;
 
+use super::memory::{
+    MEMORY_USER_CONTEXT_MAX_BYTES, memory_paths, profile_availability, read_memory_file,
+    read_memory_index, scratch_root, truncation_notice,
+};
 use super::prompt::{
     AGENT_BASE, AgentBase, CUSTODIAN_BASE, PromptRole, SystemPromptContext, WORKER_BASE,
     build_agent_system,
 };
-use super::providers::{
-    MEMORY_USER_CONTEXT_MAX_BYTES, discover_skills, format_skill_index, memory_paths,
-    openbutler_skill_dir, profile_availability, read_memory_file, read_memory_index, scratch_root,
-    skill_roots, truncation_notice,
-};
+use super::skills::{discover_skills, format_skill_index, openbutler_skill_dir, skill_roots};
 
 /// Everything the prompt reads from outside its own text. The runtime
 /// owns these values; the struct only carries them in.
