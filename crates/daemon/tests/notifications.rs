@@ -26,6 +26,32 @@ fn answer(response: DaemonResponse) -> Value {
     }
 }
 
+/// Regression (security hunt): `extra` had no size cap in the
+/// service validation — every other field is capped (title, body,
+/// dedupeKey) — so a member could store frame-sized blobs per
+/// emit at the pace refill rate, filling the state database.
+/// The serialized extra now caps at 16 KiB with its own sentence.
+#[test]
+fn an_oversized_extra_is_refused() {
+    let data_dir = temp_data_dir("notif-extra-cap");
+    let host = Host::new();
+    let mut state = common::signed_in_state();
+    let error = refusal(dispatch::handle(
+        &host,
+        &data_dir,
+        &mut state,
+        &request("notifications.emit")
+            .with("kind", "update.available")
+            .with("title", "big extra")
+            .with("extra", json!({ "pad": "x".repeat(64 * 1024) })),
+    ));
+    assert!(
+        error.contains("extra"),
+        "the refusal names the field: {error}"
+    );
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
 fn refusal(response: DaemonResponse) -> String {
     match response {
         DaemonResponse::Failure { error, .. } => error,

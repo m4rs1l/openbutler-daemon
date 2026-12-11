@@ -79,8 +79,25 @@ fn validate(emit: &Emit) -> Result<(), String> {
     {
         return Err("session must be at most 64 characters.".to_owned());
     }
+    // `extra` is the one unbounded field (every sibling field caps):
+    // without a ceiling a member could store frame-sized blobs per
+    // emit at the pace refill rate. The serialized form caps at
+    // 16 KiB — generous for structured detail, closed for bulk.
+    if let Some(extra) = &emit.extra
+        && serde_json::to_string(extra)
+            .map(|text| text.len())
+            .unwrap_or(usize::MAX)
+            > EXTRA_MAX_BYTES
+    {
+        return Err(format!(
+            "extra must serialize to at most {EXTRA_MAX_BYTES} bytes."
+        ));
+    }
     Ok(())
 }
+
+/// The serialized `extra` ceiling (see the validate arm).
+const EXTRA_MAX_BYTES: usize = 16 * 1024;
 
 /// Credential-shaped values never reach the inbox — the same scrub the
 /// operational log and the audit chain use.
