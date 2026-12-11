@@ -309,6 +309,43 @@ fn wrap_spawn(
     (executable.to_owned(), arguments, cwd.to_path_buf())
 }
 
+/// The child shell's environment: an explicit allowlist, mirroring
+/// the MXC path's construction. The daemon's own environment never
+/// reaches a child shell wholesale — provider credentials are a
+/// supported daemon configuration (catalog-declared env names),
+/// and a full inherit would hand them to any model command that
+/// prints its environment, auto-approved or not. PATH/HOME-class
+/// locators pass through; temp roots point at the granted scratch
+/// tree like MXC.
+fn apply_child_env(builder: &mut Command, env: &ExecuteEnvironment) {
+    builder.env_clear();
+    for key in [
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            builder.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        builder.env("SystemRoot", system_root);
+        builder.env("LOCALAPPDATA", env.scratch_root.display().to_string());
+    }
+    let scratch = env.scratch_root.display().to_string();
+    builder.env("TEMP", &scratch);
+    builder.env("TMP", &scratch);
+    builder.env("TMPDIR", &scratch);
+}
+
 pub(super) fn run_shell(
     command: &str,
     cwd: &Path,
@@ -364,13 +401,10 @@ pub(super) fn run_shell(
     command_builder
         .args(&arguments)
         .current_dir(spawn_cwd)
-        // The daemon's own configuration never reaches a child shell:
-        // `$OPENBUTLER_DATA_DIR` must not become an expansion channel
-        // the classifier cannot see.
-        .env_remove("OPENBUTLER_DATA_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    apply_child_env(&mut command_builder, env);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
