@@ -856,20 +856,19 @@ fn wrap_spawn(
     cwd: &std::path::Path,
     workspace_root: &std::path::Path,
     scratch_root: &std::path::Path,
-    data_dir: &std::path::Path,
 ) -> (String, Vec<String>, std::path::PathBuf) {
-    // The boundary wrap (spec phase 5): wherever a native layer
-    // stands for this install — whatever else the install carries —
-    // the shell runs inside it: the granted roots bind, the state
-    // directory never exists inside, namespaces are unshared. Without
-    // a layer the spawn below is byte-identical to before (the
-    // product rule: the agent's computer and the client's guard are
-    // independent facts, 2026-12-10).
-    if !crate::sandbox::InstallShape::read(data_dir).is_some_and(|shape| shape.has_boundary()) {
-        return (executable.to_owned(), arguments, cwd.to_path_buf());
-    }
+    // The boundary wrap (spec phase 5): wherever this machine probes
+    // a native layer — whatever else the install carries — the shell
+    // runs inside it: the granted roots bind, the state directory
+    // never exists inside, namespaces are unshared. Without a layer
+    // the spawn below is byte-identical to before (the product rule:
+    // the agent's computer and the client's guard are independent
+    // facts, 2026-12-10).
     use crate::sandbox::native::NativeSandbox;
     let backend = NativeSandbox::detect();
+    if !backend.has_boundary() {
+        return (executable.to_owned(), arguments, cwd.to_path_buf());
+    }
 
     #[cfg(target_os = "linux")]
     if backend == NativeSandbox::Bwrap {
@@ -935,14 +934,11 @@ fn run_shell(command: &str, cwd: &Path, env: &ExecuteEnvironment, timeout: Durat
         cwd,
         &env.workspace_root,
         &env.scratch_root,
-        &env.data_dir,
     );
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = {
         use crate::sandbox::native::NativeSandbox;
-        let native_install = crate::sandbox::InstallShape::read(&env.data_dir)
-            .is_some_and(|shape| shape.has_boundary());
-        if native_install && NativeSandbox::detect() == NativeSandbox::Mxc {
+        if NativeSandbox::detect() == NativeSandbox::Mxc {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.
             return run_shell_mxc(command, cwd, env, timeout, &shell);

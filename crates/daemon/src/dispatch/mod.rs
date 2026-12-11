@@ -71,6 +71,7 @@ const PRE_ATTACH: &[&str] = &[
     "user.enable",
     "user.passwd",
     "mcp.manage",
+    "settings.set-agent-computer",
     "settings.set-listen",
     "settings.set-trusted-paths",
     "settings.set-update",
@@ -901,6 +902,32 @@ fn route(
                 failure(request, error)
             }
         },
+        "settings.set-agent-computer" => {
+            match crate::settings::agent_computer::handle(host, data_dir, request) {
+                Ok(payload) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.settings_changed",
+                        "agent-computer",
+                        "ok",
+                        "",
+                    );
+                    success(request, payload)
+                }
+                Err(error) => {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.settings_changed",
+                        "agent-computer",
+                        "failed",
+                        &error,
+                    );
+                    failure(request, error)
+                }
+            }
+        }
         "settings.set-trusted-paths" => {
             match crate::settings::trusted_paths::handle(host, data_dir, request) {
                 Ok(payload) => {
@@ -1161,35 +1188,12 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "user.add" => match users::add(data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_added",
-                    username_target(request),
-                    "ok",
-                    "",
-                );
-                // The account's container exists from this moment (owner
-                // hard rule: never on first use). A failure is reported,
-                // never silent - the account itself stands.
-                if let Some(account_id) = payload.get("id").and_then(Value::as_str)
-                    && let Err(error) =
-                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id)
-                {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.sandbox_lifecycle",
-                        account_id,
-                        "failed",
-                        &error,
-                    );
-                }
-                success(request, payload)
-            }
-            Err(error) => {
+        "user.add" => {
+            // Feature on: docker and the control plane must answer
+            // BEFORE the account exists, so an account never stands
+            // without its computer while the feature claims on.
+            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+            if let Err(error) = crate::sandbox::lifecycle::require_agent_computer_ready(data_dir) {
                 audit_event(
                     data_dir,
                     state,
@@ -1199,8 +1203,49 @@ fn route(
                     &error,
                 );
                 failure(request, error)
+            } else {
+                match users::add(data_dir, request) {
+                    Ok(payload) => {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_added",
+                            username_target(request),
+                            "ok",
+                            "",
+                        );
+                        // The account's container exists from this moment (owner
+                        // hard rule: never on first use). A failure is reported,
+                        // never silent - the account itself stands.
+                        if let Some(account_id) = payload.get("id").and_then(Value::as_str)
+                            && let Err(error) =
+                                crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
+                        {
+                            audit_event(
+                                data_dir,
+                                state,
+                                "audit.sandbox_lifecycle",
+                                account_id,
+                                "failed",
+                                &error,
+                            );
+                        }
+                        success(request, payload)
+                    }
+                    Err(error) => {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_added",
+                            username_target(request),
+                            "failed",
+                            &error,
+                        );
+                        failure(request, error)
+                    }
+                }
             }
-        },
+        }
         "user.passwd" if state.user().is_empty() => failure(request, SIGN_IN_FIRST.to_owned()),
         "user.passwd" => match users::passwd(data_dir, request, state.user()) {
             Ok(payload) => {
@@ -1232,62 +1277,86 @@ fn route(
                         .id_of(username)
                         .ok()
                 });
-            match users::remove(data_dir, request, state.user()) {
-                Ok(payload) => {
-                    if let Some(account_id) = account_id
-                        && let Err(error) =
-                            crate::sandbox::lifecycle::remove_account(data_dir, &account_id)
-                    {
+            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+            if let Err(error) = crate::sandbox::lifecycle::require_agent_computer_ready(data_dir) {
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.user_removed",
+                    username_target(request),
+                    "failed",
+                    &error,
+                );
+                failure(request, error)
+            } else {
+                match users::remove(data_dir, request, state.user()) {
+                    Ok(payload) => {
+                        if let Some(account_id) = account_id
+                            && let Err(error) =
+                                crate::sandbox::lifecycle::remove_account(data_dir, &account_id, on)
+                        {
+                            audit_event(
+                                data_dir,
+                                state,
+                                "audit.sandbox_lifecycle",
+                                &account_id,
+                                "failed",
+                                &error,
+                            );
+                        }
                         audit_event(
                             data_dir,
                             state,
-                            "audit.sandbox_lifecycle",
-                            &account_id,
+                            "audit.user_removed",
+                            username_target(request),
+                            "ok",
+                            "",
+                        );
+                        success(request, payload)
+                    }
+                    Err(error) => {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_removed",
+                            username_target(request),
                             "failed",
                             &error,
                         );
+                        failure(request, error)
                     }
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.user_removed",
-                        username_target(request),
-                        "ok",
-                        "",
-                    );
-                    success(request, payload)
-                }
-                Err(error) => {
-                    audit_event(
-                        data_dir,
-                        state,
-                        "audit.user_removed",
-                        username_target(request),
-                        "failed",
-                        &error,
-                    );
-                    failure(request, error)
                 }
             }
         }
-        "user.disable" => match users::disable(data_dir, request) {
-            Ok(payload) => {
-                // Disabled means stopped: the container must not keep
-                // running for an account that signed off.
-                let username = request
-                    .get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Ok(account_id) =
-                    crate::store::users::UserStore::new(data_dir).id_of(username)
-                    && let Err(error) =
-                        crate::sandbox::lifecycle::stop_account(data_dir, &account_id)
-                {
+        "user.disable" => {
+            let username = request
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+            let account_id = crate::store::users::UserStore::new(data_dir).id_of(&username);
+            // Feature on: resolve the account and prove the plane
+            // answers BEFORE mutating — a missing id or a dead plane
+            // refuses the whole op instead of silently skipping the
+            // container stop.
+            let refusal = if on {
+                match &account_id {
+                    Err(error) => Some(error.to_string()),
+                    Ok(_) => {
+                        crate::sandbox::lifecycle::require_agent_computer_ready(data_dir).err()
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(error) = refusal {
+                if account_id.is_err() {
                     audit_event(
                         data_dir,
                         state,
                         "audit.sandbox_lifecycle",
-                        &account_id,
+                        &username,
                         "failed",
                         &error,
                     );
@@ -1297,41 +1366,80 @@ fn route(
                     state,
                     "audit.user_disabled",
                     username_target(request),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_disabled",
-                    username_target(request),
                     "failed",
                     &error,
                 );
                 failure(request, error)
+            } else {
+                match users::disable(data_dir, request) {
+                    Ok(payload) => {
+                        // Disabled means stopped: the container must not keep
+                        // running for an account that signed off.
+                        if on
+                            && let Ok(account_id) = &account_id
+                            && let Err(error) =
+                                crate::sandbox::lifecycle::stop_account(data_dir, account_id, on)
+                        {
+                            audit_event(
+                                data_dir,
+                                state,
+                                "audit.sandbox_lifecycle",
+                                account_id,
+                                "failed",
+                                &error,
+                            );
+                        }
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_disabled",
+                            username_target(request),
+                            "ok",
+                            "",
+                        );
+                        success(request, payload)
+                    }
+                    Err(error) => {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_disabled",
+                            username_target(request),
+                            "failed",
+                            &error,
+                        );
+                        failure(request, error)
+                    }
+                }
             }
-        },
-        "user.enable" => match users::enable(data_dir, request) {
-            Ok(payload) => {
-                // Back again: the account's container comes back now, not
-                // on its first call (the cold-start rule holds both ways).
-                let username = request
-                    .get("username")
-                    .and_then(Value::as_str)
-                    .unwrap_or("");
-                if let Ok(account_id) =
-                    crate::store::users::UserStore::new(data_dir).id_of(username)
-                    && let Err(error) =
-                        crate::sandbox::lifecycle::ensure_account(data_dir, &account_id)
-                {
+        }
+        "user.enable" => {
+            let username = request
+                .get("username")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let on = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+            let account_id = crate::store::users::UserStore::new(data_dir).id_of(&username);
+            // Feature on: same fail-closed shape as disable — resolve
+            // and prove the plane before the account comes back.
+            let refusal = if on {
+                match &account_id {
+                    Err(error) => Some(error.to_string()),
+                    Ok(_) => {
+                        crate::sandbox::lifecycle::require_agent_computer_ready(data_dir).err()
+                    }
+                }
+            } else {
+                None
+            };
+            if let Some(error) = refusal {
+                if account_id.is_err() {
                     audit_event(
                         data_dir,
                         state,
                         "audit.sandbox_lifecycle",
-                        &account_id,
+                        &username,
                         "failed",
                         &error,
                     );
@@ -1341,23 +1449,54 @@ fn route(
                     state,
                     "audit.user_enabled",
                     username_target(request),
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.user_enabled",
-                    username_target(request),
                     "failed",
                     &error,
                 );
                 failure(request, error)
+            } else {
+                match users::enable(data_dir, request) {
+                    Ok(payload) => {
+                        // Back again: the account's container comes back now,
+                        // not on its first call (the cold-start rule holds
+                        // both ways).
+                        if on
+                            && let Ok(account_id) = &account_id
+                            && let Err(error) =
+                                crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
+                        {
+                            audit_event(
+                                data_dir,
+                                state,
+                                "audit.sandbox_lifecycle",
+                                account_id,
+                                "failed",
+                                &error,
+                            );
+                        }
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_enabled",
+                            username_target(request),
+                            "ok",
+                            "",
+                        );
+                        success(request, payload)
+                    }
+                    Err(error) => {
+                        audit_event(
+                            data_dir,
+                            state,
+                            "audit.user_enabled",
+                            username_target(request),
+                            "failed",
+                            &error,
+                        );
+                        failure(request, error)
+                    }
+                }
             }
-        },
+        }
         "workspace.acknowledge-root" => {
             // The workspace id is the FRAME id: the envelope consumes
             // `id`, so a payload copy can never arrive on the wire

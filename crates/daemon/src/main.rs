@@ -220,12 +220,36 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
             eprintln!("openbutlerd: key migration: {error}");
         }
-        // The install shape: installers write it; installs that predate
-        // the marker complete the choice once here (never per call, and
-        // never rewritten once present).
-        if let Err(error) = openbutler_daemon::sandbox::InstallShape::backfill(&config::data_dir())
+        // (The install-shape marker is retired: installs are identical
+        // and capabilities are probed live, never recorded.)
+        // Agent computer upgrade + heal: installs that predate the
+        // setting and already carry sandbox trees keep the feature on
+        // (persisted once); with the feature on, every account's
+        // container exists and runs from boot. Failures are reported,
+        // never fatal - the host runs either way.
+        match openbutler_daemon::sandbox::lifecycle::migrate_agent_sandbox_setting(
+            &config::data_dir(),
+        ) {
+            Ok(true) => {
+                eprintln!(
+                    "openbutlerd: agent computer setting migrated on (existing sandboxes found)"
+                );
+                if let Err(error) = host.reload_settings(&config::data_dir()) {
+                    eprintln!("openbutlerd: {error}");
+                    return ExitCode::FAILURE;
+                }
+            }
+            Ok(false) => {}
+            Err(error) => {
+                eprintln!("openbutlerd: agent computer migration: {error}");
+            }
+        }
+        for (account_id, result) in
+            openbutler_daemon::sandbox::lifecycle::heal_agent_computers(&config::data_dir())
         {
-            eprintln!("openbutlerd: install shape: {error}");
+            if let Err(error) = result {
+                eprintln!("openbutlerd: agent computer heal failed for {account_id}: {error}");
+            }
         }
         // The listener: the flag wins, `--no-listen` suppresses the saved
         // preference, and otherwise `settings.daemon.listen` applies — the
@@ -236,7 +260,8 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             let live = host.settings();
             live.as_ref()
                 .and_then(|loaded| loaded.store.daemon.as_ref())
-                .map(|daemon| daemon.listen.clone())
+                .and_then(|daemon| daemon.listen.as_deref())
+                .map(str::to_owned)
         };
         let listen = match openbutler_daemon::listen_target::effective_listen(
             listen.as_deref(),

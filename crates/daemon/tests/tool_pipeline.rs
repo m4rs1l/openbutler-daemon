@@ -89,19 +89,10 @@ fn big_result(_context: &ToolCallContext) -> ToolFuture {
 }
 
 /// The gate's in-workspace auto-approval for `execute_command` stands
-/// only inside a real boundary, so the shared fixture writes the native
-/// install shape into the directory it also passes as the data dir.
-/// Tests for the approval-gated shape remove the marker again.
-fn write_native_shape(dir: &Path) {
-    let _ = openbutler_daemon::sandbox::InstallShape::NATIVE.write(dir);
-}
-
-fn remove_shape(dir: &Path) {
-    let _ = std::fs::remove_file(dir.join(openbutler_daemon::sandbox::InstallShape::FILE));
-}
-
+/// only inside a real boundary, so the shared fixture pins the
+/// bounded arm on the context. Tests for the unbounded arm override
+/// it with `with_native_boundary(false)`.
 fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
-    write_native_shape(workspace);
     ToolCallContext::new(
         json!({ "command": "echo hello" }),
         mode,
@@ -117,6 +108,7 @@ fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
     // local route needs the record-provenance fact the binding
     // would stamp for a machine-local selection.
     .with_local_ok(true)
+    .with_native_boundary(true)
 }
 
 // --- the backend seam --------------------------------------------------------
@@ -269,8 +261,7 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
     let dir = temp_data_dir("pipeline-unbounded");
 
     // Workspace mode, no boundary: asks.
-    let ctx = context(&dir, ApprovalMode::Workspace);
-    remove_shape(&dir);
+    let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
     assert_eq!(
         assess(&echo_tool(), &ctx),
         GateDecision::NeedsApproval {
@@ -279,9 +270,8 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
     );
 
     // Auto-review mode, proven reader, no boundary: still asks.
-    let mut reader = context(&dir, ApprovalMode::AutoReview);
+    let mut reader = context(&dir, ApprovalMode::AutoReview).with_native_boundary(false);
     reader.input = json!({ "command": "ls -la" });
-    remove_shape(&dir);
     assert_eq!(
         assess(&echo_tool(), &reader),
         GateDecision::NeedsApproval {
@@ -289,22 +279,20 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
         }
     );
 
-    // The container backend is bounded by construction: no marker needed.
-    let mut container = context(&dir, ApprovalMode::Workspace);
+    // The container backend is bounded by construction: no native
+    // boundary needed.
+    let mut container = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
     container.host = ExecutionHost::Container;
-    remove_shape(&dir);
     assert_eq!(assess(&echo_tool(), &container), GateDecision::AutoApproved);
 
     // Other tools keep the scope-only answer without a boundary.
     let mut other = echo_tool();
     other.name = "file_read";
-    let ctx = context(&dir, ApprovalMode::Workspace);
-    remove_shape(&dir);
+    let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
     assert_eq!(assess(&other, &ctx), GateDecision::AutoApproved);
 
     // Full-access is the owner's explicit opt-out: unchanged.
-    let ctx = context(&dir, ApprovalMode::FullAccess);
-    remove_shape(&dir);
+    let ctx = context(&dir, ApprovalMode::FullAccess).with_native_boundary(false);
     assert_eq!(assess(&echo_tool(), &ctx), GateDecision::AutoApproved);
 
     let _ = std::fs::remove_dir_all(&dir);

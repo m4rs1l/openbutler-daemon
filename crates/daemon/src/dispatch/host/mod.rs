@@ -727,9 +727,27 @@ impl Host {
             std::process::id(),
             since
         );
+        // The agent computer state, computed here: the setting plus
+        // whether the control plane answers right now. Off needs no
+        // probe; on without a plane says so instead of implying health.
+        let agent_on = self
+            .settings()
+            .as_ref()
+            .and_then(|loaded| loaded.store.daemon.as_ref())
+            .and_then(|daemon| daemon.agent_sandbox)
+            .unwrap_or(false);
+        let agent_row = if agent_on {
+            match crate::sandbox::lifecycle::plane_reachable() {
+                Ok(()) => "on",
+                Err(_) => "on (control plane not reachable)",
+            }
+        } else {
+            "off"
+        };
         let lines = vec![
             ScreenLine::plain(format!("{:<10} {}", "host:", host_row)),
             ScreenLine::plain(format!("{:<10} {}", "state:", state_row)),
+            ScreenLine::plain(format!("{:<10} {}", "agent computer:", agent_row)),
         ];
         DaemonStatus {
             pid: std::process::id(),
@@ -756,7 +774,7 @@ impl Host {
         let live = self.settings();
         live.as_ref()
             .and_then(|loaded| loaded.store.daemon.as_ref())
-            .map(|daemon| daemon.listen.clone())
+            .and_then(|daemon| daemon.listen.clone())
             .filter(|text| !text.is_empty())
     }
 

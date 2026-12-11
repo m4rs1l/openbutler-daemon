@@ -131,6 +131,7 @@ mod tests {
             origin: String::new(),
             local_ok: false,
             trusted_paths: Vec::new(),
+            native_boundary: false,
             session_id: "ses-000000001".to_owned(),
             command_shell: None,
             ask: None,

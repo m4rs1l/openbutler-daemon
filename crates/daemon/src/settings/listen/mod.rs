@@ -31,7 +31,15 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
         None => None,
     };
     let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    loaded.store.daemon = listen.clone().map(|value| DaemonSettings { listen: value });
+    let agent_sandbox = loaded
+        .store
+        .daemon
+        .as_ref()
+        .and_then(|daemon| daemon.agent_sandbox);
+    loaded.store.daemon = listen.clone().map(|value| DaemonSettings {
+        listen: Some(value),
+        agent_sandbox,
+    });
     crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())?;

@@ -60,7 +60,7 @@ pub async fn serve_on(data_dir: PathBuf, port: u16) -> Result<(), String> {
 /// Binds the plane's socket and hands back the bound port (`0` becomes
 /// whatever the OS picked), so a caller can dial what it just opened.
 pub async fn bind_plane(port: u16) -> Result<(tokio::net::TcpListener, u16), String> {
-    let listener = tokio::net::TcpListener::bind(("0.0.0.0", port))
+    let listener = tokio::net::TcpListener::bind(("127.0.0.1", port))
         .await
         .map_err(|error| format!("the control plane could not listen on port {port}: {error}"))?;
     let bound = listener
@@ -137,7 +137,7 @@ pub async fn serve_listener(
         let mut fields = serde_json::Map::new();
         fields.insert(
             "message".to_owned(),
-            json!(format!("control plane listening: 0.0.0.0:{bound}")),
+            json!(format!("control plane listening: 127.0.0.1:{bound}")),
         );
         logger.info("host.log", fields);
     }
@@ -434,6 +434,34 @@ async fn handle_sandbox(
     request: &DaemonRequest,
     transport: &dyn crate::sandbox::SandboxTransport,
 ) -> Result<Value, String> {
+    // Every refusal on this door lands in the audit chain too: a
+    // validated-away create or a dead engine must never be invisible
+    // just because the op never reached the transport.
+    match handle_sandbox_inner(state, data_dir, request, transport).await {
+        Ok(value) => Ok(value),
+        Err(error) => {
+            let op = request
+                .payload
+                .get("op")
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            let name = request
+                .payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("-");
+            sandbox_audit(data_dir, state, op, name, "failed", &error);
+            Err(error)
+        }
+    }
+}
+
+async fn handle_sandbox_inner(
+    state: &DispatchState,
+    data_dir: &Path,
+    request: &DaemonRequest,
+    transport: &dyn crate::sandbox::SandboxTransport,
+) -> Result<Value, String> {
     use crate::sandbox::{
         CreateRequest, WORKSPACE_TARGET, validate_container_name, validate_create,
     };
@@ -513,7 +541,7 @@ async fn handle_sandbox(
                 "stderr": output.stderr,
                 "exitCode": output.exit_code,
             });
-            sandbox_audit(data_dir, state, &op, &name, "ok");
+            sandbox_audit(data_dir, state, &op, &name, "ok", "");
             return Ok(value);
         }
         "start" | "stop" | "remove" | "inspect" => {
@@ -531,13 +559,13 @@ async fn handle_sandbox(
                     // missing container as the goal state).
                     transport.remove(&name).await?;
                     let value = json!({ "op": "remove", "name": name.clone() });
-                    sandbox_audit(data_dir, state, &op, &name, "ok");
+                    sandbox_audit(data_dir, state, &op, &name, "ok", "");
                     return Ok(value);
                 }
                 _ => {
                     let info = transport.inspect(&name).await?;
                     let value = json!({ "op": "inspect", "name": name.clone(), "info": info });
-                    sandbox_audit(data_dir, state, &op, &name, "ok");
+                    sandbox_audit(data_dir, state, &op, &name, "ok", "");
                     return Ok(value);
                 }
             }
@@ -545,13 +573,21 @@ async fn handle_sandbox(
         }
         _ => return Err(format!("Sandbox request refused: unknown op `{op}`.")),
     };
-    sandbox_audit(data_dir, state, &op, &name, "ok");
+    sandbox_audit(data_dir, state, &op, &name, "ok", "");
     Ok(value)
 }
 
 /// One audit line per lifecycle op: actor, op and container name -
-/// never a payload, never a value.
-fn sandbox_audit(data_dir: &Path, state: &DispatchState, op: &str, name: &str, result: &str) {
+/// never a payload, never a value. Failures carry the refusal
+/// sentence as the code so a rejected op is as visible as a done one.
+fn sandbox_audit(
+    data_dir: &Path,
+    state: &DispatchState,
+    op: &str,
+    name: &str,
+    result: &str,
+    code: &str,
+) {
     crate::audit::note(
         data_dir,
         crate::audit::Evidence {
@@ -560,7 +596,7 @@ fn sandbox_audit(data_dir: &Path, state: &DispatchState, op: &str, name: &str, r
             user: state.user(),
             target: &format!("{op} {name}"),
             result,
-            code: "",
+            code,
             source: "tcp",
         },
     );
@@ -1395,6 +1431,52 @@ mod tests {
             .expect_err("only sandbox containers are addressable");
         assert!(error.contains("not a sandbox container"), "{error}");
         assert!(transport.stopped.lock().unwrap().is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_plane_binds_loopback_only() {
+        let (listener, _port) = bind_plane(0).await.expect("bind the plane");
+        assert!(
+            listener.local_addr().unwrap().ip().is_loopback(),
+            "the control plane is machine-local (spec decision #11)"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_refused_sandbox_op_lands_in_audit_as_failed() {
+        let dir = temp_data_dir("sandbox-audit-failed");
+        let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
+        let transport = RecordingTransport::default();
+        let payload = serde_json::json!({ "op": "teleport", "name": "openbutler-sandbox-alice" });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
+            .await
+            .expect_err("an unknown op refuses");
+        assert!(error.contains("unknown op"), "{error}");
+        // The refusal is in the audit chain, with the sentence as code.
+        fn scan(dir: &Path, hits: &mut Vec<String>) {
+            let Ok(entries) = std::fs::read_dir(dir) else {
+                return;
+            };
+            for entry in entries.flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    scan(&path, hits);
+                } else if let Ok(text) = std::fs::read_to_string(&path)
+                    && text.contains("sandbox_lifecycle")
+                {
+                    hits.push(text);
+                }
+            }
+        }
+        let mut hits = Vec::new();
+        scan(&dir, &mut hits);
+        assert!(
+            hits.iter().any(|text| text.contains("\"failed\"")
+                && text.contains("teleport openbutler-sandbox-alice")
+                && text.contains("unknown op")),
+            "the refused op is audited as failed with its sentence: {hits:?}"
+        );
         let _ = std::fs::remove_dir_all(&dir);
     }
 

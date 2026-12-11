@@ -144,20 +144,34 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
             return Err(SettingsError("daemon must be a mapping".to_owned()));
         };
         for key in record.keys() {
-            if key != "listen" {
+            if key != "listen" && key != "agentSandbox" {
                 return Err(SettingsError(format!(
-                    "{key} is not a daemon setting openbutler knows (known: listen)"
+                    "{key} is not a daemon setting openbutler knows (known: listen, agentSandbox)"
                 )));
             }
         }
-        if let Some(listen) = record.get("listen") {
-            let Some(text) = listen.as_str() else {
+        let mut listen = None;
+        if let Some(value) = record.get("listen") {
+            let Some(text) = value.as_str() else {
                 return Err(SettingsError("daemon.listen must be a string".to_owned()));
             };
             parse_listen_target(text)
                 .map_err(|error: ListenTargetError| SettingsError(error.to_string()))?;
+            listen = Some(text.to_owned());
+        }
+        let mut agent_sandbox = None;
+        if let Some(value) = record.get("agentSandbox") {
+            let Some(flag) = value.as_bool() else {
+                return Err(SettingsError(
+                    "daemon.agentSandbox must be a boolean".to_owned(),
+                ));
+            };
+            agent_sandbox = Some(flag);
+        }
+        if listen.is_some() || agent_sandbox.is_some() {
             settings.daemon = Some(DaemonSettings {
-                listen: text.to_owned(),
+                listen,
+                agent_sandbox,
             });
         }
     }

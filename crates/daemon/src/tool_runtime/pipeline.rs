@@ -111,6 +111,11 @@ pub struct ToolCallContext {
     /// outside command may touch without asking. The exception list
     /// only - it never turns a refusal into a run.
     pub trusted_paths: Vec<String>,
+    /// Whether this machine probes a real OS-native boundary (bwrap /
+    /// Seatbelt / MXC): resolved once from the spawner's own probe at
+    /// construction (`new`/`with_ask`), never a recorded install fact.
+    /// The gate reads this snapshot; tests override it explicitly.
+    pub native_boundary: bool,
     pub command_shell: Option<String>,
     /// The question channel when a runner drives this call; `None` for
     /// callers with no interactive owner (the source's `ask ===
@@ -187,6 +192,7 @@ impl ToolCallContext {
             origin: String::new(),
             local_ok: false,
             trusted_paths: Vec::new(),
+            native_boundary: crate::sandbox::native::NativeSandbox::detect().has_boundary(),
             command_shell,
             ask,
             stop: None,
@@ -196,6 +202,14 @@ impl ToolCallContext {
     /// The outside whitelist for this call (the turn's settings copy).
     pub fn with_trusted_paths(mut self, trusted_paths: Vec<String>) -> Self {
         self.trusted_paths = trusted_paths;
+        self
+    }
+
+    /// Overrides the probed native-boundary snapshot (tests pin the
+    /// gate's bounded/unbounded arms without depending on the machine
+    /// they run on).
+    pub fn with_native_boundary(mut self, native_boundary: bool) -> Self {
+        self.native_boundary = native_boundary;
         self
     }
 
@@ -454,15 +468,13 @@ pub async fn assess_routed(
 }
 
 /// Whether this call executes inside a real boundary: the container
-/// backend confines by construction, and a native install shape is the
-/// installer's recorded fact that the OS layer wraps the spawn (the
-/// marker, never a per-call probe — see `sandbox::shape`). An absent,
-/// partial or unreadable marker is the approval-gated shape: no
-/// boundary stands, and the gate is the only layer.
+/// backend confines by construction, and the OS-native layer wraps
+/// the spawn wherever this machine probes one (the spawner's own
+/// capability, cached per process — never a recorded install fact).
+/// No backend on this machine: no boundary stands, and the gate is
+/// the only layer.
 fn execution_is_bounded(context: &ToolCallContext) -> bool {
-    context.host == ExecutionHost::Container
-        || crate::sandbox::InstallShape::read(&context.data_dir)
-            .is_some_and(|shape| shape.has_boundary())
+    context.host == ExecutionHost::Container || context.native_boundary
 }
 
 /// The scope-only answer both non-full modes share, over the scope

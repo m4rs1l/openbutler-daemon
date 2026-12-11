@@ -34,12 +34,22 @@ pub struct SettingsStore {
     pub custodian: Option<CustodianSettings>,
 }
 
-/// The saved remote-listener preference, validated by the same rule the
-/// daemon binds by.
+/// The daemon machine's own settings section: the saved remote
+/// listener and the agent computer feature switch. The listener is
+/// validated by the same rule the daemon binds by; the agent
+/// computer setting is the admin's on/off for the per-account
+/// containers (absent = off).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 /// The `settings.yaml` file shape (daemon section plus the store).
 pub struct DaemonSettings {
-    pub listen: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub listen: Option<String>,
+    #[serde(
+        rename = "agentSandbox",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub agent_sandbox: Option<bool>,
 }
 
 /// The empty machine: no providers, no MCP servers, folder-scoped approval.

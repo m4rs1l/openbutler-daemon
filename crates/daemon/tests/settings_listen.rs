@@ -58,8 +58,15 @@ fn a_tailnet_target_is_saved_and_the_live_copy_moves() {
     );
     let live = host.settings();
     assert_eq!(
-        live.as_ref().unwrap().store.daemon.as_ref().unwrap().listen,
-        "100.64.0.5:45280",
+        live.as_ref()
+            .unwrap()
+            .store
+            .daemon
+            .as_ref()
+            .unwrap()
+            .listen
+            .as_deref(),
+        Some("100.64.0.5:45280"),
         "the live copy is reloaded, not left stale"
     );
 }

@@ -177,7 +177,10 @@ custodian:
     assert_eq!(roles["review"].model, "gpt-x");
     assert_eq!(roles["custodian"].provider, "test-provider");
 
-    assert_eq!(settings.daemon.as_ref().unwrap().listen, "127.0.0.1:45278");
+    assert_eq!(
+        settings.daemon.as_ref().unwrap().listen.as_deref(),
+        Some("127.0.0.1:45278")
+    );
 
     let telegram = settings.telegram.as_ref().unwrap();
     assert!(telegram.enabled);
@@ -614,7 +617,7 @@ fn daemon_listen_validates_through_the_shared_rule() {
     put(&root, "settings.yaml", "daemon:\n  extra: 1\n");
     assert_eq!(
         load_err(&root),
-        "extra is not a daemon setting openbutler knows (known: listen)"
+        "extra is not a daemon setting openbutler knows (known: listen, agentSandbox)"
     );
 }
 

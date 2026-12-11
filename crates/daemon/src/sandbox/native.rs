@@ -36,8 +36,24 @@ const MXC_MIN_BUILD: u32 = 26100;
 
 impl NativeSandbox {
     /// Detection for this machine: platform probes, fail-honest.
+    /// Cached per process — a platform capability does not change
+    /// at runtime, and hot paths (every spawn, every gate check)
+    /// must not re-probe the machine each call. On Windows the
+    /// build-number floor is necessary but not sufficient (MXC can
+    /// still refuse process creation on a given machine), so an MXC
+    /// verdict additionally proves itself with one real container
+    /// run; a machine whose MXC cannot spawn reads ApprovalGated,
+    /// never a boundary it cannot provide.
     pub fn detect() -> Self {
-        Self::detect_with(&real_probe())
+        static CACHE: std::sync::OnceLock<NativeSandbox> = std::sync::OnceLock::new();
+        *CACHE.get_or_init(|| {
+            let detected = Self::detect_with(&real_probe());
+            #[cfg(windows)]
+            if detected == Self::Mxc && !mxc_operational() {
+                return Self::ApprovalGated;
+            }
+            detected
+        })
     }
 
     /// The detection table over an injected probe.
@@ -154,6 +170,63 @@ fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
         .windows_build
         .is_some_and(|build| build >= MXC_MIN_BUILD)
         .then_some(NativeSandbox::Mxc)
+}
+
+/// Whether MXC can actually create a process on this machine right
+/// now, under the same shape a real spawn uses (filesystem policy +
+/// working directory + the resolved shell): one trivial container
+/// run, cached by [`NativeSandbox::detect`] for the process lifetime.
+/// A build number alone proved too weak — MXC answered CreateProcessW
+/// access-denied on a supported build, and a bare `cmd.exe` probe
+/// passed while the real pwsh spawn failed, so the probe mirrors the
+/// real request (shell included) instead of approximating it.
+#[cfg(target_os = "windows")]
+fn mxc_operational() -> bool {
+    use mxc_sdk::v1::policy::FilesystemPolicy;
+    use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
+    let temp = std::env::temp_dir();
+    let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+    let mut request = ContainerRequest::new(mxc_probe_commandline());
+    request.filesystem = Some(FilesystemPolicy {
+        readwrite_paths: vec![temp.display().to_string()],
+        readonly_paths: vec![format!("{system_root}\\System32")],
+        denied_paths: Vec::new(),
+        clear_policy_on_exit: None,
+    });
+    request.working_directory = Some(temp.display().to_string());
+    request.environment = Some(vec![
+        ("SystemRoot".to_owned(), system_root),
+        ("LOCALAPPDATA".to_owned(), temp.display().to_string()),
+        ("TEMP".to_owned(), temp.display().to_string()),
+        ("TMP".to_owned(), temp.display().to_string()),
+    ]);
+    request.timeout_ms = Some(10_000);
+    run(request, RunOptions { telemetry: None })
+        .map(|execution| matches!(execution.outcome, mxc_sdk::v1::WaitResult::Exited(_)))
+        .unwrap_or(false)
+}
+
+/// The probe command line, built the way a real spawn builds it
+/// (quoted executable, dialect flags, quoted command): the default
+/// resolved shell (`pwsh`, else `powershell`, else cmd).
+#[cfg(target_os = "windows")]
+fn mxc_probe_commandline() -> String {
+    for shell in ["pwsh", "powershell"] {
+        if find_on_path(shell) {
+            return format!(
+                "\"{shell}\" \"-NoLogo\" \"-NoProfile\" \"-NonInteractive\" \"-Command\" \"exit 0\""
+            );
+        }
+    }
+    "cmd.exe /c exit 0".to_owned()
+}
+
+#[cfg(target_os = "windows")]
+fn find_on_path(name: &str) -> bool {
+    let exe = format!("{name}.exe");
+    std::env::var_os("PATH")
+        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&exe).is_file()))
+        .unwrap_or(false)
 }
 
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]

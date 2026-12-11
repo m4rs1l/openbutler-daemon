@@ -279,7 +279,7 @@ fn sandbox_default(
     data_root: &std::path::Path,
     session_id: &str,
 ) -> Result<(ExecutionHost, String, String, bool), String> {
-    if !crate::sandbox::InstallShape::read(data_root).is_some_and(|shape| shape.has_container()) {
+    if !crate::sandbox::lifecycle::agent_computer_on(data_root) {
         return Err(NO_WORKSPACE_SENTENCE.to_owned());
     }
     let owner = crate::store::sessions::owner_of(data_root, session_id);
@@ -533,9 +533,7 @@ impl TurnRunner {
                 // No selection: the turn runs in the sandbox, so the
                 // tools describe the container's root; a sandboxless
                 // install gets no catalog at all (the branch below).
-                if crate::sandbox::InstallShape::read(&self.data_root)
-                    .is_some_and(|shape| shape.has_container())
-                {
+                if crate::sandbox::lifecycle::agent_computer_on(&self.data_root) {
                     PathBuf::from(crate::sandbox::WORKSPACE_TARGET)
                 } else {
                     self.data_root.clone()
@@ -552,8 +550,7 @@ impl TurnRunner {
         // a session that does have a context keeps the binding gate and
         // its fail-closed sentences for a broken record.
         let execution_context = request.workspace_root.is_some()
-            || crate::sandbox::InstallShape::read(&self.data_root)
-                .is_some_and(|shape| shape.has_container());
+            || crate::sandbox::lifecycle::agent_computer_on(&self.data_root);
         call.tools = if execution_context {
             [
                 "execute_command",
@@ -1888,11 +1885,11 @@ mod workspace_host_tests {
     /// account - never on the client, because no workspace was chosen.
     #[test]
     fn a_session_without_a_workspace_starts_in_the_sandbox() {
-        use crate::sandbox::InstallShape;
         let dir = scratch("no-record-docker");
         let sid = "ses-TEST00004";
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00001");
-        InstallShape::DOCKER.write(&dir).expect("marker");
+        std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n")
+            .expect("settings");
 
         let (host, owner, _origin, _local_ok) =
             workspace_host_for(&dir, sid).expect("the sandbox default");
@@ -1920,10 +1917,10 @@ mod workspace_host_tests {
     /// account stamp fails closed instead of guessing one.
     #[test]
     fn a_sandbox_default_without_an_account_fails_closed() {
-        use crate::sandbox::InstallShape;
         let dir = scratch("no-record-noowner");
         let sid = "ses-TEST00006";
-        InstallShape::DOCKER.write(&dir).expect("marker");
+        std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n")
+            .expect("settings");
 
         assert!(
             workspace_host_for(&dir, sid).is_err(),
@@ -1937,7 +1934,6 @@ mod workspace_host_tests {
     /// stale rows on an existing install stop selecting the client.
     #[test]
     fn a_stale_scratch_record_resolves_to_the_sandbox_default() {
-        use crate::sandbox::InstallShape;
         let dir = scratch("stale-scratch");
         let sid = "ses-TEST00007";
         let record = crate::WorkspaceStore::new(&dir)
@@ -1952,7 +1948,8 @@ mod workspace_host_tests {
             )
             .expect("upsert");
         write_bound_session(&dir, sid, &record.id);
-        InstallShape::DOCKER.write(&dir).expect("marker");
+        std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n")
+            .expect("settings");
         crate::store::sessions::stamp_owner(&dir, sid, "usr-OWNER00002");
 
         let (host, owner, _origin, _local_ok) =
