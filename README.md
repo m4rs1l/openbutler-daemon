@@ -1,5 +1,11 @@
 # OpenButler Daemon
 
+> [!WARNING]
+> **Pre-release: not ready for use.** The OpenButler ecosystem is not
+> ready yet. The product is not usable in its current state, and no
+> feature is guaranteed to work. Work on a stable release is in
+> progress, and it will be published soon.
+
 The daemon behind [OpenButler](https://github.com/m4rs1l/openbutler): an
 always-on process that holds sessions, runs the agent loop, executes tool
 calls and owns every permission decision. Clients attach to it and render
