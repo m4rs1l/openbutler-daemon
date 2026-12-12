@@ -153,25 +153,32 @@ fn is_executor_process(pid: u64) -> bool {
     let Some(process) = system.process(target) else {
         return false;
     };
-    // Identity by executable path stem, not process name: Linux
-    // truncates comm to 15 chars, so `openbutler-executor` reads
-    // back as `openbutler-exec` there while the exe path stays
-    // exact on every platform.
+    // Identity by executable path stem OR process name, either
+    // signal sufficing: Linux truncates comm to 15 chars
+    // (`openbutler-exec` for the standalone binary) and test
+    // harnesses may run hashed binary copies whose stems carry a
+    // hash suffix — name and stem each miss one of those shapes,
+    // together they cover every platform's spelling.
     let stem = process
         .exe()
         .and_then(|path| path.file_stem())
         .map(|stem| stem.to_string_lossy().to_lowercase());
-    match stem {
-        Some(stem) => stem == "openbutlerd" || stem == "openbutler-executor",
-        None => {
-            let name = process.name().to_string_lossy().to_lowercase();
-            name == "openbutlerd"
-                || name == "openbutlerd.exe"
-                || name == "openbutler-executor"
-                || name == "openbutler-executor.exe"
-                || name == "openbutler-exec"
-        }
-    }
+    let name = process.name().to_string_lossy().to_lowercase();
+    let stem_ok = stem
+        .as_deref()
+        .map(|stem| {
+            stem == "openbutlerd"
+                || stem == "openbutler-executor"
+                || stem.starts_with("openbutlerd-")
+                || stem.starts_with("openbutler-executor-")
+        })
+        .unwrap_or(false);
+    stem_ok
+        || name == "openbutlerd"
+        || name == "openbutlerd.exe"
+        || name == "openbutler-executor"
+        || name == "openbutler-executor.exe"
+        || name == "openbutler-exec"
 }
 
 /// The status probe: the pid file names the serve and the process is
