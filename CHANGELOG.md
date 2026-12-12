@@ -18,6 +18,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and the control plane brings the host back on the restored
   state. `settings.set-backup-schedule` turns on automatic
   time-based snapshots through the same path.
+## [0.2.0] - 2026-12-12
+
+### Changed
+
+- Executor door v3: the origin executor is now a tool-independent
+  runner bridge living in the openbutler-executor repository. It
+  runs one daemon-sent command under its OS-native sandbox and
+  streams the output back; tool translation, gating and result
+  shaping happen daemon-side. `openbutlerd executor` retires to a
+  migration sentence, and the daemon release no longer assembles
+  an executor asset. Executors on the previous door version are
+  refused at hello with the update sentence.
+
 ## [0.1.3] - 2026-12-12
 
 ### Added
