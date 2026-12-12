@@ -18,6 +18,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and the control plane brings the host back on the restored
   state. `settings.set-backup-schedule` turns on automatic
   time-based snapshots through the same path.
+## [0.1.3] - 2026-12-12
+
+### Added
+
 - Executor packaging: `openbutler-executor` ships as its own binary
   in every bundle and as its own release asset, sharing the entrypoint
   `openbutlerd executor` keeps. Client installers provision it into
