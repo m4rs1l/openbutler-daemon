@@ -54,7 +54,10 @@ pub fn send(
         parsed.images,
         source,
     )
-    .map_err(|error| format!("Could not send the message: {error}"))?;
+    // No prefix: prepare errors already carry their user-facing
+    // sentence (chat missing, provider not configured, credential
+    // store unavailable); dressing them as send failures misleads.
+    ?;
     let Some(executor) = host.executor() else {
         return Err("Could not send the message: the host has no turn executor.".to_owned());
     };

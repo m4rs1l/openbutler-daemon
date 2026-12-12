@@ -769,11 +769,21 @@ impl Host {
         } else {
             "off"
         };
-        let lines = vec![
+        let mut lines = vec![
             ScreenLine::plain(format!("{:<10} {}", "host:", host_row)),
             ScreenLine::plain(format!("{:<10} {}", "state:", state_row)),
             ScreenLine::plain(format!("{:<10} {}", "agent computer:", agent_row)),
         ];
+        // A credential store that never registered is a degraded
+        // host, said here at startup visibility rather than at the
+        // first failed turn.
+        if !crate::keys::credential_store_available() {
+            lines.push(ScreenLine::plain(format!(
+                "{:<10} {}",
+                "credentials:",
+                "unavailable \u{2014} provider keys cannot be read (see startup log)"
+            )));
+        }
         DaemonStatus {
             pid: std::process::id(),
             started_at: self.started_at.clone(),

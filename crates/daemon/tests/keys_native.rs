@@ -60,6 +60,9 @@ fn the_turn_context_reads_the_key_from_the_store_not_the_file() {
     // The file carries a key the native store does not: after the
     // switch the context must answer None - config.yaml is no longer
     // the read source (Review Focus: the store is the authority).
+    // A leaked probe key from an earlier aborted run would make
+    // the store read succeed; start from a known-empty slot.
+    let _ = NativeStore::new().delete(&account::provider_key("ctx-provider", 0));
     let mut file = openbutler_daemon::keys::FileStore::new(&dir);
     file.set(&account::provider_key("ctx-provider", 0), "sk-from-file")
         .unwrap();
@@ -77,10 +80,16 @@ fn the_turn_context_reads_the_key_from_the_store_not_the_file() {
     }))
     .expect("meta fixture");
 
-    let context = resolve_turn_context(&host, &dir, &meta).expect("context");
-    assert_eq!(
-        context.provider_api_key, None,
-        "the file is no longer the read source"
+    // No store key: resolution fails with the configured-key
+    // sentence instead of a keyless turn (the file copy does not
+    // count — the store is the only read source).
+    let error = match resolve_turn_context(&host, &dir, &meta) {
+        Ok(_) => panic!("a missing store key must refuse"),
+        Err(error) => error,
+    };
+    assert!(
+        error.contains("No API key is configured for `ctx-provider`"),
+        "{error}"
     );
 
     // The native store IS: seed it and the context sees that value.

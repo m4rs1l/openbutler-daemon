@@ -234,6 +234,7 @@ pub fn resolve_turn_context(
         .as_ref()
         .ok_or_else(|| "settings are not loaded".to_owned())?;
     let provider_state = loaded.store.providers.get(&meta.provider_id);
+    let provider_configured = provider_state.is_some();
     let provider_url = provider_state.and_then(|provider| provider.url.clone());
     // The wire identity is the npm family the catalog recorded, never
     // the catalog's own id: a `stepfun-ai` entry is `openai-compatible`
@@ -264,6 +265,25 @@ pub fn resolve_turn_context(
     let provider_api_key = crate::keys::backend(data_dir)
         .get(&crate::keys::account::provider_key(&meta.provider_id, 0))
         .map_err(|error| error.to_string())?;
+    // No key in the store for a real provider pick: say so here,
+    // with the remedy, instead of letting the turn fail later at
+    // the provider with a raw auth error. An empty provider id is
+    // an internal keyless flow (scheduled background sessions
+    // before a model pick) and keeps its pass-through. A
+    // store-only key (the store is the authority) still counts.
+    if provider_api_key.is_none() && !meta.provider_id.is_empty() {
+        return Err(if provider_configured {
+            format!(
+                "No API key is configured for `{}`. Add one with: openbutler keys add {}",
+                meta.provider_id, meta.provider_id
+            )
+        } else {
+            format!(
+                "No provider is configured for `{}`. Add one with: openbutler keys add {}",
+                meta.provider_id, meta.provider_id
+            )
+        });
+    }
     Ok(TurnContext {
         provider_url,
         provider_api_key,

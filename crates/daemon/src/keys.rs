@@ -242,6 +242,10 @@ impl KeyStore for NativeStore {
     }
 }
 
+/// Cleared at startup when the native store cannot construct
+/// (Linux without kernel keyutils); the status screen reads it.
+static NATIVE_STORE_OK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+
 /// Registers the platform default credential store for this process.
 /// Linux has no compiled-in default (the keyring v1 feature set is
 /// apple+windows only), so the kernel-keyutils store is set
@@ -252,10 +256,32 @@ impl KeyStore for NativeStore {
 pub fn init_native_store() {
     #[cfg(target_os = "linux")]
     {
-        if let Ok(store) = linux_keyutils_keyring_store::Store::new() {
-            keyring_core::set_default_store(store);
+        match linux_keyutils_keyring_store::Store::new() {
+            Ok(store) => {
+                keyring_core::set_default_store(store);
+            }
+            Err(error) => {
+                // Loud, not silent: a daemon that cannot reach its
+                // credential store must say so at startup (status
+                // screen included), not fail opaquely at the first
+                // key read. The env file backend remains the
+                // operator's explicit escape.
+                NATIVE_STORE_OK.store(false, std::sync::atomic::Ordering::SeqCst);
+                eprintln!(
+                    "openbutlerd: credential store unavailable: {error}. Provider keys cannot be read or written. Fix the OS keyring, or run with OPENBUTLER_KEYS_BACKEND=file."
+                );
+            }
         }
     }
+}
+
+/// Whether this process's selected credential backend can serve
+/// reads: the file backend always can; the native backend can when
+/// startup registered it. Read by the status screen so a degraded
+/// store is visible before the first failed turn.
+pub fn credential_store_available() -> bool {
+    matches!(backend_kind(), BackendKind::File)
+        || NATIVE_STORE_OK.load(std::sync::atomic::Ordering::SeqCst)
 }
 
 /// The one translation every keyring failure passes through: a
@@ -265,9 +291,9 @@ pub fn init_native_store() {
 /// else keeps the crate's sentence.
 fn map_key_error(error: keyring::Error) -> KeyError {
     match error {
-        keyring::Error::NoDefaultStore => {
-            key_error("The platform credential store is not available on this host yet.")
-        }
+        keyring::Error::NoDefaultStore => key_error(
+            "The credential store is not available on this host, so provider keys cannot be read. Fix the OS keyring, or run the daemon with OPENBUTLER_KEYS_BACKEND=file and add the key with: openbutler keys add <provider>.",
+        ),
         other => key_error(other.to_string()),
     }
 }
@@ -455,7 +481,7 @@ mod tests {
         let error = map_key_error(keyring::Error::NoDefaultStore);
         assert_eq!(
             error.to_string(),
-            "The platform credential store is not available on this host yet.",
+            "The credential store is not available on this host, so provider keys cannot be read. Fix the OS keyring, or run the daemon with OPENBUTLER_KEYS_BACKEND=file and add the key with: openbutler keys add <provider>.",
             "the crate's setup-sounding sentence never reaches the operator"
         );
     }
