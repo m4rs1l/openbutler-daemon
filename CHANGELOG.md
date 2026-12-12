@@ -18,6 +18,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   it, and the control plane brings the host back on the restored
   state. `settings.set-backup-schedule` turns on automatic
   time-based snapshots through the same path.
+## [0.2.1] - 2026-12-12
+
+### Fixed
+
+- Executor-door admission: the first-frame classifier now checks
+  against the version negotiated for the door instead of the
+  client door version, so a v3 executor's auth frame is admitted
+  (0.2.0 refused it with the first-frame sentence).
+
 ## [0.2.0] - 2026-12-12
 
 ### Changed
