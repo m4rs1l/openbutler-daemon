@@ -181,7 +181,7 @@ pub(super) async fn admit(
         .await;
         return None;
     };
-    match frame.classify() {
+    match frame.classify_with_version(expected_version) {
         FirstFrame::Login {
             id,
             username,
