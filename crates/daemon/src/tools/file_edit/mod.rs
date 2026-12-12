@@ -248,6 +248,42 @@ fn edit_file(context: &ToolCallContext) -> Value {
     result
 }
 
+/// The mode dispatch of [`edit_file`] over already-read content:
+/// exactly one of replace / edits / range, with the source's
+/// validation sentences. The remote executor's translation layer
+/// reuses it on content fetched from the origin, so the edit
+/// semantics exist once.
+pub(crate) fn apply_edit_modes(
+    content: &str,
+    input: &Value,
+) -> Result<(String, &'static str, Value), Value> {
+    let single = input.get("old").is_some_and(Value::is_string)
+        || input.get("new").is_some_and(Value::is_string)
+        || input.get("occurrence").is_some();
+    let ranged = input.get("startLine").is_some()
+        || input.get("endLine").is_some()
+        || input.get("newText").is_some();
+    let multi = input.get("edits").is_some();
+    if [single, ranged, multi]
+        .iter()
+        .filter(|chosen| **chosen)
+        .count()
+        != 1
+    {
+        return Err(json!({
+            "status": "invalid",
+            "error": "Use exactly one mode: `old` with `new`, or `edits: [{old, new}]`, or `startLine`/`endLine` with `newText`.",
+        }));
+    }
+    if multi {
+        apply_edits(content, input.get("edits")).map(|(next, details)| (next, "edits", details))
+    } else if ranged {
+        apply_range(content, input).map(|(next, details)| (next, "range", details))
+    } else {
+        apply_single(content, input).map(|(next, details)| (next, "replace", details))
+    }
+}
+
 /// Every position `needle` occurs at, in file order.
 fn match_positions(content: &str, needle: &str) -> Vec<usize> {
     let mut positions = Vec::new();

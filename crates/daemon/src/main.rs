@@ -29,17 +29,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// `openbutlerd executor` — the origin executor's hidden entry (faz8b):
-/// the default mode parks the serve (task1), `--status` and
-/// `--shutdown` answer the CLI's relayed lifecycle verbs. The data
-/// directory comes from the same `OPENBUTLER_DATA_DIR` every other
-/// entry reads; the CLI sets it on the child.
-fn executor(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
-    match openbutler_daemon::executor::entry::entry_main(args.collect()) {
-        0 => ExitCode::SUCCESS,
-        2 => ExitCode::from(2),
-        _ => ExitCode::FAILURE,
-    }
+/// `openbutlerd executor` — retired with the executor separation
+/// (2026-12-12): the origin serve runs as the standalone
+/// `openbutler-executor` binary from the openbutler-executor
+/// repository, a tool-independent runner bridge. The mode stays
+/// recognized so old scripts and the CLI's legacy fallback get the
+/// migration sentence instead of an unknown-mode surprise.
+fn executor(_args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
+    eprintln!(
+        "The origin executor now runs as the standalone openbutler-executor binary. \
+         Install it through your client installer, then start it with openbutler executor start."
+    );
+    ExitCode::FAILURE
 }
 
 /// `supervise`: the control plane - status, start, stop, restart for the

@@ -31,7 +31,8 @@ fn handle(tx: mpsc::UnboundedSender<Vec<u8>>) -> OriginHandle {
         outputs: Arc::new(Mutex::new(
             HashMap::<String, mpsc::UnboundedSender<_>>::new(),
         )),
-        probes: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
+        shell: "posix".to_owned(),
+        platform: "linux-x86_64".to_owned(),
     }
 }
 

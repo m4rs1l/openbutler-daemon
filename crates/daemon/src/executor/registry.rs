@@ -3,13 +3,14 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
 
-use openbutler_protocol::job::{ClassifyAnswer, JobOutput, JobResult};
+use openbutler_protocol::job::{JobOutput, JobResult};
 use tokio::sync::{mpsc, oneshot};
 
 /// What a subscribed origin's connection carries: the outbound lane the
-/// daemon writes commands on, and the three waiter maps the pump
-/// completes — job results, streamed output chunks, and classify
-/// probes, each keyed the way the pump reads them.
+/// daemon writes commands on, the waiter maps the pump completes (job
+/// results, streamed output chunks), and the origin's declared facts
+/// the daemon generates commands against — its shell dialect and
+/// platform string from hello/subscribe.
 #[derive(Debug, Clone)]
 pub struct OriginHandle {
     /// Daemon → origin frames (`job.offer`, `job.cancel`, …). Frames
@@ -20,9 +21,12 @@ pub struct OriginHandle {
     /// In-flight output lanes; the pump feeds each `job.output` chunk
     /// until the job's result ends the set.
     pub outputs: Arc<Mutex<HashMap<String, mpsc::UnboundedSender<JobOutput>>>>,
-    /// In-flight classify probes keyed by frame id; the pump completes
-    /// each on its `job.classify` echo.
-    pub probes: Arc<Mutex<HashMap<String, oneshot::Sender<ClassifyAnswer>>>>,
+    /// The shell dialect the origin declared at hello (`powershell`,
+    /// `cmd`, `posix`); empty from an executor that declared none.
+    pub shell: String,
+    /// The origin platform string from subscribe (`linux-x86_64`,
+    /// `windows-x86_64`, …); empty when undeclared.
+    pub platform: String,
 }
 
 /// Who claimed an origin: the account whose authenticated connection
@@ -155,11 +159,6 @@ pub fn drain_waiters(handle: &OriginHandle) {
         .drain();
     handle
         .outputs
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner)
-        .drain();
-    handle
-        .probes
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain();

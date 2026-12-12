@@ -8,10 +8,6 @@ license.workspace = true
 name = "openbutlerd"
 path = "src/main.rs"
 
-[[bin]]
-name = "openbutler-executor"
-path = "src/bin/openbutler-executor.rs"
-
 [lints]
 workspace = true
 

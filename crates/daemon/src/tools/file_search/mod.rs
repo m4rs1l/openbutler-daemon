@@ -15,17 +15,17 @@ use serde_json::{Value, json};
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{clip_path, resolve_file_path, search_scope};
 
-const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
-const MAX_FILES_SCANNED: usize = 20_000;
-const MAX_MATCH_LINE_CHARS: usize = 300;
-const GREP_DEFAULT_RESULTS: usize = 50;
-const GREP_MAX_RESULTS: usize = 200;
-const GLOB_DEFAULT_RESULTS: usize = 100;
-const GLOB_MAX_RESULTS: usize = 500;
+pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;
+pub(crate) const MAX_FILES_SCANNED: usize = 20_000;
+pub(crate) const MAX_MATCH_LINE_CHARS: usize = 300;
+pub(crate) const GREP_DEFAULT_RESULTS: usize = 50;
+pub(crate) const GREP_MAX_RESULTS: usize = 200;
+pub(crate) const GLOB_DEFAULT_RESULTS: usize = 100;
+pub(crate) const GLOB_MAX_RESULTS: usize = 500;
 
 /// Dependency trees and repository metadata are near-universal noise; an
 /// explicit root inside them still works.
-const SKIPPED_DIRECTORY_NAMES: [&str; 2] = [".git", "node_modules"];
+pub(crate) const SKIPPED_DIRECTORY_NAMES: [&str; 2] = [".git", "node_modules"];
 
 pub fn create_glob_tool(workspace_root: &Path) -> ToolDefinition {
     let description = format!(
@@ -477,13 +477,13 @@ fn walk_files(root: &Path, scanned: &mut usize, data_dir: &Path) -> Vec<(PathBuf
 /// Compiles a glob into a path matcher. `**` crosses directory boundaries,
 /// `*` and `?` stay inside one segment, and a pattern without `/` also
 /// matches the file's base name.
-struct GlobMatcher {
+pub(crate) struct GlobMatcher {
     expression: Regex,
     match_base_name: bool,
 }
 
 impl GlobMatcher {
-    fn new(pattern: &str) -> Option<Self> {
+    pub(crate) fn new(pattern: &str) -> Option<Self> {
         if pattern.is_empty() {
             return None;
         }
@@ -496,7 +496,7 @@ impl GlobMatcher {
         })
     }
 
-    fn matches(&self, relative: &str) -> bool {
+    pub(crate) fn matches(&self, relative: &str) -> bool {
         self.expression.is_match(relative)
             || (self.match_base_name
                 && relative

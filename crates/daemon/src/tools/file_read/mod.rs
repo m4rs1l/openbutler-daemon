@@ -366,7 +366,7 @@ fn describe_entry(root: &Path, entry: &fs::DirEntry) -> Value {
 }
 
 #[allow(clippy::too_many_arguments)]
-fn read_lines(
+pub(crate) fn read_lines(
     context: &ToolCallContext,
     content: &str,
     path: &Path,
@@ -466,7 +466,7 @@ fn read_lines(
 }
 
 #[allow(clippy::too_many_arguments)]
-fn search_content(
+pub(crate) fn search_content(
     content: &str,
     path: &Path,
     size_bytes: usize,

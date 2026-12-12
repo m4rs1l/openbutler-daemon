@@ -86,6 +86,9 @@ pub(super) fn peek_hello(frame: &[u8]) -> Option<(String, HelloRequest)> {
 pub(super) struct HelloOutcome {
     pub(super) version: u32,
     pub(super) capabilities: Vec<String>,
+    /// The shell dialect the executor declared (`powershell` / `cmd` /
+    /// `posix`); the daemon generates commands in it.
+    pub(super) shell: String,
 }
 
 /// Answers one hello: the chosen common version on success, the
@@ -111,6 +114,7 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
             Some(HelloOutcome {
                 version,
                 capabilities: hello.capabilities,
+                shell: hello.shell,
             })
         }
         None => {

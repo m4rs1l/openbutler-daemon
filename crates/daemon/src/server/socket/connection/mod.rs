@@ -17,9 +17,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use openbutler_protocol::job::{
-    ClassifyAnswer, EXECUTOR_SUBSCRIBE, JOB_CLASSIFY, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult,
-};
+use openbutler_protocol::job::{EXECUTOR_SUBSCRIBE, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult};
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES};
 use serde_json::Value;
@@ -124,6 +122,7 @@ where
 
     let mut negotiated_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
     let mut negotiated_capabilities: Vec<String> = Vec::new();
+    let mut negotiated_shell = String::new();
     let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
     let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
@@ -142,10 +141,12 @@ where
             // default, exactly as before.
             let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
             let mut capabilities: Vec<String> = Vec::new();
+            let mut outcome_shell = String::new();
             if peek_hello(&frame).is_some() {
                 let outcome = negotiate_hello(&outbound, &frame).await?;
                 expected_version = outcome.version;
                 capabilities = outcome.capabilities;
+                outcome_shell = outcome.shell;
                 frame = next_frame(
                     &mut reader,
                     &mut admission_decoder,
@@ -156,22 +157,33 @@ where
             }
             admit(&auth, &frame, &outbound, &data_dir, "tcp", expected_version)
                 .await
-                .map(|identity| (identity, expected_version, capabilities))
+                .map(|identity| {
+                    (
+                        identity,
+                        expected_version,
+                        capabilities,
+                        outcome_shell.clone(),
+                    )
+                })
         };
         let admitted = tokio::time::timeout(auth_timeout, admission)
             .await
             .unwrap_or(None);
-        let (admitted_identity, version, capabilities) = match admitted {
-            Some((identity, version, capabilities)) => (Some(identity), version, capabilities),
+        let (admitted_identity, version, capabilities, shell) = match admitted {
+            Some((identity, version, capabilities, shell)) => {
+                (Some(identity), version, capabilities, shell)
+            }
             None => (
                 None,
                 openbutler_protocol::DAEMON_PROTOCOL_VERSION,
                 Vec::new(),
+                String::new(),
             ),
         };
         remote_identity = admitted_identity;
         negotiated_version = version;
         negotiated_capabilities = capabilities;
+        negotiated_shell = shell;
         if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
@@ -234,6 +246,7 @@ where
                         expected_version = outcome.version;
                         negotiated_version = outcome.version;
                         negotiated_capabilities = outcome.capabilities;
+                        negotiated_shell = outcome.shell;
                     }
                     None => {
                         refused = true;
@@ -370,9 +383,6 @@ where
             let output_jobs: Arc<
                 Mutex<HashMap<String, mpsc::UnboundedSender<openbutler_protocol::job::JobOutput>>>,
             > = Arc::new(Mutex::new(HashMap::new()));
-            let probe_jobs: Arc<
-                Mutex<HashMap<String, oneshot::Sender<openbutler_protocol::job::ClassifyAnswer>>>,
-            > = Arc::new(Mutex::new(HashMap::new()));
             // The claim binds to the admission identity: the remote
             // account and device session that authenticated this
             // connection, or the empty machine account on the trusted
@@ -469,7 +479,8 @@ where
                     to_origin: tx,
                     pending: pending_jobs.clone(),
                     outputs: output_jobs.clone(),
-                    probes: probe_jobs.clone(),
+                    shell: negotiated_shell.clone(),
+                    platform: origin_platform.clone().unwrap_or_default(),
                 },
                 binding,
             );
@@ -553,15 +564,6 @@ where
                                         let _ = sender.map(|sender| sender.send(output));
                                     }
                                 }
-                                JOB_CLASSIFY => {
-                                    if let Ok(answer) = serde_json::from_value::<ClassifyAnswer>(Value::Object(request.payload)) {
-                                        let sender = probe_jobs
-                                            .lock()
-                                            .unwrap_or_else(std::sync::PoisonError::into_inner)
-                                            .remove(&request.id);
-                                        let _ = sender.map(|sender| sender.send(answer));
-                                    }
-                                }
                                 _ => {}
                             }
                         }
@@ -593,10 +595,7 @@ where
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
                 .drain();
-            probe_jobs
-                .lock()
-                .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .drain();
+
             drop(dispatch_state);
             drop(roster);
             drop_connection(outbound, writer_task).await;
