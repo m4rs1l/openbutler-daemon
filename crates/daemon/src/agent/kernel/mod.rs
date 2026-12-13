@@ -114,6 +114,10 @@ pub(crate) struct SessionState {
     /// Set on every mutation; cleared by a successful save so the periodic
     /// tick never rewrites an unchanged record.
     pub(crate) dirty: bool,
+    /// The last persistence failure, surfaced in every publish until a
+    /// save succeeds again. Callers that drop the save result still
+    /// land here — the roster never silently loses a write.
+    pub(crate) save_error: Option<String>,
 }
 
 /// One session's turn loop: queue, approvals, questions, and the
@@ -237,6 +241,7 @@ impl TurnRunner {
                 record,
                 baseline,
                 dirty: false,
+                save_error: None,
             }),
             stop: Arc::new(AtomicBool::new(false)),
             retry_delays: retry::RETRY_DELAYS_MS.to_vec(),

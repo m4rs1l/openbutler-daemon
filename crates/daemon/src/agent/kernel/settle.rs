@@ -10,18 +10,24 @@ use crate::state::{SaveOutcome, save_session_with_baseline};
 
 impl TurnRunner {
     pub(crate) fn save(&self, state: &mut SessionState) -> Result<(), TurnError> {
-        match save_session_with_baseline(
-            &self.data_root,
-            &state.baseline,
-            &mut state.record,
-            false,
-        )? {
-            SaveOutcome::Written(_) => {
+        // Every save outcome lands on the state first: callers that
+        // drop the Result (periodic tick, compaction notices) still
+        // surface the failure in the next publish instead of losing
+        // the write silently.
+        match save_session_with_baseline(&self.data_root, &state.baseline, &mut state.record, false)
+        {
+            Ok(SaveOutcome::Written(_)) => {
                 state.baseline = state.record.clone();
                 state.dirty = false;
+                state.save_error = None;
                 Ok(())
             }
-            SaveOutcome::Skipped => Ok(()),
+            Ok(SaveOutcome::Skipped) => Ok(()),
+            Err(error) => {
+                let error: TurnError = error.into();
+                state.save_error = Some(error.to_string());
+                Err(error)
+            }
         }
     }
 
@@ -71,7 +77,7 @@ impl TurnRunner {
                 queued_message_count: 0,
                 first_queued_message: None,
                 queued_messages: Vec::new(),
-                session_save_error: None,
+                session_save_error: state.save_error.clone(),
                 streaming_assistant_index: streaming_index.map(|index| index as i64),
             },
         };
