@@ -31,6 +31,10 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # No credential store on runners: the suite uses the file key
+      # backend, scoped to CI here (see ci.yml for the full reasoning).
+      OPENBUTLER_KEYS_BACKEND: file
     steps:
       - uses: actions/checkout@v4
       - run: rustup show

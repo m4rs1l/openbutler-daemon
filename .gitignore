@@ -5,3 +5,8 @@ sidecar/node_modules/
 sidecar/dist/
 
 /docs/
+
+# Per-developer cargo config: local-only overrides (e.g. a paths entry
+# for developing against a sibling protocol checkout). The tracked tree
+# must build from a clean clone without it.
+/.cargo/config.toml
