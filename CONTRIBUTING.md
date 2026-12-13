@@ -62,8 +62,7 @@ override:
 
 ```toml
 # .cargo/config.toml (gitignored, never commit)
-[paths]
-openbutler-protocol = { path = "../openbutler-protocol" }
+paths = ["../openbutler-protocol"]
 ```
 
 ## Sign-off: the Developer Certificate of Origin
