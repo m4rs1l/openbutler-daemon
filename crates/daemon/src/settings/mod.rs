@@ -10,6 +10,7 @@ pub mod backup_schedule;
 pub mod listen;
 mod load;
 pub mod mcp;
+pub mod models;
 mod remember;
 mod save;
 pub mod schema;

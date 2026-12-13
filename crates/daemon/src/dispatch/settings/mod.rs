@@ -13,6 +13,6 @@ pub(super) use agent_computer::agent_computer;
 pub(super) use backup_schedule::backup_schedule;
 pub(super) use listen::listen;
 pub(super) use reload::reload;
-pub(super) use setup::{setup, setup_review};
+pub(super) use setup::{models, setup, setup_review};
 pub(super) use trusted_paths::trusted_paths;
 pub(super) use update_settings::update;
