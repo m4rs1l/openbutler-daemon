@@ -100,26 +100,32 @@ fn mcp_rows_and_the_two_kv_lines_match_the_source() {
     write_settings(
         &dir,
         &format!(
-            "mcpServers:\n\
-         \x20 local:\n\
-         \x20   transport: stdio\n\
-         \x20   command: npx\n\
-         \x20   args:\n\
-         \x20     - -y\n\
-         \x20     - server-files\n\
-         \x20 remote:\n\
-         \x20   transport: sse\n\
-         \x20   url: https://mcp.example/sse\n\
-         defaultWorkspaceRoot: {}\n\
-         approvalMode: auto-review\n",
+            "defaultWorkspaceRoot: {}\napprovalMode: auto-review\n",
             workspace
         ),
     );
+    // Definitions are per-account now: the caller's own set rides the
+    // report, the machine identity's set is empty (no fallback).
+    let alice = openbutler_daemon::auth::UserStore::new(&dir)
+        .create("alice", "correct horse battery")
+        .expect("seed alice")
+        .id;
+    let account_dir = dir.join("accounts").join(&alice);
+    std::fs::create_dir_all(&account_dir).unwrap();
+    std::fs::write(
+        account_dir.join("mcp.yaml"),
+        "local:\n  transport: stdio\n  command: npx\n  args: [-y, server-files]\nremote:\n  transport: sse\n  url: https://mcp.example/sse\n",
+    )
+    .unwrap();
     let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut local_admin()));
+
+    let mut scoped = DispatchState::new();
+    scoped.set_user(alice.clone());
+    scoped.set_capabilities(["status.read".to_owned()]);
+    let report = report_of(call(&host, &dir, &mut scoped));
 
     let mcp = report["mcpServers"].as_array().unwrap();
-    // Sorted id order (our store is a BTreeMap; documented divergence).
+    // Sorted id order (the account file is a BTreeMap; documented divergence).
     assert_eq!(mcp[0]["id"], "local");
     assert_eq!(mcp[0]["transport"], "stdio");
     assert_eq!(
@@ -134,6 +140,10 @@ fn mcp_rows_and_the_two_kv_lines_match_the_source() {
         report["toolAccess"],
         "Approve for me (Auto-review outside workspace)"
     );
+
+    // The machine identity sees no account's set.
+    let machine = report_of(call(&host, &dir, &mut local_admin()));
+    assert_eq!(machine["mcpServers"], json!([]));
 }
 
 #[test]

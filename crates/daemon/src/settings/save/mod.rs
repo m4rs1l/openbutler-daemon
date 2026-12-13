@@ -130,11 +130,6 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
     }
     document.insert("providers".to_owned(), Value::Object(providers));
     document.insert(
-        "mcpServers".to_owned(),
-        serde_json::to_value(&store.mcp_servers)
-            .map_err(|error| SettingsError(error.to_string()))?,
-    );
-    document.insert(
         "providerOrder".to_owned(),
         Value::Array(
             ordered_ids

@@ -1,18 +1,29 @@
-//! `openbutler mcp`: the global MCP server list, composed on the host.
+//! `openbutler mcp`: per-account MCP server definitions, composed on
+//! the host.
 //!
-//! Source: `cli-main.ts` (`showMcpServers` L380, `runMcpManager` L398) for
-//! the screen, the sentences and the id rule. The shape validation is the
-//! settings schema's own parser (`parse_mcp_server_state`), so a server the
-//! loader would refuse can never be written here — one authority for the
-//! document's shape.
+//! Storage is one file per account (`accounts/<id>/mcp.yaml`) in the
+//! settings schema's own mapping shape, validated by the schema's
+//! parser (`parse_mcp_server_state`) — one authority for the
+//! document's shape, wherever it lives. The legacy global
+//! `mcpServers` key in settings.yaml is migrated at boot
+//! (`migrate_global_mcp`) and dropped on the next save.
+//!
+//! Writes are trusted-local only: a server definition is a command
+//! the host spawns on its own machine, so installing or removing one
+//! over a remote token — or any scoped account, even on the local
+//! pipe — would grant process execution the source never granted
+//! remotely. Per-account storage does not change that calculus: the
+//! trusted local caller names the target account, and reading stays
+//! open to the owning account.
 
-use std::path::Path;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value, json};
 
 use super::schema::{McpServerState, parse_mcp_server_state};
 use super::{load_settings, save_settings};
-use crate::dispatch::Host;
+use crate::store::users::UserStore;
 
 /// The source's id prompt validator: unique, 1-59 letters, digits,
 /// underscores or dashes (the pattern is the schema's `is_mcp_id`).
@@ -22,26 +33,194 @@ const UNIQUE_ID: &str = "Use a unique id with 1-59 letters, digits, underscores,
 /// spawns on its own machine, so installing or removing one over a
 /// remote token — or any scoped account, even on the local pipe —
 /// would grant process execution the source never granted remotely.
-/// Reading stays open to a remote caller.
+/// Reading stays open to the owning account.
 pub const REMOTE_REFUSAL: &str = "MCP servers are managed on the host machine only.";
 
-/// `mcp.manage`: `{command: "list" | "add" | "remove"}` (the envelope
-/// already owns `action`, so the payload field carries the other name).
-/// `untrusted` is the router's not-local-trusted verdict (remote door
-/// or a scoped session), computed from the one identity predicate.
+/// Servers one account may hold; the cap is refused by name at add.
+const MAX_SERVERS_PER_ACCOUNT: usize = 16;
+
+/// The account's own config directory (beside, never inside, the
+/// agent-computer tree: removing the sandbox feature must not delete
+/// MCP configuration).
+fn account_dir(data_dir: &Path, account_id: &str) -> PathBuf {
+    data_dir.join("accounts").join(account_id)
+}
+
+fn account_file(data_dir: &Path, account_id: &str) -> PathBuf {
+    account_dir(data_dir, account_id).join("mcp.yaml")
+}
+
+/// Parses one document with the settings contract's scalar rules (the
+/// same strict-boolean YAML the loader uses).
+fn parse_yaml(text: &str) -> Result<Value, String> {
+    serde_saphyr::from_str_with_options(text, serde_saphyr::options! { strict_booleans: true })
+        .map_err(|error| error.to_string())
+}
+
+fn load_unlocked(
+    data_dir: &Path,
+    account_id: &str,
+) -> Result<BTreeMap<String, McpServerState>, String> {
+    let path = account_file(data_dir, account_id);
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Ok(BTreeMap::new());
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    if text.trim().is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let parsed = parse_yaml(&text)?;
+    if parsed.is_null() {
+        return Ok(BTreeMap::new());
+    }
+    let Some(record) = parsed.as_object() else {
+        return Err(format!("{} must be a mapping", path.display()));
+    };
+    let mut out = BTreeMap::new();
+    for (id, raw) in record {
+        let parsed = parse_mcp_server_state(raw, id).map_err(|error| error.0.clone())?;
+        out.insert(id.clone(), parsed);
+    }
+    Ok(out)
+}
+
+/// The account's server set, read under the settings transaction lock.
+pub fn load_account_mcp(
+    data_dir: &Path,
+    account_id: &str,
+) -> Result<BTreeMap<String, McpServerState>, String> {
+    let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
+        .map_err(|error| error.to_string())?;
+    load_unlocked(data_dir, account_id)
+}
+
+fn save_unlocked(
+    data_dir: &Path,
+    account_id: &str,
+    servers: &BTreeMap<String, McpServerState>,
+) -> Result<(), String> {
+    let dir = account_dir(data_dir, account_id);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let value = serde_json::to_value(servers).map_err(|error| error.to_string())?;
+    let text = serde_saphyr::to_string_with_options(
+        &value,
+        serde_saphyr::ser_options! {
+            indent_step: 2,
+            folded_wrap_chars: 120,
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let staging = dir.join("mcp.yaml.tmp");
+    std::fs::write(&staging, text).map_err(|error| error.to_string())?;
+    std::fs::rename(&staging, account_file(data_dir, account_id)).map_err(|error| error.to_string())
+}
+
+/// Writes the account's whole set atomically (staging + rename) under
+/// the settings transaction lock.
+pub fn save_account_mcp(
+    data_dir: &Path,
+    account_id: &str,
+    servers: &BTreeMap<String, McpServerState>,
+) -> Result<(), String> {
+    let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
+        .map_err(|error| error.to_string())?;
+    save_unlocked(data_dir, account_id, servers)
+}
+
+/// Every server id configured for any account (the provider/MCP
+/// namespace check reads the union; unreadable files contribute
+/// nothing rather than failing the check).
+pub fn all_server_ids(data_dir: &Path) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    let Ok(entries) = std::fs::read_dir(data_dir.join("accounts")) else {
+        return ids;
+    };
+    for entry in entries.flatten() {
+        let account_id = entry.file_name().to_string_lossy().into_owned();
+        if let Ok(map) = load_unlocked(data_dir, &account_id) {
+            ids.extend(map.into_keys());
+        }
+    }
+    ids
+}
+
+/// Deletes the account's MCP configuration with the account.
+pub fn remove_account_files(data_dir: &Path, account_id: &str) -> Result<(), String> {
+    let dir = account_dir(data_dir, account_id);
+    if dir.exists() {
+        std::fs::remove_dir_all(&dir).map_err(|error| error.to_string())?;
+    }
+    Ok(())
+}
+
+fn username_id(data_dir: &Path, username: &str) -> Result<String, String> {
+    UserStore::new(data_dir)
+        .id_of(username)
+        .map_err(|_| format!("Unknown account \"{username}\"."))
+}
+
+/// Resolves the target account for one `mcp.manage` call.
+///
+/// A scoped caller acts on its own account: naming another account is
+/// refused unless the caller is trusted anyway (a local admin acting
+/// for the named account is the host operator's own surface). The
+/// machine identity has no account of its own and must name one; the
+/// wire names accounts by username, the store resolves to the id the
+/// files are keyed by.
+fn resolve_account(
+    data_dir: &Path,
+    caller: Option<&str>,
+    named: Option<String>,
+    trusted: bool,
+) -> Result<String, String> {
+    match (caller, named) {
+        (Some(own), None) => Ok(own.to_owned()),
+        (Some(own), Some(name)) => {
+            let id = username_id(data_dir, &name)?;
+            if id == own || trusted {
+                Ok(id)
+            } else {
+                Err("Cannot manage another account's MCP servers.".to_owned())
+            }
+        }
+        (None, Some(name)) => username_id(data_dir, &name),
+        (None, None) => {
+            Err("account is required: name the account with --account <username>.".to_owned())
+        }
+    }
+}
+
+/// `mcp.manage`: `{command: "list" | "add" | "remove", account?}`
+/// (the envelope already owns `action`, so the payload field carries
+/// the other name). `caller_account` is the scoped caller's account
+/// id, `None` for the machine identity; `untrusted` is the router's
+/// not-local-trusted verdict (remote door or a scoped session),
+/// computed from the one identity predicate.
 pub fn manage(
-    host: &Host,
     data_dir: &Path,
     request: &openbutler_protocol::DaemonRequest,
+    caller_account: Option<&str>,
     untrusted: bool,
 ) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::integrations::McpManagePayload =
         request.parse().map_err(|error| error.to_string())?;
     match payload.command.as_deref() {
-        None | Some("list") => list(data_dir),
+        None | Some("list") => {
+            let account_id = resolve_account(data_dir, caller_account, payload.account, false)?;
+            list(data_dir, &account_id)
+        }
         Some("add") | Some("remove") if untrusted => Err(REMOTE_REFUSAL.to_owned()),
-        Some("add") => add(host, data_dir, &request.payload),
-        Some("remove") => remove(host, data_dir, &request.payload),
+        Some("add") => {
+            let account_id = resolve_account(data_dir, caller_account, payload.account, true)?;
+            add(data_dir, &account_id, &request.payload)
+        }
+        Some("remove") => {
+            let account_id = resolve_account(data_dir, caller_account, payload.account, true)?;
+            remove(data_dir, &account_id, &request.payload)
+        }
         Some(_) => Err("mcp.manage action must be list, add, or remove.".to_owned()),
     }
 }
@@ -49,11 +228,11 @@ pub fn manage(
 /// The list screen: the section bar, one row per server (stdio shows the
 /// command line it runs, HTTP shows its URL), the management hint and a
 /// closing blank — every word the source's `showMcpServers` prints.
-fn list(data_dir: &Path) -> Result<Value, String> {
-    let loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
+fn list(data_dir: &Path, account_id: &str) -> Result<Value, String> {
+    let servers = load_account_mcp(data_dir, account_id)?;
     let mut rows: Vec<Vec<String>> = Vec::new();
-    let mut servers: Vec<Value> = Vec::new();
-    for (id, server) in &loaded.store.mcp_servers {
+    let mut listed: Vec<Value> = Vec::new();
+    for (id, server) in &servers {
         let (transport, endpoint) = match server {
             McpServerState::Stdio { command, args, .. } => {
                 let mut parts = vec![command.clone()];
@@ -63,7 +242,7 @@ fn list(data_dir: &Path) -> Result<Value, String> {
             McpServerState::Http { transport, url, .. } => ((*transport).to_owned(), url.clone()),
         };
         rows.push(vec![id.clone(), transport.clone(), endpoint.clone()]);
-        servers.push(json!({
+        listed.push(json!({
             "id": id,
             "transport": transport,
             "endpoint": endpoint,
@@ -83,16 +262,16 @@ fn list(data_dir: &Path) -> Result<Value, String> {
     }
     lines.push(crate::shape::screen_line(
         "info",
-        "Manage global servers with openbutler mcp. Credentials are environment-variable references, not saved values.",
+        "Manage servers with openbutler mcp. Credentials are environment-variable references, not saved values.",
     ));
     lines.push(crate::shape::screen_line("plain", ""));
-    Ok(json!({ "servers": servers, "lines": lines }))
+    Ok(json!({ "servers": listed, "lines": lines }))
 }
 
-/// Adds one server: the id must be unseen, the body must survive the
-/// schema's own parse, then the settings pair is saved and the live copy
-/// reloaded (the source saved from the CLI process).
-fn add(host: &Host, data_dir: &Path, payload: &Map<String, Value>) -> Result<Value, String> {
+/// Adds one server: the id must be unseen in the account's set and the
+/// body must survive the schema's own parse, then the account file is
+/// rewritten atomically under the settings transaction lock.
+fn add(data_dir: &Path, account_id: &str, payload: &Map<String, Value>) -> Result<Value, String> {
     let id = payload
         .get("id")
         .and_then(Value::as_str)
@@ -102,42 +281,99 @@ fn add(host: &Host, data_dir: &Path, payload: &Map<String, Value>) -> Result<Val
     let server = payload
         .get("server")
         .ok_or_else(|| "server must be a mapping.".to_owned())?;
-    let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
-    if loaded.store.mcp_servers.contains_key(id) {
+    let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
+        .map_err(|error| error.to_string())?;
+    let mut servers = load_unlocked(data_dir, account_id)?;
+    if servers.len() >= MAX_SERVERS_PER_ACCOUNT {
+        return Err(format!(
+            "An account holds at most {MAX_SERVERS_PER_ACCOUNT} MCP servers."
+        ));
+    }
+    if servers.contains_key(id) {
         return Err(UNIQUE_ID.to_owned());
     }
     let parsed = parse_mcp_server_state(server, id).map_err(|error| error.0.clone())?;
-    loaded.store.mcp_servers.insert(id.to_owned(), parsed);
-    save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())?;
+    servers.insert(id.to_owned(), parsed);
+    save_unlocked(data_dir, account_id, &servers)?;
     Ok(json!({
         "id": id,
         "lines": [crate::shape::screen_line(
             "success",
-            format!("Saved global MCP server {id}. OpenButler will ask before connecting at session start."),
+            format!("Saved MCP server {id}. OpenButler will ask before connecting at session start."),
         )],
     }))
 }
 
 /// Removes one server; an unknown id is a refusal, not a silent success.
-fn remove(host: &Host, data_dir: &Path, payload: &Map<String, Value>) -> Result<Value, String> {
+fn remove(
+    data_dir: &Path,
+    account_id: &str,
+    payload: &Map<String, Value>,
+) -> Result<Value, String> {
     let id = payload
         .get("id")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
         .ok_or_else(|| "id must be a non-empty string.".to_owned())?;
-    let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
-    if loaded.store.mcp_servers.remove(id).is_none() {
+    let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
+        .map_err(|error| error.to_string())?;
+    let mut servers = load_unlocked(data_dir, account_id)?;
+    if servers.remove(id).is_none() {
         return Err(format!("mcpServers.{id} is not configured."));
     }
-    save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())?;
+    save_unlocked(data_dir, account_id, &servers)?;
     Ok(json!({
         "id": id,
         "removed": true,
         "lines": [crate::shape::screen_line("success", format!("Removed MCP server {id}."))],
     }))
+}
+
+/// One-time migration of the legacy global `mcpServers` set (the shape
+/// settings.yaml carried before definitions became per-account):
+/// valid entries move to the single admin account's file when there
+/// is exactly one and it has no file yet; every path ends with the
+/// legacy key saved away, so the migration runs once. Returns the
+/// boot-log sentence when a set moved.
+pub fn migrate_global_mcp(data_dir: &Path) -> Result<Option<String>, String> {
+    let path = super::settings_path(data_dir);
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Ok(None);
+    };
+    if text.trim().is_empty() {
+        return Ok(None);
+    }
+    let doc = parse_yaml(&text)?;
+    let Some(raw) = doc.get("mcpServers").filter(|value| !value.is_null()) else {
+        return Ok(None);
+    };
+    let mut valid: BTreeMap<String, McpServerState> = BTreeMap::new();
+    if let Some(record) = raw.as_object() {
+        for (id, entry) in record {
+            if let Ok(parsed) = parse_mcp_server_state(entry, id) {
+                valid.insert(id.clone(), parsed);
+            }
+        }
+    }
+    let mut sentence = None;
+    if !valid.is_empty() {
+        let users = UserStore::new(data_dir)
+            .list()
+            .map_err(|error| error.to_string())?;
+        let admins: Vec<_> = users.iter().filter(|user| user.role == "admin").collect();
+        if admins.len() == 1 && !account_file(data_dir, &admins[0].id).exists() {
+            save_account_mcp(data_dir, &admins[0].id, &valid)?;
+            sentence = Some(format!(
+                "migrated {} MCP server(s) to account {} (legacy global set).",
+                valid.len(),
+                admins[0].username
+            ));
+        }
+    }
+    // Drop the legacy key: a load+save rebuilds settings.yaml without
+    // it (the parser no longer reads it).
+    let mut loaded = load_settings(data_dir).map_err(|error| error.0.clone())?;
+    save_settings(data_dir, &mut loaded).map_err(|error| error.0.clone())?;
+    Ok(sentence)
 }

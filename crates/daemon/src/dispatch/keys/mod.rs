@@ -99,7 +99,7 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
         request.parse().map_err(|error| error.to_string())?;
     let provider = payload.provider;
     let keys = payload.keys;
-    classify(host, &provider)?;
+    classify(host, data_dir, &provider)?;
     let normalized: Vec<String> = keys
         .into_iter()
         .map(|key| key.trim().to_owned())
@@ -242,7 +242,7 @@ pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
     let payload: openbutler_protocol::payloads::identity::KeysRemovePayload =
         request.parse().map_err(|error| error.to_string())?;
     let provider = payload.provider;
-    classify(host, &provider)?;
+    classify(host, data_dir, &provider)?;
     let loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
     // The roster is the mirror: hydrated from the store after the
     // switch, folded from a legacy file exactly as before.
@@ -307,7 +307,7 @@ pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
 /// `classifyKeysTarget`: a provider is anything configured or known to the
 /// catalog; an MCP server id is a different credential home (refused with
 /// the source's sentence); anything else is unknown.
-fn classify(host: &Host, provider: &str) -> Result<(), String> {
+fn classify(host: &Host, data_dir: &Path, provider: &str) -> Result<(), String> {
     let settings = host.settings();
     let Some(loaded) = settings.as_ref() else {
         return Err("settings are not loaded".to_owned());
@@ -316,7 +316,7 @@ fn classify(host: &Host, provider: &str) -> Result<(), String> {
     if store.providers.contains_key(provider) || catalog_ids(host).contains(provider) {
         return Ok(());
     }
-    if store.mcp_servers.contains_key(provider) {
+    if crate::settings::mcp::all_server_ids(data_dir).contains(provider) {
         return Err(format!(
             "\"{provider}\" is an MCP server, not a model provider. MCP credentials live in host environment variables referenced by name in the server definition; manage them with openbutler mcp. This store holds model provider API keys only."
         ));

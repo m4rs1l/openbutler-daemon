@@ -1,12 +1,11 @@
 //! Moved from settings/schema.rs by the split (see dispatch-style refactor notes).
 use std::collections::BTreeMap;
 
-use super::{ApprovalMode, CustodianSettings, McpServerState, ProviderState, RoleBinding, Theme};
+use super::{ApprovalMode, CustodianSettings, ProviderState, RoleBinding, Theme};
 /// The persisted settings document — the store every load/save moves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsStore {
     pub providers: BTreeMap<String, ProviderState>,
-    pub mcp_servers: BTreeMap<String, McpServerState>,
     pub provider_order: Vec<String>,
     pub reasoning: Option<String>,
     pub show_reasoning: Option<bool>,
@@ -68,11 +67,10 @@ pub struct BackupScheduleSettings {
     pub every_seconds: u64,
 }
 
-/// The empty machine: no providers, no MCP servers, folder-scoped approval.
+/// The empty machine: no providers, folder-scoped approval.
 pub fn default_settings() -> SettingsStore {
     SettingsStore {
         providers: BTreeMap::new(),
-        mcp_servers: BTreeMap::new(),
         provider_order: Vec::new(),
         reasoning: None,
         show_reasoning: None,

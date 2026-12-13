@@ -2,7 +2,6 @@
 /// Top-level keys a settings document may carry (22, insertion order).
 pub const KNOWN_KEYS: [&str; 22] = [
     "providers",
-    "mcpServers",
     "providerOrder",
     "reasoning",
     "showReasoning",
@@ -29,6 +28,10 @@ pub const KNOWN_KEYS: [&str; 22] = [
     // stays known so a file written by an older build still loads, and
     // the next save drops it (the parser no longer reads it).
     "telegram",
+    // Removed from the product: MCP definitions are per-account files
+    // (accounts/<id>/mcp.yaml) now. The key stays known so a legacy
+    // global set still loads; boot migration moves or drops it.
+    "mcpServers",
     // Removed from the product: there is no default provider or model.
     // The keys stay known so files written by older builds still load;
     // the parser no longer reads them and the next save drops them.

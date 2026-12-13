@@ -41,8 +41,9 @@ use crate::shape::{kv_line, screen_line, section_line, table_lines};
 /// exactly as `config` has always rendered it.
 pub fn report(
     host: &Host,
-    _data_dir: &Path,
+    data_dir: &Path,
     request: &openbutler_protocol::DaemonRequest,
+    caller_account: Option<&str>,
 ) -> Result<Value, String> {
     let bound: openbutler_protocol::payloads::identity::ConfigReportPayload =
         request.parse().map_err(|error| error.to_string())?;
@@ -59,23 +60,27 @@ pub fn report(
     } else {
         host.warm_catalog()
     };
-    let mcp_servers: Vec<Value> = store
-        .mcp_servers
-        .iter()
-        .map(|(id, server)| {
-            let (transport, endpoint) = match server {
-                McpServerState::Stdio { command, args, .. } => (
-                    "stdio",
-                    std::iter::once(command.clone())
-                        .chain(args.iter().cloned())
-                        .collect::<Vec<_>>()
-                        .join(" "),
-                ),
-                McpServerState::Http { transport, url, .. } => (*transport, url.clone()),
-            };
-            json!({ "id": id, "transport": transport, "endpoint": endpoint })
-        })
-        .collect();
+    // Per-account definitions: the caller's own set, or none for the
+    // machine identity (no account, no fallback set).
+    let mcp_servers: Vec<Value> = match caller_account {
+        Some(account_id) => crate::settings::mcp::load_account_mcp(data_dir, account_id)?
+            .iter()
+            .map(|(id, server)| {
+                let (transport, endpoint) = match server {
+                    McpServerState::Stdio { command, args, .. } => (
+                        "stdio",
+                        std::iter::once(command.clone())
+                            .chain(args.iter().cloned())
+                            .collect::<Vec<_>>()
+                            .join(" "),
+                    ),
+                    McpServerState::Http { transport, url, .. } => (*transport, url.clone()),
+                };
+                json!({ "id": id, "transport": transport, "endpoint": endpoint })
+            })
+            .collect(),
+        None => Vec::new(),
+    };
 
     let filter_lc = bound.filter.as_deref().map(str::to_lowercase);
     let mut providers: Vec<Value> = Vec::new();

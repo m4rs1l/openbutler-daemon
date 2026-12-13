@@ -38,6 +38,19 @@ pub(crate) fn remove_account(
     } else {
         match super::remove(data_dir, request, state.user()) {
             Ok(payload) => {
+                if let Some(account_id) = &account_id
+                    && let Err(error) =
+                        crate::settings::mcp::remove_account_files(data_dir, account_id)
+                {
+                    audit_event(
+                        data_dir,
+                        state,
+                        "audit.mcp_lifecycle",
+                        account_id,
+                        "failed",
+                        &error,
+                    );
+                }
                 if let Some(account_id) = account_id
                     && let Err(error) =
                         crate::sandbox::lifecycle::remove_account(data_dir, &account_id, on)

@@ -55,16 +55,6 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
                 .insert(id.clone(), parse_provider_state(raw, id)?);
         }
     }
-    if let Some(raw_mcp) = doc.get("mcpServers") {
-        let Some(record) = as_record(raw_mcp) else {
-            return Err(SettingsError("mcpServers must be a mapping".to_owned()));
-        };
-        for (id, raw) in record {
-            settings
-                .mcp_servers
-                .insert(id.clone(), parse_mcp_server_state(raw, id)?);
-        }
-    }
 
     if let Some(raw_order) = doc.get("providerOrder") {
         let order = string_array(raw_order, "providerOrder")?;

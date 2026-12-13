@@ -197,6 +197,14 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
             eprintln!("openbutlerd: key migration: {error}");
         }
+        // Legacy global MCP definitions become the single admin
+        // account's per-account file (or drop): one-time, idempotent.
+        // A failure is reported, never fatal - the next boot retries.
+        match openbutler_daemon::settings::mcp::migrate_global_mcp(&config::data_dir()) {
+            Ok(Some(sentence)) => eprintln!("openbutlerd: {sentence}"),
+            Ok(None) => {}
+            Err(error) => eprintln!("openbutlerd: mcp migration: {error}"),
+        }
         // (The install-shape marker is retired: installs are identical
         // and capabilities are probed live, never recorded.)
         // Agent computer upgrade + heal: installs that predate the

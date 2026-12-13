@@ -370,19 +370,42 @@ fn route(
         }
         "stop" => lifecycle::stop(host, data_dir, state, request),
         "settings.reload" => settings::reload(host, data_dir, request),
-        "mcp.manage" => match crate::settings::mcp::manage(
-            host,
-            data_dir,
-            request,
+        "mcp.manage" => {
             // The catalog declares the write subcommands Local: only
             // the machine identity itself may install/remove, so a
             // scoped account on the local pipe (remote=false) is as
-            // untrusted here as a remote caller.
-            state.remote || state.session_scope() != SessionScope::Unrestricted,
-        ) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
+            // untrusted here as a remote caller. The caller account
+            // scopes reads to its own per-account set; writes name
+            // their target explicitly.
+            let caller = (!state.user().is_empty()).then(|| state.user().to_owned());
+            let untrusted = state.remote || state.session_scope() != SessionScope::Unrestricted;
+            let result =
+                crate::settings::mcp::manage(data_dir, request, caller.as_deref(), untrusted);
+            let command = request
+                .payload
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            if matches!(command, "add" | "remove") {
+                let target = request
+                    .payload
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.mcp_changed",
+                    target,
+                    if result.is_ok() { "ok" } else { "failed" },
+                    command,
+                );
+            }
+            match result {
+                Ok(payload) => success(request, payload),
+                Err(error) => failure(request, error),
+            }
+        }
         "settings.setup.review" => settings::setup_review(request),
         "settings.setup" => settings::setup(host, data_dir, state, request),
         "settings.models" => settings::models(host, data_dir, state, request),
@@ -416,7 +439,12 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "config.report" => match config_report::report(host, data_dir, request) {
+        "config.report" => match config_report::report(
+            host,
+            data_dir,
+            request,
+            (!state.user().is_empty()).then(|| state.user()),
+        ) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },

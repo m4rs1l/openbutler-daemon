@@ -48,11 +48,19 @@ fn host_over(dir: &Path) -> Host {
     host
 }
 
-/// A settings file with one configured provider and one MCP server.
+/// A settings file with one configured provider and one MCP server
+/// (in a per-account file, where definitions live now).
 fn seed(dir: &Path) {
     std::fs::write(
         dir.join("settings.yaml"),
-        "providers:\n  mock:\n    enabled: true\n    keys: []\nmcpServers:\n  local:\n    transport: stdio\n    command: npx\n",
+        "providers:\n  mock:\n    enabled: true\n    keys: []\n",
+    )
+    .unwrap();
+    let mcp_dir = dir.join("accounts").join("usr-seed");
+    std::fs::create_dir_all(&mcp_dir).unwrap();
+    std::fs::write(
+        mcp_dir.join("mcp.yaml"),
+        "local:\n  transport: stdio\n  command: npx\n",
     )
     .unwrap();
 }

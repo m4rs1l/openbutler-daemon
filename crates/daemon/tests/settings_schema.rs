@@ -38,7 +38,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, team, telegram, defaultProvider, defaultModel, custodian";
+const KNOWN_TOP: &str = "providers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, team, telegram, mcpServers, defaultProvider, defaultModel, custodian";
 
 const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
@@ -383,58 +383,20 @@ fn option_bags_are_bounded_and_refuse_prototype_keys() {
 }
 
 #[test]
-fn mcp_servers_are_closed_per_transport() {
-    let root = scratch("mcp");
+fn legacy_global_mcp_servers_are_accepted_and_ignored() {
+    let root = scratch("mcp-legacy");
 
+    // The global key left the settings document: even a shape the old
+    // closed parser refused loads untouched now. Boot migration moves
+    // valid legacy sets to the single admin's per-account file (or
+    // drops them); per-entry validation lives in the account file's
+    // own parser (mcp_manage pins).
     put(
         &root,
         "settings.yaml",
-        "mcpServers:\n  a:\n    transport: stdio\n    command: npx\n    colour: red\n",
+        "mcpServers:\n  a:\n    transport: tcp\n    colour: red\n",
     );
-    assert_eq!(
-        load_err(&root),
-        "mcpServers.a.colour is not a stdio setting"
-    );
-
-    put(
-        &root,
-        "settings.yaml",
-        "mcpServers:\n  a:\n    transport: stdio\n    command: \"\"\n",
-    );
-    assert_eq!(
-        load_err(&root),
-        "mcpServers.a.command must be a non-empty executable name"
-    );
-
-    put(
-        &root,
-        "settings.yaml",
-        "mcpServers:\n  a:\n    transport: stdio\n    command: npx\n    env:\n      KEY: not-a-valid-env-name\n",
-    );
-    assert_eq!(
-        load_err(&root),
-        "mcpServers.a.env.KEY must name a host environment variable"
-    );
-
-    put(
-        &root,
-        "settings.yaml",
-        "mcpServers:\n  a:\n    transport: http\n    url: ftp://example.com\n",
-    );
-    assert_eq!(
-        load_err(&root),
-        "mcpServers.a.url must use HTTP(S) and must not contain credentials"
-    );
-
-    put(
-        &root,
-        "settings.yaml",
-        "mcpServers:\n  a:\n    transport: tcp\n",
-    );
-    assert_eq!(
-        load_err(&root),
-        "mcpServers.a.transport must be stdio, http, or sse"
-    );
+    load_settings(&root).expect("a legacy global set is tolerated, not parsed");
 }
 
 #[test]
