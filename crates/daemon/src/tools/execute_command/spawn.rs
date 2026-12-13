@@ -161,14 +161,14 @@ fn run_shell_mxc(
     use mxc_sdk::v1::policy::FilesystemPolicy;
     use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
 
-    // The command line the sandboxed shell receives: launcher flags
-    // first, the command text last - the same order the local spawn
-    // uses.
-    let mut cmdline = format!("\"{}\"", shell.executable);
-    for flag in &shell.launcher_args {
-        cmdline.push_str(&format!(" \"{flag}\""));
-    }
-    cmdline.push_str(&format!(" \"{command}\""));
+    // The command line the sandboxed shell receives, built by the
+    // same builder the operational probe uses — the probe mirrors
+    // this run by construction, per (backend, shell) pair.
+    let cmdline = crate::sandbox::native::mxc_window_commandline(
+        &shell.executable,
+        &shell.launcher_args,
+        command,
+    );
 
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let mut request = ContainerRequest::new(cmdline);
@@ -389,7 +389,14 @@ pub(super) fn run_shell(
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = {
         use crate::sandbox::native::NativeSandbox;
-        if NativeSandbox::detect() == NativeSandbox::Mxc {
+        let mxc_probe_line = crate::sandbox::native::mxc_window_commandline(
+            &shell.executable,
+            &shell.launcher_args,
+            "exit 0",
+        );
+        if NativeSandbox::detect() == NativeSandbox::Mxc
+            && crate::sandbox::native::mxc_operational_for(&mxc_probe_line)
+        {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.
             return run_shell_mxc(command, cwd, env, timeout, &shell);

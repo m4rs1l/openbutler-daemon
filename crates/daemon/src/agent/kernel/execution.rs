@@ -136,6 +136,25 @@ impl TurnRunner {
                                         None => context,
                                     }
                                 };
+                                // The gate's boundary fact is per (backend,
+                                // configured shell): a packaged MSIX shell
+                                // MXC refuses can never claim the boundary
+                                // the backend alone would suggest.
+                                let context = {
+                                    let boundary = match crate::tools::execute_command::shell::resolve_shell(
+                                        request.command_shell.as_deref(),
+                                    ) {
+                                        Ok(resolved) => crate::sandbox::native::NativeSandbox::detect_for_commandline(
+                                            &crate::sandbox::native::mxc_window_commandline(
+                                                &resolved.executable,
+                                                &resolved.launcher_args,
+                                                "exit 0",
+                                            ),
+                                        ),
+                                        Err(_) => crate::sandbox::native::NativeSandbox::ApprovalGated,
+                                    };
+                                    context.with_native_boundary(boundary.has_boundary())
+                                };
                                 // The state set is never approvable: refuse
                                 // before the proposal, the same
                                 // fail-before-the-pair shape as invalid host
