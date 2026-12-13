@@ -175,6 +175,30 @@ async fn a_remote_job_classifies_offers_and_completes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An origin that declared no sandbox boundary is unbounded:
+/// its in-workspace shell call goes to manual approval exactly
+/// like a local host without a native layer.
+#[tokio::test]
+async fn an_unbounded_origin_shell_call_needs_approval() {
+    let origin = "machine-unbounded-1";
+    let dir = temp_data_dir("remote-unbounded");
+    let (mut handle, _rx) = remote_handle();
+    handle.sandbox = "none".to_owned();
+    registry().subscribe(origin, handle, test_binding());
+
+    let ctx = context(&dir, origin);
+    let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect("a subscribed origin gates");
+    assert!(
+        matches!(&decision, GateDecision::NeedsApproval { gate_reason } if *gate_reason == openbutler_daemon::tool_runtime::pipeline::GateReason::ManualReview),
+        "unbounded origin shell needs approval: {decision:?}"
+    );
+
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// A file_read decomposes into origin commands: a probe, then the
 /// base64 read; the daemon shapes the local reader's result from
 /// the fetched bytes.
@@ -456,7 +480,7 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     // Hello first: the v3 bridge range negotiates to 3.
     let hello_ack = exchange(
         &mut stream,
-        r#"{"version":3,"id":"hello1","action":"executor.hello","protocolMin":3,"protocolMax":3,"executorVersion":"0.1.0","capabilities":["cancel"],"shell":"powershell"}"#,
+        r#"{"version":3,"id":"hello1","action":"executor.hello","protocolMin":3,"protocolMax":3,"executorVersion":"0.1.0","capabilities":["cancel"],"shell":"powershell","sandbox":"mxc"}"#,
     )
     .await;
     let hello_value: serde_json::Value = serde_json::from_str(&hello_ack).expect("hello ack");
@@ -479,6 +503,10 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     assert_eq!(
         handle.shell, "powershell",
         "the hello shell rides the handle"
+    );
+    assert_eq!(
+        handle.sandbox, "mxc",
+        "the declared boundary rides the handle"
     );
     let dir = temp_data_dir("remote-pump-caller");
     let ctx = context(&dir, origin).with_account("");

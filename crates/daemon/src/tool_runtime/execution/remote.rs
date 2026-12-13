@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use base64::Engine;
 use openbutler_protocol::envelope::DaemonRequest;
-use openbutler_protocol::job::{EXECUTOR_PROTOCOL_VERSION, JOB_CANCEL, JOB_RUN, JobRun};
+use openbutler_protocol::job::{EXECUTOR_PROTOCOL_VERSION, JOB_CANCEL, JOB_RUN, JobCancel, JobRun};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -536,7 +536,13 @@ impl RemoteExecutorBackend {
                 },
                 () = &mut deadline => {
                     let mut cancel = DaemonRequest::new(&job_id, JOB_CANCEL);
-                    cancel.payload = serde_json::Map::new();
+                    cancel.version = EXECUTOR_PROTOCOL_VERSION;
+                    cancel.payload = serde_json::to_value(JobCancel {
+                        job_id: job_id.clone(),
+                    })
+                    .ok()
+                    .and_then(|value| value.as_object().cloned())
+                    .unwrap_or_default();
                     if let Ok(mut bytes) = serde_json::to_vec(&cancel) {
                         bytes.push(b'\n');
                         let _ = self.handle.to_origin.send(bytes);
