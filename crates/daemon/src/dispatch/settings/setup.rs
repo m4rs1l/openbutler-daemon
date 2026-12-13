@@ -1,4 +1,4 @@
-//! `settings.setup` / `settings.setup.review`: the wizard's writes and read.
+//! `settings.setup` / `settings.setup.review`: the provider save and its read.
 
 use std::path::Path;
 
@@ -13,7 +13,7 @@ pub(crate) fn setup_review(request: &DaemonRequest) -> DaemonResponse {
     }
 }
 
-/// The wizard writes the same secret store `keys.add` writes. Both are
+/// The provider save writes the same secret store `keys.add` writes. Both are
 /// open to a signed-in remote session: the admin account is the trust
 /// boundary, so a remote admin configures the host it owns. The
 /// local-only rule that remains covers identity and process control

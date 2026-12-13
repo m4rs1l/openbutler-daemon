@@ -322,7 +322,7 @@ fn classify(host: &Host, provider: &str) -> Result<(), String> {
         ));
     }
     Err(format!(
-        "Unknown provider \"{provider}\". Configure it first with openbutler setup."
+        "Unknown provider \"{provider}\". Add it first with: openbutler providers add {provider}."
     ))
 }
 

@@ -2,8 +2,8 @@
 //!
 //! Read-only and host-wide. The catalog is one per machine and nothing here
 //! is a secret, so both actions answer before an attachment and on a view-only
-//! connection; the pickers belong to the setup wizard, which runs before any
-//! workspace is bound.
+//! connection; the pickers serve the one-shot provider/model commands, which
+//! run before any workspace is bound.
 
 use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 use super::Host;
 
 /// Every provider the catalog carries: `id`, display `name` and the model
-/// count the picker shows. `loaded`/`loading` tell the wizard whether an
+/// count the picker shows. `loaded`/`loading` tell the caller whether an
 /// empty list means "none" or "not yet" — a download in flight is started
 /// on the first ask.
 pub fn list_providers(host: &Host) -> Result<Value, String> {

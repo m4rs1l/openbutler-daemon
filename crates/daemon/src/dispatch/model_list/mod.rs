@@ -162,7 +162,7 @@ fn unavailable_lines(loading: bool) -> Value {
 /// The source's L548 sentence, verbatim.
 fn configure_first() -> Value {
     json!({
-        "lines": [screen_line("warn", "Configure a provider first: openbutler setup")],
+        "lines": [screen_line("warn", "Configure a provider first: openbutler providers add <provider>")],
         "total": 0,
         "shown": 0,
         "limit": DEFAULT_LIMIT,

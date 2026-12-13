@@ -69,6 +69,11 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
         entries,
         remove_providers,
     } = parse_payload(&request.payload)?;
+    // A save with nothing to upsert or remove is a shape error, same
+    // sentence the array gate uses; review may still show the empty set.
+    if entries.is_empty() && remove_providers.is_empty() {
+        return Err("settings.setup providers must be an array of at most 32 entries.".to_owned());
+    }
 
     let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
     let mut secrets = load_secrets(data_dir).map_err(|error| error.to_string())?;
@@ -144,7 +149,26 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
     host.reload_settings(data_dir)
         .map_err(|error| error.to_string())?;
 
+    // The sentence is composed here: clients render the host's own
+    // words for what the save did, never recompose them.
+    let mut sentences: Vec<String> = Vec::new();
+    if !remove_providers.is_empty() {
+        sentences.push(format!(
+            "Removed provider{} {}.",
+            if remove_providers.len() > 1 { "s" } else { "" },
+            remove_providers.join(", ")
+        ));
+    }
+    if !entries.is_empty() {
+        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+        sentences.push(format!(
+            "Configured provider{} {}.",
+            if ids.len() > 1 { "s" } else { "" },
+            ids.join(", ")
+        ));
+    }
     Ok(json!({
+        "sentence": sentences.join(" "),
         "settingsFile": data_dir.join("settings.yaml").display().to_string(),
         "configFile": super::config_path(data_dir).display().to_string(),
     }))
@@ -249,9 +273,6 @@ fn parse_payload(payload: &serde_json::Map<String, Value>) -> Result<SetupPayloa
             url,
             npm,
         });
-    }
-    if entries.is_empty() && remove_providers.is_empty() {
-        return Err(PROVIDERS_ERROR.to_owned());
     }
     Ok(SetupPayload {
         entries,
