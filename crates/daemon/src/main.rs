@@ -454,10 +454,14 @@ fn production_door_config() -> DoorConfig {
         spawn_timeout: Duration::from_secs(15),
         // The M2 memory decision: no sidecar sits idle longer than this.
         idle_kill: Duration::from_secs(600),
-        drain_max: Duration::from_millis(900),
         queue_max_wait: Duration::from_millis(2500),
-        first_event_timeout: Duration::from_secs(10),
-        inter_event_timeout: Duration::from_secs(30),
+        // Silence windows, not duration caps: any routed event
+        // (text, reasoning, tool, usage) resets both, so long
+        // provider-side thinking that streams nothing is bounded
+        // only after 15 quiet minutes, and a steadily streaming
+        // call never trips them however long it runs.
+        first_event_timeout: Duration::from_secs(900),
+        inter_event_timeout: Duration::from_secs(900),
         concurrency: 4,
         line_cap: 64 * 1024,
     }

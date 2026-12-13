@@ -142,10 +142,9 @@ fn door_config() -> DoorConfig {
         env: Vec::new(),
         spawn_timeout: Duration::from_secs(15),
         idle_kill: Duration::from_secs(3600),
-        drain_max: Duration::from_millis(900),
         queue_max_wait: Duration::from_millis(2500),
-        first_event_timeout: Duration::from_secs(10),
-        inter_event_timeout: Duration::from_secs(30),
+        first_event_timeout: Duration::from_secs(900),
+        inter_event_timeout: Duration::from_secs(900),
         concurrency: 4,
         line_cap: 64 * 1024,
     }

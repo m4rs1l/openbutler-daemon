@@ -236,7 +236,6 @@ fn door_config(log_file: PathBuf) -> DoorConfig {
         env: Vec::new(),
         spawn_timeout: Duration::from_millis(4000),
         idle_kill: Duration::from_secs(3600),
-        drain_max: Duration::from_millis(900),
         queue_max_wait: Duration::from_millis(2500),
         first_event_timeout: Duration::from_millis(700),
         inter_event_timeout: Duration::from_millis(700),

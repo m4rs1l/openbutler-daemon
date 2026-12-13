@@ -136,6 +136,10 @@ impl SidecarDoor {
     /// boot and again on demand after an idle kill or a crash — the two
     /// paths are deliberately the same one.
     async fn spawn_child(&self) -> Result<SidecarReady, DoorError> {
+        // Cold-start timing: spawn to ready, logged on the spawned
+        // record so the spawn timeout is tuned by measurement, not
+        // by guesswork.
+        let started = std::time::Instant::now();
         // A new child starts unrecorded: its own death logs once.
         self.inner.exit_recorded.store(false, Ordering::Release);
         let config = self.inner.config.clone();
@@ -179,6 +183,10 @@ impl SidecarDoor {
         {
             let mut fields = serde_json::Map::new();
             fields.insert("generation".to_owned(), serde_json::json!(generation));
+            fields.insert(
+                "startup_ms".to_owned(),
+                serde_json::json!(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
+            );
             self.inner.log.info("sidecar.spawned", fields);
         }
 
@@ -351,23 +359,6 @@ impl SidecarDoor {
         if self.state() == DoorState::Ready {
             return Ok(());
         }
-        if self.state() == DoorState::Draining {
-            // A draining child gives up at its own deadline; wait that
-            // long instead of starting a second process beside it.
-            let cap = self.inner.config.drain_max + Duration::from_millis(250);
-            let mut rx = self.inner.state.subscribe();
-            let _ = tokio::time::timeout(cap, async {
-                while *rx.borrow_and_update() != DoorState::Dead {
-                    if rx.changed().await.is_err() {
-                        return;
-                    }
-                }
-            })
-            .await;
-            if self.state() == DoorState::Ready {
-                return Ok(());
-            }
-        }
         self.spawn_child().await.map(|_| ())
     }
 
@@ -517,8 +508,10 @@ impl SidecarDoor {
         // The router's EOF marks the door dead; nothing else is needed.
     }
 
-    /// Admission is the only thing that resets the idle clock: events on
-    /// a running call are activity, not new work.
+    /// Admission (and, via `release`, completion) resets the
+    /// between-calls idle clock. Events on a running call do not:
+    /// the supervisor reads the in-flight count instead, so a call
+    /// is never idle-killed mid-stream whatever its silence.
     pub(crate) fn touch(&self) {
         self.inner.last_used_ms.store(now_ms(), Ordering::Relaxed);
     }

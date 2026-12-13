@@ -281,8 +281,11 @@ impl SidecarDoor {
     }
 
     /// The event watchdog: the first-event window starts at send, then
-    /// the quiet window runs per event. A call nobody routes anymore has
-    /// ended, and the watchdog exits.
+    /// the quiet window runs per event — every routed event (text,
+    /// reasoning, tool call, usage) resets it via `note_event`, so a
+    /// steadily streaming call never trips it however long it runs,
+    /// and only true silence longer than the window ends the call.
+    /// A call nobody routes anymore has ended, and the watchdog exits.
     pub(crate) async fn watch_events(
         &self,
         id: String,
@@ -335,6 +338,9 @@ impl SidecarDoor {
         if !control.is_sent() || !control.try_release() {
             return;
         }
+        // Completion is activity: the between-calls idle clock runs
+        // from the last call that ended, not the last that started.
+        self.touch();
         if control.lane == Lane::Background {
             let previous = self
                 .inner

@@ -30,7 +30,6 @@ fn config(mode: &str) -> DoorConfig {
         env: Vec::new(),
         spawn_timeout: Duration::from_millis(4000),
         idle_kill: Duration::from_secs(3600),
-        drain_max: Duration::from_millis(900),
         queue_max_wait: Duration::from_millis(2500),
         first_event_timeout: Duration::from_millis(700),
         inter_event_timeout: Duration::from_millis(700),
@@ -441,30 +440,72 @@ async fn the_sidecar_idle_kills_only_with_zero_inflight_and_resets_on_a_new_call
 }
 
 #[tokio::test]
-async fn draining_force_kills_after_its_maximum() {
+async fn an_inflight_call_is_never_idle_killed() {
     let mut cfg = config("ok");
     cfg.idle_kill = Duration::from_millis(200);
-    cfg.drain_max = Duration::from_millis(350);
     let (door, _) = SidecarDoor::spawn(cfg, openbutler_daemon::logging::Logger::discarded())
         .await
         .unwrap();
 
-    // A call that never ends keeps inflight above zero past the idle mark.
-    let mut stuck = door
+    // A call that streams forever keeps inflight above zero well past
+    // the idle window: the between-calls clock must not unload the
+    // process under it.
+    let mut live = door
         .call(Lane::Interactive, sidecar_call("chatty:forever", "ok"))
         .await
         .unwrap();
-    let state = wait_for_state(&door, DoorState::Dead, Duration::from_millis(1500)).await;
-
-    assert_eq!(state, DoorState::Dead, "draining gives up and force-kills");
-    let (_, terminal) = drain(&mut stuck).await;
+    tokio::time::sleep(Duration::from_millis(700)).await;
+    assert_eq!(
+        door.state(),
+        DoorState::Ready,
+        "in-flight work is never idle-killed"
+    );
+    let next = tokio::time::timeout(Duration::from_millis(300), live.next()).await;
     assert!(
-        matches!(terminal, Some(DoorError::ProcessExited)),
-        "the in-flight call dies with the process, got {terminal:?}"
+        matches!(next, Ok(Some(Ok(_)))),
+        "events still flow past the idle window: {next:?}"
     );
     door.shutdown().await;
 }
 
+#[tokio::test]
+async fn a_slow_first_event_inside_the_window_completes() {
+    let (door, _) = spawn("ok").await.unwrap();
+    let mut call = door
+        .call(Lane::Interactive, sidecar_call("slowstart:x", "ok"))
+        .await
+        .unwrap();
+    let (events, terminal) = drain(&mut call).await;
+    assert!(terminal.is_none(), "slow start completes: {terminal:?}");
+    assert!(
+        events.iter().any(|event| matches!(
+            event,
+            SidecarEvent::TextDelta { delta, .. } if delta == "late"
+        )),
+        "the delayed delta arrives: {events:?}"
+    );
+    door.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_gap_between_events_inside_the_window_completes() {
+    let (door, _) = spawn("ok").await.unwrap();
+    let mut call = door
+        .call(Lane::Interactive, sidecar_call("gap:x", "ok"))
+        .await
+        .unwrap();
+    let (events, terminal) = drain(&mut call).await;
+    assert!(terminal.is_none(), "a mid-call gap completes: {terminal:?}");
+    let deltas: Vec<&str> = events
+        .iter()
+        .filter_map(|event| match event {
+            SidecarEvent::TextDelta { delta, .. } => Some(delta.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(deltas, vec!["before-gap", "after-gap"]);
+    door.shutdown().await;
+}
 #[tokio::test]
 async fn dropping_the_door_closes_stdin_and_the_child_exits() {
     let (door, _) = spawn("ok").await.unwrap();

@@ -70,6 +70,23 @@ process.stdin.on("data", (chunk) => {
         active.set(id, timer);
         break;
       }
+      case "slowstart": {
+        const timer = setTimeout(() => {
+          emit({ type: "text-delta", id, delta: "late" });
+          emit({ type: "finish", id, finishReason: "stop" });
+        }, 300);
+        active.set(id, timer);
+        break;
+      }
+      case "gap": {
+        emit({ type: "text-delta", id, delta: "before-gap" });
+        const timer = setTimeout(() => {
+          emit({ type: "text-delta", id, delta: "after-gap" });
+          emit({ type: "finish", id, finishReason: "stop" });
+        }, 300);
+        active.set(id, timer);
+        break;
+      }
       case "bad-line":
         process.stdout.write("this is not json\n");
         break;

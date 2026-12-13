@@ -38,9 +38,15 @@ pub struct DoorConfig {
     pub env: Vec<(String, String)>,
     pub spawn_timeout: Duration,
     pub idle_kill: Duration,
-    pub drain_max: Duration,
     pub queue_max_wait: Duration,
+    /// Silence before the first routed event counts against the
+    /// call. Any event (text, reasoning, tool, usage) resets it
+    /// via `note_event`; long provider-side thinking that emits
+    /// nothing is bounded only by this window.
     pub first_event_timeout: Duration,
+    /// Silence between routed events counts against the call; any
+    /// single event resets the window. A call streaming steadily
+    /// never trips it, however long it runs in total.
     pub inter_event_timeout: Duration,
     pub concurrency: usize,
     pub line_cap: usize,

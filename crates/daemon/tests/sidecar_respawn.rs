@@ -33,7 +33,6 @@ fn config(dir: &Path, idle: Duration) -> DoorConfig {
         )],
         spawn_timeout: Duration::from_secs(4),
         idle_kill: idle,
-        drain_max: Duration::from_millis(900),
         queue_max_wait: Duration::from_millis(2500),
         first_event_timeout: Duration::from_secs(2),
         inter_event_timeout: Duration::from_secs(2),
