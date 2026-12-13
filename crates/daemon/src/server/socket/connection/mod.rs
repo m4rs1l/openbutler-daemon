@@ -463,16 +463,14 @@ where
             // before the subscribe so a serialization failure (which
             // cannot happen for a Value payload) leaves no slot behind
             // (and a just-minted enrollment is rolled back below).
-            let mut ack_payload = serde_json::json!({ "subscribed": true });
-            if !negotiated_capabilities.is_empty() {
-                ack_payload["capabilities"] = serde_json::json!(negotiated_capabilities);
-            }
-            if !negotiated_sandbox.is_empty() {
-                ack_payload["sandbox"] = serde_json::json!(negotiated_sandbox.clone());
-            }
-            if let Some(credential) = &enrolled_credential {
-                ack_payload["originCredential"] = serde_json::json!(credential);
-            }
+            let ack_payload =
+                serde_json::to_value(openbutler_protocol::job::ExecutorSubscribeAck {
+                    subscribed: true,
+                    capabilities: negotiated_capabilities.clone(),
+                    sandbox: negotiated_sandbox.clone(),
+                    origin_credential: enrolled_credential.clone(),
+                })
+                .unwrap_or(serde_json::Value::Null);
             let ack = serde_json::to_vec(&dispatch::envelope_success_at(
                 &request.id,
                 negotiated_version,
