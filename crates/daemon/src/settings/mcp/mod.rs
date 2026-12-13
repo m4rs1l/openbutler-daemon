@@ -273,11 +273,11 @@ fn list(data_dir: &Path, account_id: &str) -> Result<Value, String> {
 /// rewritten atomically under the settings transaction lock.
 fn add(data_dir: &Path, account_id: &str, payload: &Map<String, Value>) -> Result<Value, String> {
     let id = payload
-        .get("id")
+        .get("serverId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| "id must be a non-empty string.".to_owned())?;
+        .ok_or_else(|| "serverId must be a non-empty string.".to_owned())?;
     let server = payload
         .get("server")
         .ok_or_else(|| "server must be a mapping.".to_owned())?;
@@ -311,11 +311,11 @@ fn remove(
     payload: &Map<String, Value>,
 ) -> Result<Value, String> {
     let id = payload
-        .get("id")
+        .get("serverId")
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|id| !id.is_empty())
-        .ok_or_else(|| "id must be a non-empty string.".to_owned())?;
+        .ok_or_else(|| "serverId must be a non-empty string.".to_owned())?;
     let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
         .map_err(|error| error.to_string())?;
     let mut servers = load_unlocked(data_dir, account_id)?;

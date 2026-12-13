@@ -389,7 +389,7 @@ fn route(
             if matches!(command, "add" | "remove") {
                 let target = request
                     .payload
-                    .get("id")
+                    .get("serverId")
                     .and_then(Value::as_str)
                     .unwrap_or("");
                 audit_event(

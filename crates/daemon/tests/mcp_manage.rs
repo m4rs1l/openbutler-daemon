@@ -93,7 +93,7 @@ fn a_remote_connection_cannot_install_or_remove_a_server() {
     let mut add = DaemonRequest::new("l1", "mcp.manage");
     add.payload.insert("command".to_owned(), json!("add"));
     add.payload.insert("account".to_owned(), json!("alice"));
-    add.payload.insert("id".to_owned(), json!("local"));
+    add.payload.insert("serverId".to_owned(), json!("local"));
     add.payload.insert("server".to_owned(), stdio_server());
     let DaemonResponse::Success { .. } = dispatch::handle(&host, &dir, &mut local, &add) else {
         panic!("the local install must land");
@@ -122,7 +122,7 @@ fn a_remote_connection_cannot_install_or_remove_a_server() {
     let mut add = DaemonRequest::new("r2", "mcp.manage");
     add.payload.insert("command".to_owned(), json!("add"));
     add.payload.insert("account".to_owned(), json!("alice"));
-    add.payload.insert("id".to_owned(), json!("remote"));
+    add.payload.insert("serverId".to_owned(), json!("remote"));
     add.payload.insert("server".to_owned(), stdio_server());
     let DaemonResponse::Failure { error, .. } = dispatch::handle(&host, &dir, &mut remote, &add)
     else {
@@ -133,7 +133,7 @@ fn a_remote_connection_cannot_install_or_remove_a_server() {
     let mut remove = DaemonRequest::new("r3", "mcp.manage");
     remove.payload.insert("command".to_owned(), json!("remove"));
     remove.payload.insert("account".to_owned(), json!("alice"));
-    remove.payload.insert("id".to_owned(), json!("local"));
+    remove.payload.insert("serverId".to_owned(), json!("local"));
     let DaemonResponse::Failure { error, .. } = dispatch::handle(&host, &dir, &mut remote, &remove)
     else {
         panic!("a remote removal must be refused");
@@ -177,7 +177,7 @@ fn a_machine_list_without_an_account_is_refused() {
         refusal(
             &dir,
             "m1u",
-            json!({ "command": "add", "account": "nobody", "id": "x", "server": stdio_server() })
+            json!({ "command": "add", "account": "nobody", "serverId": "x", "server": stdio_server() })
         ),
         "Unknown account \"nobody\"."
     );
@@ -190,7 +190,7 @@ fn add_persists_answers_and_lists() {
     let saved = ok(
         &dir,
         "m2",
-        json!({ "command": "add", "account": "alice", "id": "acme", "server": stdio_server() }),
+        json!({ "command": "add", "account": "alice", "serverId": "acme", "server": stdio_server() }),
     );
     assert_eq!(
         texts(&saved),
@@ -223,13 +223,13 @@ fn add_refuses_a_duplicate_id() {
     ok(
         &dir,
         "m4",
-        json!({ "command": "add", "account": "alice", "id": "acme", "server": stdio_server() }),
+        json!({ "command": "add", "account": "alice", "serverId": "acme", "server": stdio_server() }),
     );
     assert_eq!(
         refusal(
             &dir,
             "m5",
-            json!({ "command": "add", "account": "alice", "id": "acme", "server": stdio_server() })
+            json!({ "command": "add", "account": "alice", "serverId": "acme", "server": stdio_server() })
         ),
         "Use a unique id with 1-59 letters, digits, underscores, or dashes."
     );
@@ -243,7 +243,7 @@ fn add_refuses_a_body_the_loader_would() {
         refusal(
             &dir,
             "m6",
-            json!({ "command": "add", "account": "alice", "id": "acme", "server": { "transport": "stdio", "command": "  " } })
+            json!({ "command": "add", "account": "alice", "serverId": "acme", "server": { "transport": "stdio", "command": "  " } })
         ),
         "mcpServers.acme.command must be a non-empty executable name"
     );
@@ -251,7 +251,7 @@ fn add_refuses_a_body_the_loader_would() {
         refusal(
             &dir,
             "m7",
-            json!({ "command": "add", "account": "alice", "id": "bad id", "server": stdio_server() })
+            json!({ "command": "add", "account": "alice", "serverId": "bad id", "server": stdio_server() })
         ),
         "mcpServers.bad id has an invalid server id"
     );
@@ -267,14 +267,14 @@ fn the_sixteenth_server_is_the_last_one() {
         ok(
             &dir,
             &format!("cap-{index}"),
-            json!({ "command": "add", "account": "alice", "id": format!("s{index}"), "server": stdio_server() }),
+            json!({ "command": "add", "account": "alice", "serverId": format!("s{index}"), "server": stdio_server() }),
         );
     }
     assert_eq!(
         refusal(
             &dir,
             "cap-16",
-            json!({ "command": "add", "account": "alice", "id": "s16", "server": stdio_server() })
+            json!({ "command": "add", "account": "alice", "serverId": "s16", "server": stdio_server() })
         ),
         "An account holds at most 16 MCP servers."
     );
@@ -287,12 +287,12 @@ fn remove_answers_and_refuses_an_unknown_id() {
     ok(
         &dir,
         "m8",
-        json!({ "command": "add", "account": "alice", "id": "acme", "server": stdio_server() }),
+        json!({ "command": "add", "account": "alice", "serverId": "acme", "server": stdio_server() }),
     );
     let removed = ok(
         &dir,
         "m9",
-        json!({ "command": "remove", "account": "alice", "id": "acme" }),
+        json!({ "command": "remove", "account": "alice", "serverId": "acme" }),
     );
     assert_eq!(texts(&removed), vec!["Removed MCP server acme.".to_owned()]);
     assert!(load_account_mcp(&dir, &alice).expect("load").is_empty());
@@ -300,7 +300,7 @@ fn remove_answers_and_refuses_an_unknown_id() {
         refusal(
             &dir,
             "m10",
-            json!({ "command": "remove", "account": "alice", "id": "acme" })
+            json!({ "command": "remove", "account": "alice", "serverId": "acme" })
         ),
         "mcpServers.acme is not configured."
     );
@@ -338,7 +338,7 @@ fn a_scoped_pipe_account_cannot_install_or_remove_a_server() {
     let mut add = DaemonRequest::new("s1", "mcp.manage");
     add.payload.insert("command".to_owned(), json!("add"));
     add.payload.insert("account".to_owned(), json!("alice"));
-    add.payload.insert("id".to_owned(), json!("scoped"));
+    add.payload.insert("serverId".to_owned(), json!("scoped"));
     add.payload.insert("server".to_owned(), stdio_server());
     let DaemonResponse::Failure { error, .. } = dispatch::handle(&host, &dir, &mut scoped, &add)
     else {
