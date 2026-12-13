@@ -38,6 +38,8 @@ fn schedule(id: &str, adapter: &str, options: Value) -> ScheduleState {
         workspace_root: "/work".to_owned(),
         origin_session_id: String::new(),
         instruction: "Do it.".to_owned(),
+        provider_id: None,
+        model_id: None,
         trigger: ScheduleTrigger {
             adapter: adapter.to_owned(),
             options,
