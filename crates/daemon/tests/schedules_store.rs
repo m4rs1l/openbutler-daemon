@@ -39,6 +39,8 @@ fn schedule(id: &str) -> ScheduleState {
         workspace_root,
         origin_session_id: "chat-1".to_owned(),
         instruction: "rebuild the site".to_owned(),
+        provider_id: None,
+        model_id: None,
         trigger: ScheduleTrigger {
             adapter: "daily".to_owned(),
             options: json!({ "at": "02:00", "days": ["mon", "tue"] }),

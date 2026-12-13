@@ -38,7 +38,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, defaultProvider, defaultModel, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, custodian";
+const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, defaultProvider, defaultModel, custodian";
 
 const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
@@ -48,8 +48,6 @@ fn missing_files_load_the_empty_machine() {
     let settings = load_settings(&root).expect("absent files are defaults");
     assert!(settings.providers.is_empty());
     assert!(settings.provider_order.is_empty());
-    assert_eq!(settings.default_provider, "");
-    assert_eq!(settings.default_model, "");
     assert_eq!(settings.approval_mode, ApprovalMode::Workspace);
     assert!(settings.roles.is_none());
 
@@ -161,8 +159,6 @@ custodian:
 
     // Order keeps only real providers; a missing one is appended.
     assert_eq!(settings.provider_order, ["test-provider", "orphan"]);
-    assert_eq!(settings.default_provider, "test-provider");
-    assert_eq!(settings.default_model, "gpt-x");
     assert_eq!(settings.reasoning.as_deref(), Some("high:2026-01-01"));
     assert_eq!(settings.show_reasoning, Some(false));
     assert_eq!(settings.theme, Some(Theme::System));

@@ -40,6 +40,8 @@ fn schedule(adapter: &str, options: serde_json::Value) -> ScheduleState {
         workspace_root: "/w".to_owned(),
         origin_session_id: String::new(),
         instruction: "Do the thing.".to_owned(),
+        provider_id: None,
+        model_id: None,
         trigger: ScheduleTrigger {
             adapter: adapter.to_owned(),
             options,

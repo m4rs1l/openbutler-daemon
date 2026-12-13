@@ -197,39 +197,34 @@ fn current_record(data_dir: &Path, state: &DispatchState) -> Result<SessionRecor
     state::read_session_record(&path, id).ok_or_else(|| CHAT_NOT_FOUND.to_owned())
 }
 
+/// The explicit pair a fresh chat was opened with: both halves or
+/// neither — there is no default provider or model anywhere to fall
+/// back to, so an unpaired pick is refused at creation, not at the
+/// first turn.
+pub(crate) fn pair_pick(
+    provider_id: Option<String>,
+    model_id: Option<String>,
+) -> Result<Option<(String, String)>, String> {
+    match (provider_id, model_id) {
+        (Some(provider), Some(model)) => Ok(Some((provider, model))),
+        (None, None) => Ok(None),
+        _ => Err("providerId and modelId must be given together.".to_owned()),
+    }
+}
+
 /// `createSession` (session-store.ts L254): the fresh draft — hidden from
 /// the list until it carries a user message, exactly like the source's
 /// unsaved controller from the reader's side.
 ///
-/// The model comes from the shared resolver (`resolveRoleModel`,
-/// agent-runtime.ts L144): the role's usable assignment, else the explicit
-/// default, else the most-used usable model from recorded usage. Copying
-/// one half of the pair here would let the screen and a run disagree.
-pub(crate) fn create_draft(host: &Host, data_dir: &Path, owner_user_id: &str) -> SessionRecord {
-    let settings = host.settings();
-    let (provider_id, model_id) = match settings.as_ref() {
-        Some(loaded) => {
-            let catalog = host.catalog();
-            let rows = crate::ledger::usage_pick_rows(
-                data_dir,
-                crate::ledger::now_ms() - crate::default_model::USAGE_WINDOW_MS,
-            )
-            .unwrap_or_default();
-            match crate::default_model::resolve_role_model(
-                &loaded.store,
-                catalog.as_deref(),
-                &rows,
-                "agent",
-            ) {
-                Some(choice) => (choice.provider_id, choice.model_id),
-                None => (
-                    loaded.store.default_provider.clone(),
-                    loaded.store.default_model.clone(),
-                ),
-            }
-        }
-        None => (String::new(), String::new()),
-    };
+/// The draft carries exactly the pair its opener named (`pick`), or
+/// none: a session without a pair refuses its first turn with the
+/// naming sentence, never a guessed model.
+pub(crate) fn create_draft(
+    data_dir: &Path,
+    owner_user_id: &str,
+    pick: Option<(String, String)>,
+) -> SessionRecord {
+    let (provider_id, model_id) = pick.unwrap_or_default();
     let now = now_iso();
     let id = crate::id::SESSION.mint();
     if !owner_user_id.is_empty() {
@@ -294,10 +289,10 @@ pub fn new_chat(
     {
         return Err("Wait for the current run before creating a new chat.".to_owned());
     }
-    request
-        .parse::<openbutler_protocol::payloads::session::SessionNewPayload>()
-        .map_err(|error| error.to_string())?;
-    let draft = create_draft(host, data_dir, state.user());
+    let parsed: openbutler_protocol::payloads::session::SessionNewPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let pick = pair_pick(parsed.provider_id, parsed.model_id)?;
+    let draft = create_draft(data_dir, state.user(), pick);
     let id = draft.meta.id.clone();
     state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
     state.current_session = Some(id.clone());

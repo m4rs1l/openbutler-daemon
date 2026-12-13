@@ -266,20 +266,34 @@ fn add_or_update(
             Value::String(generate_schedule_id(&name, &taken)?),
         );
     }
+    let existing = if action_is_add {
+        None
+    } else {
+        raw.get("id")
+            .and_then(Value::as_str)
+            .and_then(|id| schedules.iter().find(|c| c.id == id))
+    };
     if raw.get("originSessionId").is_none() {
-        let existing = if action_is_add {
-            None
-        } else {
-            raw.get("id")
-                .and_then(Value::as_str)
-                .and_then(|id| schedules.iter().find(|c| c.id == id))
-        };
         // No sender session on the wire in this build: the source falls
         // back to `senderSessionId ?? ''`, and there is no sender here.
         let origin = existing
             .map(|schedule| schedule.origin_session_id.clone())
             .unwrap_or_default();
         raw.insert("originSessionId".to_owned(), Value::String(origin));
+    }
+    // An update that names no pair keeps the schedule's own: the
+    // firing session runs on the pair the schedule was created with,
+    // never on a default.
+    if raw.get("providerId").is_none()
+        && raw.get("modelId").is_none()
+        && let Some(existing) = existing
+    {
+        if let Some(provider) = &existing.provider_id {
+            raw.insert("providerId".to_owned(), Value::String(provider.clone()));
+        }
+        if let Some(model) = &existing.model_id {
+            raw.insert("modelId".to_owned(), Value::String(model.clone()));
+        }
     }
 
     let record: Map<String, Value> = raw;

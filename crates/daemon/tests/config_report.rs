@@ -201,17 +201,10 @@ fn provider_rows_follow_the_stored_order_and_carry_kind_and_keys() {
     assert_eq!(rows[1]["keyCount"], 2);
     assert_eq!(rows[1]["custom"], true, "a url makes a provider custom");
     assert_eq!(rows[1]["url"], "http://127.0.0.1:9/v1");
-    assert_eq!(rows[1]["isDefault"], true);
-    assert_eq!(rows[1]["defaultModel"], "m1");
     assert_eq!(rows[1]["ready"], true);
 
     assert_eq!(rows[0]["enabled"], false);
     assert_eq!(rows[0]["custom"], false);
-    assert_eq!(rows[0]["isDefault"], false);
-    assert_eq!(
-        rows[0]["defaultModel"], "",
-        "only the default row names a model"
-    );
     assert_eq!(rows[0]["ready"], false, "disabled is never ready");
 }
 
@@ -289,9 +282,9 @@ fn no_provider_is_the_source_refusal_pair() {
     );
     assert_eq!(
         report["readiness"]["hints"],
-        json!(["Configure a provider and key: openbutler setup"])
+        json!(["Add a provider with: openbutler providers add <provider>"])
     );
-    assert!(report["default"].is_null());
+    assert!(report.get("default").is_none(), "there is no default anywhere");
 }
 
 #[test]
@@ -315,42 +308,11 @@ fn a_configured_provider_without_a_catalog_still_owes_the_catalog() {
         report["readiness"]["hints"][0],
         "Load it: openbutler config  (needs network or a warm cache)"
     );
-    assert_eq!(
-        report["readiness"]["hints"][1],
-        "No default model is selected, so openbutler run will not start."
-    );
 }
 
 #[test]
-fn a_custom_provider_with_a_default_pair_is_ready() {
+fn a_custom_provider_is_ready_without_any_default_pair() {
     let dir = temp_data_dir("cfg-ready");
-    write_settings(
-        &dir,
-        "providers:\n\
-         \x20 mock:\n\
-         \x20   enabled: true\n\
-         \x20   url: http://127.0.0.1:9/v1\n\
-         defaultProvider: mock\n\
-         defaultModel: test-model\n",
-    );
-    std::fs::write(
-        dir.join("config.yaml"),
-        "providers:\n  mock:\n    keys:\n      - k\n",
-    )
-    .unwrap();
-    let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut local_admin()));
-
-    assert_eq!(report["readiness"]["ready"], true);
-    assert_eq!(report["readiness"]["problems"], json!([]));
-    assert_eq!(report["default"]["providerId"], "mock");
-    assert_eq!(report["default"]["modelId"], "test-model");
-    assert_eq!(report["default"]["source"], "settings");
-}
-
-#[test]
-fn an_unset_default_falls_back_to_the_most_used_usable_model() {
-    let dir = temp_data_dir("cfg-usage");
     write_settings(
         &dir,
         "providers:\n\
@@ -363,51 +325,12 @@ fn an_unset_default_falls_back_to_the_most_used_usable_model() {
         "providers:\n  mock:\n    keys:\n      - k\n",
     )
     .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    seed_usage(&dir, "mock", "seldom", now - 30_000);
-    seed_usage(&dir, "mock", "favoured", now - 20_000);
-    seed_usage(&dir, "mock", "favoured", now - 10_000);
     let host = host_over(&dir);
     let report = report_of(call(&host, &dir, &mut local_admin()));
 
-    assert_eq!(report["default"]["modelId"], "favoured");
-    assert_eq!(report["default"]["source"], "usage");
-    assert!(
-        report["readiness"]["hints"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|hint| hint == "Default model comes from usage: mock / favoured."),
-        "the usage-sourced hint names the pair: {:?}",
-        report["readiness"]["hints"]
-    );
-}
-
-#[test]
-fn an_explicit_default_beats_recorded_usage() {
-    let dir = temp_data_dir("cfg-explicit");
-    write_settings(
-        &dir,
-        "providers:\n\
-         \x20 mock:\n\
-         \x20   enabled: true\n\
-         \x20   url: http://127.0.0.1:9/v1\n\
-         defaultProvider: mock\n\
-         defaultModel: chosen\n",
-    );
-    std::fs::write(
-        dir.join("config.yaml"),
-        "providers:\n  mock:\n    keys:\n      - k\n",
-    )
-    .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    seed_usage(&dir, "mock", "popular", now - 5_000);
-    seed_usage(&dir, "mock", "popular", now - 4_000);
-    let host = host_over(&dir);
-    let report = report_of(call(&host, &dir, &mut local_admin()));
-
-    assert_eq!(report["default"]["modelId"], "chosen");
-    assert_eq!(report["default"]["source"], "settings");
+    assert_eq!(report["readiness"]["ready"], true);
+    assert_eq!(report["readiness"]["problems"], json!([]));
+    assert!(report.get("default").is_none(), "no default is reported");
 }
 
 #[test]
@@ -446,7 +369,7 @@ fn the_reasoning_line_normalizes_auto_and_names_the_effective_variant() {
     );
     host.reload_settings(&dir).unwrap();
     let report = report_of(call(&host, &dir, &mut local_admin()));
-    assert_eq!(report["reasoning"], "high (this model: default)");
+    assert_eq!(report["reasoning"], "high");
     assert_eq!(report["showReasoning"], true, "absent means on");
 }
 
@@ -514,7 +437,7 @@ async fn the_first_report_starts_the_download_and_the_next_one_sees_it() {
 }
 
 #[test]
-fn a_fresh_draft_starts_on_the_usage_default() {
+fn a_fresh_draft_starts_on_the_pair_it_was_opened_with() {
     let dir = temp_data_dir("cfg-draft");
     write_settings(
         &dir,
@@ -528,18 +451,14 @@ fn a_fresh_draft_starts_on_the_usage_default() {
         "providers:\n  mock:\n    keys:\n      - k\n",
     )
     .unwrap();
-    let now = chrono::Utc::now().timestamp_millis();
-    seed_usage(&dir, "mock", "remembered", now - 1_000);
     let host = host_over(&dir);
     let mut state = common::signed_in_state();
     state.binding_key = Some("/ob/workspace".to_owned());
-    let response = handle(
-        &host,
-        &dir,
-        &mut state,
-        &DaemonRequest::new("r2", "session.new").with("bindingKey", json!("/ob/workspace")),
-    );
-    assert!(matches!(response, DaemonResponse::Success { .. }));
+    let mut request = DaemonRequest::new("r2", "session.new").with("bindingKey", json!("/ob/workspace"));
+    request.payload.insert("providerId".to_owned(), json!("mock"));
+    request.payload.insert("modelId".to_owned(), json!("remembered"));
+    let response = handle(&host, &dir, &mut state, &request);
+    assert!(matches!(response, DaemonResponse::Success { .. }), "{response:?}");
 
     let id = state
         .current_session()
@@ -549,7 +468,7 @@ fn a_fresh_draft_starts_on_the_usage_default() {
     let record = openbutler_daemon::state::read_session_record(&path, &id).unwrap();
     assert_eq!(
         record.meta.provider_id, "mock",
-        "the screen and a run agree on the default"
+        "the draft carries the pair it was opened with"
     );
     assert_eq!(record.meta.model_id, "remembered");
 }

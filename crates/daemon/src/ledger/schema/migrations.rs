@@ -234,6 +234,12 @@ pub(super) fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), Le
         "platform",
         "TEXT NOT NULL DEFAULT ''",
     )?;
+    // v20: a schedule carries the provider/model pair its firing
+    // session runs on — explicit per schedule, never a default.
+    // Existing rows stay pair-less until their schedule is next saved
+    // with one; their firings then refuse with the naming sentence.
+    ensure_column(connection, "openbutler_schedules", "provider_id", "TEXT")?;
+    ensure_column(connection, "openbutler_schedules", "model_id", "TEXT")?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

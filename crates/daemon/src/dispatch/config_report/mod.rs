@@ -31,12 +31,21 @@ use serde_json::{Value, json};
 
 use super::Host;
 use crate::catalog::CatalogStore;
-use crate::default_model::{USAGE_WINDOW_MS, provider_is_configured, resolve_default_model};
+use crate::default_model::provider_is_configured;
 use crate::settings::schema::{ApprovalMode, McpServerState, SettingsStore};
 use crate::shape::{kv_line, screen_line, section_line, table_lines};
 
 /// Builds the whole report. `Err` carries a client-visible sentence.
-pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
+/// The request payload may bound the provider rows (`limit`/`filter` —
+/// the `providers list` surface); absent bounds mean the full report,
+/// exactly as `config` has always rendered it.
+pub fn report(
+    host: &Host,
+    _data_dir: &Path,
+    request: &openbutler_protocol::DaemonRequest,
+) -> Result<Value, String> {
+    let bound: openbutler_protocol::payloads::identity::ConfigReportPayload =
+        request.parse().map_err(|error| error.to_string())?;
     let settings = host.settings();
     let Some(loaded) = settings.as_ref() else {
         return Err("settings are not loaded".to_owned());
@@ -50,12 +59,6 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
     } else {
         host.warm_catalog()
     };
-    // The usage window feeds the default fallback; an unreadable ledger is
-    // the same as an empty one (the source opens its read-only copy the
-    // same best-effort way).
-    let rows = crate::ledger::usage_pick_rows(data_dir, crate::ledger::now_ms() - USAGE_WINDOW_MS)
-        .unwrap_or_default();
-
     let mcp_servers: Vec<Value> = store
         .mcp_servers
         .iter()
@@ -74,11 +77,25 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
         })
         .collect();
 
+    let filter_lc = bound.filter.as_deref().map(str::to_lowercase);
     let mut providers: Vec<Value> = Vec::new();
+    let mut providers_total = 0usize;
     for id in &store.provider_order {
         let Some(state) = store.providers.get(id) else {
             continue;
         };
+        if let Some(filter) = &filter_lc
+            && !id.to_lowercase().contains(filter.as_str())
+        {
+            continue;
+        }
+        providers_total += 1;
+        if bound
+            .limit
+            .is_some_and(|limit| providers.len() as u64 >= limit)
+        {
+            continue;
+        }
         let custom = state.npm.is_some() || state.url.is_some();
         // `listCatalogModels(…).filter(canUseTools)` (config-edit.ts L54):
         // a count only when the catalog is in hand and the provider is not
@@ -101,40 +118,18 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
         } else {
             None
         };
-        let is_default = store.default_provider == *id;
-        let default_model = if is_default {
-            if store.default_model.is_empty() {
-                "(none)".to_owned()
-            } else {
-                store.default_model.clone()
-            }
-        } else {
-            String::new()
-        };
         providers.push(json!({
             "id": id,
             "enabled": state.enabled,
             "keyCount": state.keys.len(),
             "toolCapableCount": tool_capable_count,
-            "isDefault": is_default,
             "ready": state.enabled && provider_is_configured(id, Some(state), catalog_ref),
             "custom": custom,
             "url": state.url.clone().unwrap_or_default(),
-            "defaultModel": default_model,
         }));
     }
 
-    let default_choice = resolve_default_model(store, catalog_ref, &rows);
-    let default_json = match &default_choice {
-        Some(choice) => json!({
-            "providerId": choice.provider_id,
-            "modelId": choice.model_id,
-            "source": choice.source.as_str(),
-        }),
-        None => Value::Null,
-    };
-
-    let readiness = readiness(store, catalog_ref, catalog_loaded, default_choice.as_ref());
+    let readiness = readiness(store, catalog_ref, catalog_loaded);
 
     let mut report = json!({
         "mcpServers": mcp_servers,
@@ -144,7 +139,7 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
         "catalogLoaded": catalog_loaded,
         "catalogLoading": catalog_loading,
         "providers": providers,
-        "default": default_json,
+        "providersTotal": providers_total,
         "reasoning": describe_reasoning(store),
         "showReasoning": store.show_reasoning != Some(false),
         "readiness": readiness,
@@ -198,7 +193,10 @@ fn render(report: &Value) -> Vec<Value> {
         lines.push(section_line("Providers"));
         lines.push(screen_line("plain", ""));
         lines.push(screen_line("warn", "No provider is configured."));
-        lines.push(screen_line("info", "Set one up: openbutler setup"));
+        lines.push(screen_line(
+            "info",
+            "Add one with: openbutler providers add <provider>",
+        ));
         return lines;
     }
 
@@ -214,11 +212,7 @@ fn render(report: &Value) -> Vec<Value> {
                 None => "unknown".to_owned(),
             };
             vec![
-                if row["isDefault"].as_bool().unwrap_or(false) {
-                    format!("{id} *")
-                } else {
-                    id.to_owned()
-                },
+                id.to_owned(),
                 if row["enabled"].as_bool().unwrap_or(false) {
                     "on"
                 } else {
@@ -227,7 +221,6 @@ fn render(report: &Value) -> Vec<Value> {
                 .to_owned(),
                 row["keyCount"].as_u64().unwrap_or(0).to_string(),
                 tools,
-                row["defaultModel"].as_str().unwrap_or("").to_owned(),
                 if row["custom"].as_bool().unwrap_or(false) {
                     "custom"
                 } else {
@@ -238,25 +231,11 @@ fn render(report: &Value) -> Vec<Value> {
         })
         .collect();
     lines.extend(table_lines(
-        &["PROVIDER", "STATE", "KEYS", "TOOLS", "DEFAULT", "KIND"],
+        &["PROVIDER", "STATE", "KEYS", "TOOLS", "KIND"],
         &rows,
     ));
     lines.push(screen_line("plain", ""));
 
-    let default_line = match report["default"].as_object() {
-        Some(choice) => format!(
-            "{} / {}{}",
-            choice["providerId"].as_str().unwrap_or(""),
-            choice["modelId"].as_str().unwrap_or(""),
-            if choice["source"].as_str() == Some("usage") {
-                " (from usage)"
-            } else {
-                ""
-            }
-        ),
-        None => "(none)".to_owned(),
-    };
-    lines.push(kv_line("Default", &default_line));
     lines.push(kv_line(
         "Reasoning",
         report["reasoning"].as_str().unwrap_or(""),
@@ -291,12 +270,6 @@ fn render(report: &Value) -> Vec<Value> {
             "The catalog is downloading in the background; run this again when it finishes.",
         ));
     }
-    if report["default"].is_null() {
-        lines.push(screen_line(
-            "info",
-            "Change the default model: openbutler setup",
-        ));
-    }
     lines
 }
 
@@ -316,19 +289,7 @@ fn format_approval_mode(mode: ApprovalMode) -> &'static str {
 /// layer yet), so the effective variant is always `default`; the stored
 /// value is echoed as stored, exactly like the source.
 fn describe_reasoning(store: &SettingsStore) -> String {
-    let stored = normalize_reasoning_variant(store.reasoning.as_deref().unwrap_or("default"));
-    let resolves = !store.default_provider.is_empty()
-        && !store.default_model.is_empty()
-        && store.providers.contains_key(&store.default_provider);
-    if !resolves {
-        return stored;
-    }
-    let effective = "default";
-    if effective == stored {
-        stored
-    } else {
-        format!("{stored} (this model: {effective})")
-    }
+    normalize_reasoning_variant(store.reasoning.as_deref().unwrap_or("default"))
 }
 
 /// `normalizeReasoningVariantId` (registry.ts L739): `auto` was the implicit
@@ -343,12 +304,7 @@ fn normalize_reasoning_variant(value: &str) -> String {
 
 /// `readiness` (config-edit.ts L94-123): what still stands between this
 /// configuration and a working run.
-fn readiness(
-    store: &SettingsStore,
-    catalog: Option<&CatalogStore>,
-    catalog_loaded: bool,
-    default_choice: Option<&crate::default_model::DefaultModelChoice>,
-) -> Value {
+fn readiness(store: &SettingsStore, catalog: Option<&CatalogStore>, catalog_loaded: bool) -> Value {
     let mut problems: Vec<String> = Vec::new();
     let mut hints: Vec<String> = Vec::new();
 
@@ -360,7 +316,7 @@ fn readiness(
         .collect();
     if ready_ids.is_empty() {
         problems.push("No LLM provider is enabled with an API key.".to_owned());
-        hints.push("Configure a provider and key: openbutler setup".to_owned());
+        hints.push("Add a provider with: openbutler providers add <provider>".to_owned());
         return json!({ "ready": problems.is_empty(), "problems": problems, "hints": hints });
     }
 
@@ -374,19 +330,6 @@ fn readiness(
         problems
             .push("The model catalog has not been loaded, so no model can be verified.".to_owned());
         hints.push("Load it: openbutler config  (needs network or a warm cache)".to_owned());
-    }
-
-    match default_choice {
-        None => {
-            hints.push("No default model is selected, so openbutler run will not start.".to_owned())
-        }
-        Some(choice) if choice.source == crate::default_model::DefaultSource::Usage => {
-            hints.push(format!(
-                "Default model comes from usage: {} / {}.",
-                choice.provider_id, choice.model_id
-            ))
-        }
-        Some(_) => {}
     }
 
     json!({ "ready": problems.is_empty(), "problems": problems, "hints": hints })

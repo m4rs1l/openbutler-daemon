@@ -144,9 +144,6 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
                 .collect(),
         ),
     );
-    document.insert("defaultProvider".to_owned(), json!(store.default_provider));
-    document.insert("defaultModel".to_owned(), json!(store.default_model));
-
     if let Some(reasoning) = &store.reasoning
         && !reasoning.is_empty()
     {

@@ -86,7 +86,9 @@ pub fn attach_chat(
         {
             return Err("Wait for the current run before creating a new chat.".to_owned());
         }
-        let mut draft = super::session_write::create_draft(host, data_dir, state.user());
+        let pick =
+            super::session_write::pair_pick(payload.provider_id.clone(), payload.model_id.clone())?;
+        let mut draft = super::session_write::create_draft(data_dir, state.user(), pick);
         // An explicit workspaceRoot becomes the draft's workspace (the
         // source passes it into createSession), resolved against its
         // execution site before it lands anywhere.
@@ -513,7 +515,19 @@ fn attach_non_chat(
     // own scratch — hidden until it carries a message, then the shared
     // tail binds the connection to it.
     if isolated {
-        let mut draft = super::session_write::create_draft(host, data_dir, state.user());
+        let pick = super::session_write::pair_pick(
+            request
+                .payload
+                .get("providerId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+            request
+                .payload
+                .get("modelId")
+                .and_then(Value::as_str)
+                .map(str::to_owned),
+        )?;
+        let mut draft = super::session_write::create_draft(data_dir, state.user(), pick);
         draft.meta.workspace_root = selection.as_ref().map(|selected| selected.root.clone());
         // Stamp before the draft lands, as on the chat path: the
         // backfill must never claim this selection's pair first.
@@ -567,7 +581,11 @@ fn attach_non_chat(
         // (pump.rs): same helper, same workspace, same hidden shape —
         // whichever side arrives first writes the same record.
         if state::record_path(data_dir, &session_id).is_none() {
-            let mut record = super::session_write::create_draft(host, data_dir, state.user());
+            let pick = super::session_write::pair_pick(
+                schedule.provider_id.clone(),
+                schedule.model_id.clone(),
+            )?;
+            let mut record = super::session_write::create_draft(data_dir, state.user(), pick);
             record.meta.id = session_id.clone();
             record.meta.workspace_root = Some(state::canonical_scope_root(
                 &schedule.workspace_root,

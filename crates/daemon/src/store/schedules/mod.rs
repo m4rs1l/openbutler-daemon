@@ -28,8 +28,8 @@ pub(crate) fn replace(data_dir: &Path, schedules: &[ScheduleRow]) -> Result<(), 
     for row in schedules {
         transaction.execute(
             "INSERT INTO openbutler_schedules
-             (schedule_id, position, name, enabled, workspace_root, origin_session_id, instruction, trigger_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+             (schedule_id, position, name, enabled, workspace_root, origin_session_id, instruction, provider_id, model_id, trigger_json)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
             rusqlite::params![
                 row.id,
                 row.position,
@@ -38,6 +38,8 @@ pub(crate) fn replace(data_dir: &Path, schedules: &[ScheduleRow]) -> Result<(), 
                 row.workspace_root,
                 row.origin_session_id,
                 row.instruction,
+                row.provider_id,
+                row.model_id,
                 row.trigger_json,
             ],
         )?;
@@ -53,7 +55,7 @@ pub(crate) fn read_all(data_dir: &Path) -> Result<Vec<ScheduleRow>, ScheduleErro
         return Ok(Vec::new());
     };
     let mut statement = connection.prepare(
-        "SELECT position, schedule_id, name, enabled, workspace_root, origin_session_id, instruction, trigger_json
+        "SELECT position, schedule_id, name, enabled, workspace_root, origin_session_id, instruction, provider_id, model_id, trigger_json
          FROM openbutler_schedules ORDER BY position",
     )?;
     let rows = statement.query_map([], |row| {
@@ -65,7 +67,9 @@ pub(crate) fn read_all(data_dir: &Path) -> Result<Vec<ScheduleRow>, ScheduleErro
             workspace_root: row.get(4)?,
             origin_session_id: row.get(5)?,
             instruction: row.get(6)?,
-            trigger_json: row.get(7)?,
+            provider_id: row.get(7)?,
+            model_id: row.get(8)?,
+            trigger_json: row.get(9)?,
         })
     })?;
     Ok(rows.collect::<rusqlite::Result<Vec<_>>>()?)

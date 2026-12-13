@@ -44,7 +44,7 @@ fn read(root: &Path, name: &str) -> String {
 fn a_loaded_copy_saves_and_the_next_save_sees_its_own_write() {
     let root = scratch("roundtrip");
     let mut loaded = load_settings(&root).expect("load on an empty machine");
-    loaded.store.default_provider = "test-provider".to_owned();
+    loaded.store.command_shell = Some("pwsh".to_owned());
     save_settings(&root, &mut loaded).expect("create");
     assert!(settings_path(&root).exists(), "settings.yaml is created");
     assert!(config_path(&root).exists(), "config.yaml is created");
@@ -52,7 +52,7 @@ fn a_loaded_copy_saves_and_the_next_save_sees_its_own_write() {
     // The saved revision matches the disk, so the same copy can save again.
     save_settings(&root, &mut loaded).expect("save after its own write");
     let reloaded = load_settings(&root).expect("reload");
-    assert_eq!(reloaded.store.default_provider, "test-provider");
+    assert_eq!(reloaded.store.command_shell.as_deref(), Some("pwsh"));
 }
 
 #[test]
@@ -123,7 +123,7 @@ fn providers_round_trip_ordered_with_keys_split_into_secrets() {
     );
     let mut loaded = load_settings(&root).expect("load");
     // The store merged secret keys in; saving splits them back out.
-    loaded.store.default_provider = "a".to_owned();
+    loaded.store.command_shell = Some("cmd".to_owned());
     save_settings(&root, &mut loaded).expect("save");
 
     let settings = read(&root, "settings.yaml");
@@ -141,7 +141,7 @@ fn providers_round_trip_ordered_with_keys_split_into_secrets() {
     );
 
     let reloaded = load_settings(&root).expect("reload");
-    assert_eq!(reloaded.store.default_provider, "a");
+    assert_eq!(reloaded.store.command_shell.as_deref(), Some("cmd"));
     assert_eq!(
         reloaded.store.provider_order,
         vec!["b".to_owned(), "a".to_owned()]
@@ -189,7 +189,7 @@ fn a_provider_key_rotation_invalidates_the_copy() {
 fn save_is_deterministic_for_the_same_store() {
     let root = scratch("deterministic");
     let mut loaded = load_settings(&root).expect("load");
-    loaded.store.default_provider = "test-provider".to_owned();
+    loaded.store.command_shell = Some("pwsh".to_owned());
     save_settings(&root, &mut loaded).expect("first");
     let first = read(&root, "settings.yaml");
 

@@ -166,29 +166,6 @@ fn a_custom_provider_falls_back_to_its_settings() {
 }
 
 #[test]
-fn an_unknown_default_model_is_marked_not_invented() {
-    let dir = temp_data_dir("view-unknown");
-    let store = store_over(&dir);
-
-    let mut settings = default_settings();
-    settings
-        .providers
-        .insert("mock".to_owned(), provider_state(&["k"], &[], None));
-    settings.provider_order = vec!["mock".to_owned()];
-    settings.default_provider = "mock".to_owned();
-    settings.default_model = "ghost-model".to_owned();
-
-    let view = store.view(&settings, "s1");
-    let model = &view.providers[0].models[0];
-    assert_eq!(
-        model.id, "ghost-model",
-        "the default pair registers the model"
-    );
-    assert_eq!(model.source, ModelSource::Unknown);
-    assert_eq!(model.name, "ghost-model", "the untouched id, never split");
-}
-
-#[test]
 fn provider_order_governs_and_missing_entries_append() {
     let dir = temp_data_dir("view-order");
     let store = store_over(&dir);

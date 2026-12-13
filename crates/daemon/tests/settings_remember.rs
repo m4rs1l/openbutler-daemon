@@ -28,11 +28,7 @@ fn a_picked_model_joins_the_providers_saved_list() {
     assert_eq!(
         loaded.store.providers["mock"].models.as_deref(),
         Some(["picked-model".to_owned()].as_slice()),
-        "the model is retained without touching the default"
-    );
-    assert_eq!(
-        loaded.store.default_provider, "",
-        "a pick never becomes the default"
+        "the model joins the provider's saved list"
     );
     let _ = std::fs::remove_dir_all(&dir);
 }

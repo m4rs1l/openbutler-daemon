@@ -101,6 +101,8 @@ fn daily_schedule(id: &str, workspace: &Path, origin: &str) -> ScheduleState {
         id: id.to_owned(),
         name: format!("Sched {id}"),
         instruction: "Report the build status.".to_owned(),
+        provider_id: None,
+        model_id: None,
         workspace_root: workspace.display().to_string(),
         origin_session_id: origin.to_owned(),
         enabled: true,

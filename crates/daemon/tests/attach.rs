@@ -928,6 +928,8 @@ fn seed_schedule(dir: &Path, id: &str, workspace_root: &str) {
             workspace_root: workspace_root.to_owned(),
             origin_session_id: "ses-CSTDN0001".to_owned(),
             instruction: "Report the result.".to_owned(),
+            provider_id: None,
+            model_id: None,
             trigger: openbutler_daemon::state::schedules::ScheduleTrigger {
                 adapter: "interval".to_owned(),
                 options: json!({ "everySeconds": 3600 }),

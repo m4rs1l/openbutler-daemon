@@ -26,8 +26,6 @@ use crate::settings::{ProviderModelSpec, ProviderState, SettingsStore};
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogView {
-    pub default_provider: String,
-    pub default_model: String,
     pub providers: Vec<ResolvedProvider>,
 }
 
@@ -145,22 +143,17 @@ fn resolve(inner: &mut super::store::Inner, settings: &SettingsStore) -> Catalog
         .filter_map(|id| {
             let state = settings.providers.get(&id)?;
             let catalog = ensured_provider(inner, &id);
-            Some(resolve_provider(&id, state, catalog.as_ref(), settings))
+            Some(resolve_provider(&id, state, catalog.as_ref()))
         })
         .collect();
 
-    CatalogView {
-        default_provider: settings.default_provider.clone(),
-        default_model: settings.default_model.clone(),
-        providers,
-    }
+    CatalogView { providers }
 }
 
 fn resolve_provider(
     id: &str,
     state: &ProviderState,
     catalog: Option<&CatalogProvider>,
-    settings: &SettingsStore,
 ) -> ResolvedProvider {
     let mut registered: Vec<String> = state.models.clone().unwrap_or_default();
     if let Some(specs) = &state.model_specs {
@@ -170,13 +163,6 @@ fn resolve_provider(
             }
         }
     }
-    if settings.default_provider == id
-        && !settings.default_model.is_empty()
-        && !registered.contains(&settings.default_model)
-    {
-        registered.push(settings.default_model.clone());
-    }
-
     let models = registered
         .iter()
         .map(|model_id| {

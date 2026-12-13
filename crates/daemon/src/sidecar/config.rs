@@ -81,13 +81,15 @@ pub(super) fn stderr_suffix(detail: &Option<String>) -> String {
 
 /// The refusal a caller reads for a provider the door will not run: an
 /// empty name means nothing was chosen yet, a named one that this host
-/// cannot serve it - both point at the wizard. The door's own contract is
+/// cannot serve it. The door's own contract is
 /// the rule: name what happened, never the internal mechanism.
 pub(super) fn provider_error(provider: &str) -> String {
     if provider.is_empty() {
-        "No model is configured for this session yet - run the setup wizard to choose one."
+        "No model is configured for this session yet - add a provider and choose a model for this session."
             .to_owned()
     } else {
-        format!("This host cannot serve the `{provider}` provider - check the setup wizard.")
+        format!(
+            "This host cannot serve the `{provider}` provider - check the provider configuration."
+        )
     }
 }

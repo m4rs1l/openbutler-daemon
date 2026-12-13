@@ -4,8 +4,6 @@ pub const KNOWN_KEYS: [&str; 22] = [
     "providers",
     "mcpServers",
     "providerOrder",
-    "defaultProvider",
-    "defaultModel",
     "reasoning",
     "showReasoning",
     "theme",
@@ -28,6 +26,11 @@ pub const KNOWN_KEYS: [&str; 22] = [
     // known so a file written by an older build still loads, and the
     // next save drops it (the parser no longer reads it).
     "team",
+    // Removed from the product: there is no default provider or model.
+    // The keys stay known so files written by older builds still load;
+    // the parser no longer reads them and the next save drops them.
+    "defaultProvider",
+    "defaultModel",
     "custodian",
 ];
 

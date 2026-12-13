@@ -224,6 +224,8 @@ fn a_member_cannot_attach_a_schedule_session() {
             workspace_root: workspace.to_string_lossy().into_owned(),
             origin_session_id: String::new(),
             instruction: "Report the result.".to_owned(),
+            provider_id: None,
+            model_id: None,
             trigger: openbutler_daemon::state::schedules::ScheduleTrigger {
                 adapter: "interval".to_owned(),
                 options: json!({ "everySeconds": 3600 }),

@@ -285,7 +285,11 @@ fn prepare_firing(
     // bound to the schedule's own workspace (the source's
     // `getWorkspace(configuredRoot)` feeds exactly this session).
     if state::record_path(data_dir, &target).is_none() {
-        let mut record = crate::dispatch::session_write::create_draft(host, data_dir, "");
+        let pick = crate::dispatch::session_write::pair_pick(
+            schedule.provider_id.clone(),
+            schedule.model_id.clone(),
+        )?;
+        let mut record = crate::dispatch::session_write::create_draft(data_dir, "", pick);
         record.meta.id = target.clone();
         record.meta.workspace_root = Some(workspace_root.clone());
         state::save_session(data_dir, &record, true).map_err(|error| error.to_string())?;

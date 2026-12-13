@@ -81,12 +81,8 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
         }
     }
 
-    if let Some(value) = doc.get("defaultProvider").and_then(Value::as_str) {
-        settings.default_provider = value.to_owned();
-    }
-    if let Some(value) = doc.get("defaultModel").and_then(Value::as_str) {
-        settings.default_model = value.to_owned();
-    }
+    // Legacy `defaultProvider`/`defaultModel` keys are read-and-dropped:
+    // there is no default pair anymore, and old files must keep loading.
     if let Some(value) = doc.get("reasoning") {
         let Some(text) = value.as_str() else {
             return Err(SettingsError(

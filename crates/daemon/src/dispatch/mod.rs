@@ -77,6 +77,7 @@ const PRE_ATTACH: &[&str] = &[
     "executor.origins",
     "settings.reload",
     "settings.setup",
+    "settings.models",
     "settings.setup.review",
     "admin.backup",
     "admin.backup-list",
@@ -399,6 +400,7 @@ fn route(
         },
         "settings.setup.review" => settings::setup_review(request),
         "settings.setup" => settings::setup(host, data_dir, state, request),
+        "settings.models" => settings::models(host, data_dir, state, request),
         "settings.set-listen" => settings::listen(host, data_dir, state, request),
         "settings.set-agent-computer" => settings::agent_computer(host, data_dir, state, request),
         "settings.set-trusted-paths" => settings::trusted_paths(host, data_dir, state, request),
@@ -429,7 +431,7 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "config.report" => match config_report::report(host, data_dir) {
+        "config.report" => match config_report::report(host, data_dir, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },

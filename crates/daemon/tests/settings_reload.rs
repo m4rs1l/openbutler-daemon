@@ -57,12 +57,12 @@ fn reload_picks_up_an_outside_change() {
     state.trust_machine_identity();
     handle(&host, &dir, &mut state, &request("settings.reload"));
     assert_eq!(
-        host.settings().as_ref().unwrap().default_provider,
-        "",
+        host.settings().as_ref().unwrap().command_shell.as_deref(),
+        None,
         "the first load saw an empty machine"
     );
 
-    put(&dir, "settings.yaml", "defaultProvider: outside\n");
+    put(&dir, "settings.yaml", "commandShell: cmd\n");
     let response = handle(&host, &dir, &mut state, &request("settings.reload"));
 
     assert!(
@@ -73,8 +73,8 @@ fn reload_picks_up_an_outside_change() {
         "reload succeeds, got {response:?}"
     );
     assert_eq!(
-        host.settings().as_ref().unwrap().default_provider,
-        "outside"
+        host.settings().as_ref().unwrap().command_shell.as_deref(),
+        Some("cmd")
     );
 }
 
@@ -84,11 +84,11 @@ fn a_broken_store_fails_the_reload_and_keeps_the_previous_copy() {
     let host = Host::new();
     let mut state = DispatchState::new();
     state.trust_machine_identity();
-    put(&dir, "settings.yaml", "defaultProvider: healthy\n");
+    put(&dir, "settings.yaml", "commandShell: pwsh\n");
     handle(&host, &dir, &mut state, &request("settings.reload"));
     assert_eq!(
-        host.settings().as_ref().unwrap().default_provider,
-        "healthy"
+        host.settings().as_ref().unwrap().command_shell.as_deref(),
+        Some("pwsh")
     );
 
     put(&dir, "config.yaml", "providers: [not a mapping]\n");
@@ -102,8 +102,8 @@ fn a_broken_store_fails_the_reload_and_keeps_the_previous_copy() {
         "the refusal names the file's problem: {error}"
     );
     assert_eq!(
-        host.settings().as_ref().unwrap().default_provider,
-        "healthy",
+        host.settings().as_ref().unwrap().command_shell.as_deref(),
+        Some("pwsh"),
         "the live copy survives a failed reload untouched"
     );
 }

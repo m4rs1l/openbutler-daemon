@@ -233,6 +233,8 @@ pub fn schema_sql() -> String {
             workspace_root TEXT NOT NULL,
             origin_session_id TEXT NOT NULL,
             instruction TEXT NOT NULL,
+            provider_id TEXT,
+            model_id TEXT,
             trigger_json TEXT NOT NULL
         );
         CREATE TABLE IF NOT EXISTS openbutler_denials (

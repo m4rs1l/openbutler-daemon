@@ -32,7 +32,6 @@ impl TurnRunner {
             let choice = crate::default_model::resolve_role_model(
                 &loaded.store,
                 host.catalog().as_deref(),
-                &[],
                 role,
             );
             let model = match choice {
@@ -120,7 +119,6 @@ impl TurnRunner {
             let choice = crate::default_model::resolve_role_model(
                 &loaded.store,
                 host.catalog().as_deref(),
-                &[],
                 "review",
             );
             let model = match choice {

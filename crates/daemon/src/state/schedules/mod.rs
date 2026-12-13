@@ -29,6 +29,10 @@ pub struct ScheduleState {
     pub workspace_root: String,
     pub origin_session_id: String,
     pub instruction: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_id: Option<String>,
     pub trigger: ScheduleTrigger,
 }
 
@@ -51,6 +55,8 @@ pub(crate) struct ScheduleRow {
     pub(crate) workspace_root: String,
     pub(crate) origin_session_id: String,
     pub(crate) instruction: String,
+    pub(crate) provider_id: Option<String>,
+    pub(crate) model_id: Option<String>,
     pub(crate) trigger_json: String,
 }
 
@@ -71,13 +77,15 @@ pub enum ScheduleError {
 }
 
 /// The schedule record's closed key set (`parseScheduleState`).
-const SCHEDULE_KEYS: [&str; 7] = [
+const SCHEDULE_KEYS: [&str; 9] = [
     "id",
     "name",
     "enabled",
     "workspaceRoot",
     "originSessionId",
     "instruction",
+    "providerId",
+    "modelId",
     "trigger",
 ];
 
@@ -168,6 +176,8 @@ fn to_row(position: i64, schedule: &ScheduleState) -> Result<ScheduleRow, Schedu
         workspace_root: schedule.workspace_root.clone(),
         origin_session_id: schedule.origin_session_id.clone(),
         instruction: schedule.instruction.clone(),
+        provider_id: schedule.provider_id.clone(),
+        model_id: schedule.model_id.clone(),
         trigger_json,
     })
 }
@@ -189,6 +199,8 @@ fn from_row(row: ScheduleRow) -> Result<ScheduleState, ScheduleError> {
         workspace_root: row.workspace_root,
         origin_session_id: row.origin_session_id,
         instruction: row.instruction,
+        provider_id: row.provider_id,
+        model_id: row.model_id,
         trigger,
     })
 }
@@ -298,6 +310,28 @@ pub fn parse_schedule_state(raw: &serde_json::Value) -> Result<ScheduleState, Sc
             "Schedule trigger options must be a mapping under 16000 characters.",
         ));
     }
+    // The firing session's pair is the schedule's own explicit
+    // choice (both halves or neither) — never a default.
+    let pair_text = |key: &str, cap: usize| -> Result<Option<String>, ScheduleError> {
+        match record.get(key) {
+            None | Some(serde_json::Value::Null) => Ok(None),
+            Some(serde_json::Value::String(text))
+                if !text.trim().is_empty() && js_len(text) <= cap =>
+            {
+                Ok(Some(text.trim().to_owned()))
+            }
+            Some(_) => Err(refused(&format!(
+                "Schedule {key} must be a non-empty string under {cap} characters."
+            ))),
+        }
+    };
+    let provider_id = pair_text("providerId", 256)?;
+    let model_id = pair_text("modelId", 512)?;
+    if provider_id.is_some() != model_id.is_some() {
+        return Err(refused(
+            "Schedule providerId and modelId must be given together.",
+        ));
+    }
     Ok(ScheduleState {
         id: id.to_owned(),
         name: name.to_owned(),
@@ -305,6 +339,8 @@ pub fn parse_schedule_state(raw: &serde_json::Value) -> Result<ScheduleState, Sc
         workspace_root: workspace_root.to_owned(),
         origin_session_id,
         instruction: instruction.to_owned(),
+        provider_id,
+        model_id,
         trigger: ScheduleTrigger {
             adapter: adapter.to_owned(),
             options: serde_json::Value::Object(options.clone()),
