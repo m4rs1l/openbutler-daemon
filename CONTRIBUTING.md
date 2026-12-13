@@ -34,6 +34,38 @@ The release body is the `CHANGELOG.md` section for that version: run
 entries move under a version heading. A tag without that section fails the
 release instead of publishing an empty body.
 
+## Local setup
+
+Hooks (once per clone):
+
+```sh
+git config core.hooksPath .githooks
+```
+
+The pre-commit hook runs `rustfmt --check` on staged `.rs` files only,
+the commit-msg hook requires the DCO sign-off below (merge commits are
+exempt), and the pre-push hook refuses a `path` dependency on
+`openbutler-protocol`: the tracked tree must build from a clean clone.
+
+Tests use the native OS credential store by default. On a headless
+host without one, run the suite with the file backend (CI sets this in
+the workflows):
+
+```sh
+OPENBUTLER_KEYS_BACKEND=file cargo test
+```
+
+Developing against an unpublished protocol change: push the protocol
+commit and bump the `rev` pin in `Cargo.toml` (any pushed commit works;
+no release needed), or keep the checkout local with an untracked
+override:
+
+```toml
+# .cargo/config.toml (gitignored, never commit)
+[paths]
+openbutler-protocol = { path = "../openbutler-protocol" }
+```
+
 ## Sign-off: the Developer Certificate of Origin
 
 Every commit in this repository is created with `git commit -s`. The flag

@@ -1,0 +1,14 @@
+#!/bin/sh
+# The tracked Cargo.toml must resolve from a clean clone: a path
+# dependency on the sibling openbutler-protocol checkout breaks CI and
+# every other clone. Push the protocol commit and pin its git rev
+# instead, or use an untracked .cargo/config.toml paths override for
+# purely local development (see CONTRIBUTING.md, "Local setup").
+set -eu
+
+if grep -Eq 'openbutler-protocol[[:space:]]*=[[:space:]]*\{[^}]*path[[:space:]]*=' Cargo.toml; then
+    echo "pre-push: Cargo.toml uses a path dependency on openbutler-protocol." >&2
+    echo "Push the protocol commit and pin its git rev, or use an untracked" >&2
+    echo ".cargo/config.toml paths override for local development." >&2
+    exit 1
+fi

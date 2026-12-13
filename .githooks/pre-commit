@@ -1,0 +1,19 @@
+#!/bin/sh
+# rustfmt --check limited to staged .rs files: the staged version is
+# judged (git show :path), so unrelated working-tree edits elsewhere
+# never block this commit.
+set -eu
+
+staged=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs')
+[ -z "$staged" ] && exit 0
+
+for f in $staged; do
+    tmp=$(mktemp)
+    git show ":$f" > "$tmp"
+    if ! rustfmt --edition 2024 --check "$tmp" >/dev/null 2>&1; then
+        echo "pre-commit: $f (staged version) is not rustfmt-clean. Run: cargo fmt" >&2
+        rm -f "$tmp"
+        exit 1
+    fi
+    rm -f "$tmp"
+done
