@@ -443,3 +443,46 @@ fn the_pipe_session_line_names_the_signed_in_account() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// The count field is presence information too: a scoped caller
+/// reads only its own visible connections, in the list and in the
+/// `connectedClients` number alike.
+#[test]
+fn a_scoped_callers_connected_count_matches_its_visible_roster() {
+    let dir = temp_data_dir("status-scoped-count");
+    let host = Host::new();
+    // Two attachments belong to the member, one to somebody else.
+    for account in ["usr-MEMBER0001", "usr-MEMBER0001", "usr-OTHER00001"] {
+        let id = host.clients().register(quiet_sink(), Door::Tcp);
+        host.clients().identify_account(id, account);
+    }
+    let mut member = DispatchState::new();
+    member.set_remote(true);
+    member.set_user("usr-MEMBER0001");
+    member.set_role("member");
+    member.set_capabilities([
+        "catalog.read".to_owned(),
+        "notifications".to_owned(),
+        "self".to_owned(),
+        "sessions.read".to_owned(),
+        "sessions.write".to_owned(),
+        "status.read".to_owned(),
+    ]);
+    let request = DaemonRequest::new("t-1", "status");
+    let response = openbutler_daemon::dispatch::handle(&host, &dir, &mut member, &request);
+    let DaemonResponse::Success { result, .. } = response else {
+        panic!("status must answer for the member, got {response:?}");
+    };
+    let clients = result["clients"].as_array().expect("clients array");
+    assert_eq!(
+        clients.len(),
+        2,
+        "only the member's own connections: {clients:?}"
+    );
+    assert_eq!(
+        result["connectedClients"], 2,
+        "the count field matches the visible roster, never the host total"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

@@ -65,6 +65,12 @@ pub fn status(
                 })
             })
             .collect();
+        // The counter field is presence information too: a scoped
+        // caller reads its own visible count, never the host total
+        // the filtered roster above just declined to show.
+        if matches!(state.session_scope(), SessionScope::OwnedBy(_)) {
+            object.insert("connectedClients".to_owned(), json!(attachments.len()));
+        }
         object.insert("clients".to_owned(), json!(clients));
         if let Some(lines) = object
             .get_mut("lines")
