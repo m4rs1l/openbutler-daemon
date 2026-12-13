@@ -222,7 +222,7 @@ fn an_unknown_provider_is_refused_with_the_source_sentence() {
     ));
     assert_eq!(
         error,
-        "Unknown provider \"nope\". Configure it first with openbutler setup."
+        "Unknown provider \"nope\". Add it first with: openbutler providers add nope."
     );
 }
 

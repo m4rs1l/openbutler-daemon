@@ -18,7 +18,6 @@ use std::sync::Arc;
 use common::temp_data_dir;
 use openbutler_daemon::catalog::{CatalogStore, FetchFuture, Transport, write_catalog_snapshot};
 use openbutler_daemon::dispatch::{DispatchState, Host, handle};
-use openbutler_daemon::ledger::{LedgerWriter, StepUsageReport, UsageInput, UsageTokens};
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
 
@@ -92,37 +91,6 @@ fn host_over(dir: &Path) -> Host {
     let host = Host::new();
     host.reload_settings(dir).expect("settings load");
     host
-}
-
-/// One usage row for `provider/model` at `at_ms`, written through the
-/// ledger's own writer (the table is the contract).
-fn seed_usage(dir: &Path, provider: &str, model: &str, at_ms: i64) {
-    let mut ledger = LedgerWriter::open(dir).expect("ledger opens");
-    let usage = UsageInput {
-        session_id: "ses-111111111".to_owned(),
-        event_id: None,
-        run_kind: "chat",
-        workspace_root: None,
-        provider_id: provider.to_owned(),
-        model_id: model.to_owned(),
-        prices: None,
-        report: StepUsageReport {
-            started_at_ms: at_ms,
-            ended_at_ms: at_ms + 10,
-            attempt: 1,
-            status: "ok",
-            tokens: UsageTokens {
-                input_tokens: Some(10),
-                output_tokens: Some(5),
-                total_tokens: Some(15),
-                ..UsageTokens::default()
-            },
-            usage_raw: None,
-            provider_metadata: None,
-            response_id: None,
-        },
-    };
-    ledger.record_usage(&usage.row()).expect("usage writes");
 }
 
 #[test]
@@ -284,7 +252,10 @@ fn no_provider_is_the_source_refusal_pair() {
         report["readiness"]["hints"],
         json!(["Add a provider with: openbutler providers add <provider>"])
     );
-    assert!(report.get("default").is_none(), "there is no default anywhere");
+    assert!(
+        report.get("default").is_none(),
+        "there is no default anywhere"
+    );
 }
 
 #[test]
@@ -454,11 +425,19 @@ fn a_fresh_draft_starts_on_the_pair_it_was_opened_with() {
     let host = host_over(&dir);
     let mut state = common::signed_in_state();
     state.binding_key = Some("/ob/workspace".to_owned());
-    let mut request = DaemonRequest::new("r2", "session.new").with("bindingKey", json!("/ob/workspace"));
-    request.payload.insert("providerId".to_owned(), json!("mock"));
-    request.payload.insert("modelId".to_owned(), json!("remembered"));
+    let mut request =
+        DaemonRequest::new("r2", "session.new").with("bindingKey", json!("/ob/workspace"));
+    request
+        .payload
+        .insert("providerId".to_owned(), json!("mock"));
+    request
+        .payload
+        .insert("modelId".to_owned(), json!("remembered"));
     let response = handle(&host, &dir, &mut state, &request);
-    assert!(matches!(response, DaemonResponse::Success { .. }), "{response:?}");
+    assert!(
+        matches!(response, DaemonResponse::Success { .. }),
+        "{response:?}"
+    );
 
     let id = state
         .current_session()

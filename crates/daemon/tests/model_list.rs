@@ -161,7 +161,7 @@ fn a_machine_without_providers_is_told_to_configure_one() {
     let reply = answer(call(&host, &dir, json!({})));
     assert_eq!(
         texts(&reply),
-        vec!["Configure a provider first: openbutler setup".to_owned()]
+        vec!["Configure a provider first: openbutler providers add <provider>".to_owned()]
     );
     assert_eq!(reply["total"], 0);
 }

@@ -1,6 +1,6 @@
-//! `settings.setup` — the wizard's atomic write: refusal wording, the
+//! `settings.setup` — the atomic provider save: refusal wording, the
 //! split-document contract (keys never touch `settings.yaml`), the
-//! `withProviderFields` merge, and the defaults.
+//! `withProviderFields` merge, removals, and keyless upserts.
 //!
 //! A new contract rather than a port (the source wrote the files from the
 //! CLI), so the pins are the payload validation and the pair save.
@@ -22,7 +22,7 @@ const KEY: &str = "sk-fixture-do-not-leak-0123456789";
 const URL: &str = "http://127.0.0.1:9999/v1";
 
 /// One setup call on a fresh host: every run reloads from disk, the way
-/// two wizard invocations would.
+/// two separate saves would.
 fn setup(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
@@ -91,16 +91,18 @@ fn entries_must_be_mappings_with_id_and_keys() {
             "e4",
             json!({ "providers": [{ "id": "mock", "keys": "k" }] })
         ),
-        "providers[0].keys must be a non-empty array of at most 16 strings under 4096 bytes each."
+        "providers[0].keys must be an array of at most 16 strings under 4096 bytes each."
     );
-    assert_eq!(
-        refusal(
+    // An empty key list is a keyless upsert, not a refusal: the
+    // provider's existing credentials stay untouched.
+    assert!(matches!(
+        setup(
             &dir,
             "e5",
             json!({ "providers": [{ "id": "mock", "keys": [] }] })
         ),
-        "providers[0].keys must be a non-empty array of at most 16 strings under 4096 bytes each."
-    );
+        DaemonResponse::Success { .. }
+    ));
     assert_eq!(
         refusal(
             &dir,
@@ -132,17 +134,19 @@ fn bounded_fields_refuse_by_name() {
         ),
         "providers[0].npm must be a string under 256 bytes."
     );
+    // The legacy default keys are ignored now, so both payloads are
+    // simply empty saves — refused by the empty-call rule.
     assert_eq!(
         refusal(
             &dir,
             "b3",
             json!({ "providers": [], "defaultProvider": "" })
         ),
-        "defaultProvider must be a non-empty string under 256 bytes."
+        "settings.setup providers must be an array of at most 32 entries."
     );
     assert_eq!(
         refusal(&dir, "b4", json!({ "providers": [], "defaultModel": 7 })),
-        "defaultModel must be a non-empty string under 256 bytes."
+        "settings.setup providers must be an array of at most 32 entries."
     );
 }
 
@@ -316,7 +320,7 @@ fn a_repeated_key_is_stored_once() {
     );
 }
 
-/// One review call: the screen the wizard shows before the save.
+/// One review call: the screen shown before the save.
 fn review(dir: &Path, id: &str, payload: Value) -> DaemonResponse {
     let host = Host::new();
     let mut state = dispatch::DispatchState::new();
@@ -359,10 +363,9 @@ fn review_composes_the_screen_and_writes_nothing() {
         vec![
             String::new(),
             bar,
-            "  \u{b7} on mock * \u{2014} 1 key".to_owned(),
+            "  \u{b7} on mock \u{2014} 1 key".to_owned(),
             "  \u{b7} on acme \u{2014} 2 keys".to_owned(),
             String::new(),
-            "  Default model          mock / mock/model-a".to_owned(),
         ]
     );
     // A review is a question, not a write: neither document appears.
@@ -374,9 +377,9 @@ fn review_composes_the_screen_and_writes_nothing() {
 fn review_answers_the_empty_set() {
     let dir = temp_data_dir("setup-review-empty");
     let rendered = lines(review(&dir, "r2", json!({ "providers": [] })));
-    assert_eq!(
-        rendered.last().expect("a last line"),
-        "  Default model          (none)"
+    assert!(
+        !rendered.iter().any(|line| line.contains("Default model")),
+        "no default row anywhere: {rendered:?}"
     );
     assert!(rendered.contains(&"  \u{b7} no provider configured".to_owned()));
 }
@@ -411,7 +414,7 @@ fn a_repeated_provider_id_is_refused() {
 }
 
 /// The credential invariant now follows the account: a signed-in remote
-/// session writes the same secret store the local wizard writes, through the
+/// session writes the same secret store a local save writes, through the
 /// same action and the same parser.
 #[test]
 fn a_signed_in_remote_session_may_write_credentials_through_setup() {

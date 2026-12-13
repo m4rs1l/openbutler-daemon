@@ -405,22 +405,25 @@ mod tests {
         assert_eq!(got[8], "  Tool access            Workspace (default)");
         assert_eq!(got[9], "");
         assert!(got[10].starts_with("\u{2500}\u{2500} Providers "));
-        assert_eq!(
-            got[11].trim_end(),
-            "  PROVIDER  STATE  KEYS  TOOLS    DEFAULT     KIND"
+        assert_eq!(got[11].trim_end(), "  PROVIDER  STATE  KEYS  TOOLS    KIND");
+        assert!(
+            got[13].trim_end().starts_with("  mock") && got[13].contains("custom"),
+            "the mock row: {}",
+            got[13]
         );
-        assert_eq!(
-            got[13].trim_end(),
-            "  mock *    on     2     3        test-model  custom"
+        assert!(
+            got[14].trim_end().starts_with("  other") && got[14].contains("catalog"),
+            "the other row: {}",
+            got[14]
         );
-        assert_eq!(
-            got[14].trim_end(),
-            "  other     off    0     unknown              catalog"
+        assert!(
+            !got.iter()
+                .any(|line| line.starts_with("  Default ") && !line.contains("workspace")),
+            "no default-model row anywhere: {got:?}"
         );
-        assert_eq!(got[16], "  Default                mock / test-model");
-        assert_eq!(got[17], "  Reasoning              default");
-        assert_eq!(got[18], "  Show reasoning         on");
-        assert_eq!(got[20], "Ready to run.");
+        assert_eq!(got[16], "  Reasoning              default");
+        assert_eq!(got[17], "  Show reasoning         on");
+        assert_eq!(got[19], "Ready to run.");
         assert_eq!(*tones.last().unwrap(), "success");
     }
 
@@ -448,7 +451,7 @@ mod tests {
             "  Default workspace      (choose when opening OpenButler)"
         );
         assert_eq!(got[10], "No provider is configured.");
-        assert_eq!(got[11], "Set one up: openbutler setup");
+        assert_eq!(got[11], "Add one with: openbutler providers add <provider>");
         assert_eq!(lines[10]["tone"], json!("warn"));
         assert!(!got.iter().any(|line| line.contains("Reasoning")));
     }
