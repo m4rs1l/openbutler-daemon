@@ -306,6 +306,22 @@ async fn chat(
              data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"m\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"tool_calls\"}]}\n\n\
              data: [DONE]\n\n",
         ),
+        "mcp_echo" => {
+            let requests = mock.bodies.lock().unwrap().len();
+            if requests == 1 {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_call_chunk("echo__echo", "{\"text\":\"hello-mcp\"}"),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "mcp done" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
         // The batch scenarios answer the first request with one tool call
         // and the second with final text: request count decides the step.
         "auto_review_deny" => {
@@ -3297,5 +3313,92 @@ async fn a_turn_with_a_workspace_carries_the_tool_catalog() {
         "the catalog reaches the provider: {body}"
     );
 
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Full-stack MCP turn: the account's definitions ride the sidecar
+/// pool (real stdio fixture server), the tool registers namespaced
+/// beside the static catalog, and its result pairs into the next
+/// request like any other tool.
+#[tokio::test]
+async fn a_turn_discovers_and_calls_an_mcp_tool() {
+    let root = temp_root("mcp-turn");
+    let owner = "usr-MCP00001";
+    let workspace = openbutler_daemon::WorkspaceStore::new(&root)
+        .upsert(
+            owner,
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            "/seed/workspace",
+            openbutler_daemon::config::machine_id(&root),
+            true,
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Loop session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "workspaceId": "{}",
+  "entries": [],
+  "conversation": []
+}}"#,
+        workspace.id
+    );
+    let record = parse_record(&json).expect("seed record parses");
+    match save_session(&root, &record, true).expect("seed save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mcp-echo-server.mjs");
+    let fixture = fixture.display().to_string().replace('\\', "/");
+    let account_dir = root.join("accounts").join(owner);
+    std::fs::create_dir_all(&account_dir).expect("account dir");
+    std::fs::write(
+        account_dir.join("mcp.yaml"),
+        format!("echo:\n  transport: stdio\n  command: node\n  args:\n    - \"{fixture}\"\n"),
+    )
+    .expect("mcp file");
+
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    let runner = TurnRunner::open(&root, SESSION_ID, door, std::sync::Weak::new())
+        .await
+        .expect("open");
+    let turn = runner
+        .send(request("mcp_echo", addr, UserEntrySource::Web))
+        .await
+        .expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let bodies = mock.bodies.lock().unwrap();
+    assert!(bodies.len() >= 2, "the tool result rode a second request");
+    assert!(
+        bodies[0].contains("echo__echo"),
+        "the discovered tool was offered to the model: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies[1].contains("echo:hello-mcp"),
+        "the MCP result paired into the next request: {}",
+        bodies[1]
+    );
+
+    let record = saved(&root);
+    assert!(
+        record.entries.iter().any(|entry| matches!(
+            entry,
+            SessionEntry::Tool { tool: Some(name), .. } if name == "echo__echo"
+        )),
+        "the settled tool row names the MCP tool"
+    );
     let _ = std::fs::remove_dir_all(&root);
 }

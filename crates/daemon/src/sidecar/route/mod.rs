@@ -86,6 +86,9 @@ pub(crate) fn event_id(event: &SidecarEvent) -> Option<&str> {
         | SidecarEvent::Usage { id, .. }
         | SidecarEvent::Finish { id, .. }
         | SidecarEvent::Error { id, .. } => Some(id),
+        SidecarEvent::McpTools { request_id, .. } | SidecarEvent::McpResult { request_id, .. } => {
+            Some(request_id)
+        }
     }
 }
 
@@ -101,6 +104,23 @@ impl SidecarDoor {
         let Some(id) = event_id(&event).map(str::to_owned) else {
             return;
         };
+        // MCP request/response traffic rides the same door but no call
+        // route: complete the waiter by request id before call routing.
+        {
+            let pending = self.inner.mcp_pending.lock().await.remove(&id);
+            if let Some(sender) = pending {
+                let mapped = match &event {
+                    SidecarEvent::Error { kind, message, .. } => Err(DoorError::Io(
+                        message
+                            .clone()
+                            .unwrap_or_else(|| format!("sidecar MCP error ({kind:?})")),
+                    )),
+                    _ => Ok(event),
+                };
+                let _ = sender.send(mapped);
+                return;
+            }
+        }
         let (tx, control) = {
             let routes = self.inner.routes.lock().await;
             let Some(route) = routes.get(id.as_str()) else {
@@ -162,6 +182,15 @@ impl SidecarDoor {
     /// Fail every live call — process death and protocol violations both
     /// end the door for everyone.
     pub(crate) async fn fail_all(&self, error: DoorError) {
+        // MCP waiters are not call routes: fail them with the same
+        // terminal error so no mcp.list/mcp.call hangs on a dead child.
+        let mcp_waiters: Vec<tokio::sync::oneshot::Sender<Result<SidecarEvent, DoorError>>> = {
+            let mut guard = self.inner.mcp_pending.lock().await;
+            guard.drain().map(|(_, sender)| sender).collect()
+        };
+        for sender in mcp_waiters {
+            let _ = sender.send(Err(error.clone()));
+        }
         let routes: Vec<Route> = {
             let mut guard = self.inner.routes.lock().await;
             guard.drain().map(|(_, route)| route).collect()

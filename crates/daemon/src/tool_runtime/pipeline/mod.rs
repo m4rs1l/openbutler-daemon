@@ -13,6 +13,7 @@ pub mod assess;
 pub mod assess_routed;
 pub mod run;
 
+use std::borrow::Cow;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
@@ -74,6 +75,29 @@ pub trait AskPort: Send + Sync + std::fmt::Debug {
 
 /// Everything a tool needs, owned by the host: the validated input (the
 /// timeout field already removed), the policy in force, and the paths.
+/// One MCP tool's call state: the door, the account's resolved
+/// definitions and which server tool this call targets. Definitions
+/// carry resolved env/header values, so the Debug impl never prints
+/// them.
+pub struct McpCallContext {
+    pub door: crate::sidecar::SidecarDoor,
+    pub account_key: String,
+    pub servers: Arc<Vec<openbutler_protocol::sidecar::McpServerDef>>,
+    pub server_id: String,
+    pub tool_name: String,
+}
+
+impl std::fmt::Debug for McpCallContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("McpCallContext")
+            .field("account_key", &self.account_key)
+            .field("server_id", &self.server_id)
+            .field("tool_name", &self.tool_name)
+            .finish_non_exhaustive()
+    }
+}
+
 #[derive(Debug, Clone)]
 /// What one tool call runs with: ids, arguments, timeout and the
 /// approval decision — assembled before the gate, never after.
@@ -127,6 +151,9 @@ pub struct ToolCallContext {
     /// blocks (a command) reads it and unwinds instead of waiting out its
     /// own timeout. `None` for callers with no owner who could stop it.
     pub stop: Option<Arc<AtomicBool>>,
+    /// The MCP call state when this call named a registered MCP
+    /// tool; `None` for every workspace tool.
+    pub mcp: Option<Arc<McpCallContext>>,
 }
 
 impl ToolCallContext {
@@ -197,6 +224,7 @@ impl ToolCallContext {
             native_boundary: crate::sandbox::native::NativeSandbox::detect().has_boundary(),
             command_shell,
             ask,
+            mcp: None,
             stop: None,
         })
     }
@@ -218,6 +246,12 @@ impl ToolCallContext {
     /// The signed-in owner's account for this call: the container
     /// backend resolves that account's own sandbox from it. Local calls
     /// without an owner keep the empty default from `new`.
+    /// Attaches the MCP call state for a registered MCP tool call.
+    pub fn with_mcp(mut self, mcp: Arc<McpCallContext>) -> Self {
+        self.mcp = Some(mcp);
+        self
+    }
+
     pub fn with_account(mut self, account_id: impl Into<String>) -> Self {
         self.account_id = account_id.into();
         self
@@ -289,8 +323,8 @@ pub fn tool_timeout_seconds(value: Option<&Value>) -> Result<u64, String> {
 /// One registered tool: identity, input schema, effect declaration,
 /// and the executor. Values, not services — the registry holds these.
 pub struct ToolDefinition {
-    pub provider_id: &'static str,
-    pub name: &'static str,
+    pub provider_id: Cow<'static, str>,
+    pub name: Cow<'static, str>,
     pub description: String,
     pub parameters: Value,
     /// The effect declaration as its exact wire string (the registry's

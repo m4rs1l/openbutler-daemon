@@ -126,8 +126,8 @@ fn the_whitelist_skips_only_the_outside_prompt() {
 
     // The real shell scope hook, the way the catalog wires it.
     let definition = ToolDefinition {
-        provider_id: "test",
-        name: "execute_command",
+        provider_id: "test".into(),
+        name: "execute_command".into(),
         description: String::new(),
         parameters: serde_json::json!({}),
         effect_json: "{}",
@@ -228,8 +228,8 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
     std::fs::write(&trusted_file, "trusted").unwrap();
 
     let definition = ToolDefinition {
-        provider_id: "test",
-        name: "file_read",
+        provider_id: "test".into(),
+        name: "file_read".into(),
         description: String::new(),
         parameters: serde_json::json!({}),
         effect_json: "{}",

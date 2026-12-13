@@ -330,6 +330,64 @@ fn remove(
     }))
 }
 
+/// The account's definitions with env/header values resolved from
+/// the host's environment (definitions store names only; a missing
+/// variable is omitted with a log line, never an empty secret).
+pub fn resolved_definitions(
+    data_dir: &Path,
+    account_id: &str,
+) -> Result<Vec<openbutler_protocol::sidecar::McpServerDef>, String> {
+    let servers = load_account_mcp(data_dir, account_id)?;
+    Ok(servers
+        .into_iter()
+        .map(|(id, server)| match server {
+            McpServerState::Stdio {
+                command,
+                args,
+                env,
+                cwd,
+            } => openbutler_protocol::sidecar::McpServerDef {
+                id,
+                transport: "stdio".to_owned(),
+                command: Some(command),
+                args,
+                env: resolve_refs(&env),
+                cwd,
+                url: None,
+                headers: BTreeMap::new(),
+            },
+            McpServerState::Http {
+                transport,
+                url,
+                headers,
+            } => openbutler_protocol::sidecar::McpServerDef {
+                id,
+                transport: transport.to_owned(),
+                command: None,
+                args: Vec::new(),
+                env: BTreeMap::new(),
+                cwd: None,
+                url: Some(url),
+                headers: resolve_refs(&headers),
+            },
+        })
+        .collect())
+}
+
+fn resolve_refs(refs: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+    refs.iter()
+        .filter_map(|(name, variable)| match std::env::var(variable) {
+            Ok(value) => Some((name.clone(), value)),
+            Err(_) => {
+                eprintln!(
+                    "openbutlerd: MCP environment variable {variable} is not set; omitting {name}"
+                );
+                None
+            }
+        })
+        .collect()
+}
+
 /// One-time migration of the legacy global `mcpServers` set (the shape
 /// settings.yaml carried before definitions became per-account):
 /// valid entries move to the single admin account's file when there

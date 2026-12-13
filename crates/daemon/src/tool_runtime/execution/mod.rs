@@ -12,6 +12,7 @@ use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture}
 
 pub mod container;
 pub mod local;
+pub mod mcp;
 pub mod remote;
 pub use container::ContainerBackend;
 pub use local::LocalBackend;
@@ -336,8 +337,8 @@ mod tests {
 
     fn shell_definition() -> crate::tool_runtime::pipeline::ToolDefinition {
         crate::tool_runtime::pipeline::ToolDefinition {
-            provider_id: "test",
-            name: "execute_command",
+            provider_id: "test".into(),
+            name: "execute_command".into(),
             description: String::new(),
             parameters: serde_json::json!({}),
             effect_json: "{}",
@@ -373,7 +374,7 @@ mod tests {
         };
         let backend = ContainerBackend::new("alice", std::sync::Arc::new(fake));
         let definition = crate::tool_runtime::pipeline::ToolDefinition {
-            name: "file_read",
+            name: "file_read".into(),
             ..shell_definition()
         };
         let result = backend

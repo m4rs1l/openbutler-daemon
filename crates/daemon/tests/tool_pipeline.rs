@@ -49,8 +49,8 @@ fn unknown_scope(_context: &ToolCallContext) -> WorkspaceScope {
 /// sequence; definitions carry function pointers, so helpers never capture.
 fn echo_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "execute_command",
+        provider_id: "host".into(),
+        name: "execute_command".into(),
         description: "echo stand-in".to_owned(),
         parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
@@ -287,7 +287,7 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
 
     // Other tools keep the scope-only answer without a boundary.
     let mut other = echo_tool();
-    other.name = "file_read";
+    other.name = "file_read".into();
     let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
     assert_eq!(assess(&other, &ctx), GateDecision::AutoApproved);
 

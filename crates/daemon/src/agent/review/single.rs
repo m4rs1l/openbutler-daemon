@@ -55,7 +55,7 @@ impl TurnRunner {
                     serde_json::from_str(definition.effect_json).unwrap_or(Value::Null);
                 crate::auto_review::reviewer::call_entry(
                     position,
-                    definition.name,
+                    &definition.name,
                     &context.input,
                     &effect,
                     &context.workspace_root.display().to_string(),
@@ -136,7 +136,7 @@ impl TurnRunner {
         let transcript = crate::auto_review::reviewer::transcript(&state.record.conversation);
         let gap = transcript["dropped"].as_u64().unwrap_or(0) > 0;
         let document = crate::auto_review::reviewer::document(
-            definition.name,
+            &definition.name,
             &context.input,
             &effect,
             &context.workspace_root.display().to_string(),

@@ -36,8 +36,8 @@ fn unreachable_scope(_context: &ToolCallContext) -> WorkspaceScope {
 
 fn echo_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "execute_command",
+        provider_id: "host".into(),
+        name: "execute_command".into(),
         description: "echo stand-in".to_owned(),
         parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,

@@ -36,8 +36,8 @@ pub fn create_file_edit_tool(workspace_root: &Path) -> ToolDefinition {
         workspace_root.display()
     );
     ToolDefinition {
-        provider_id: "host",
-        name: "file_edit",
+        provider_id: "host".into(),
+        name: "file_edit".into(),
         description,
         parameters: json!({
             "type": "object",

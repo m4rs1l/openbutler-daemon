@@ -530,3 +530,48 @@ fn the_provider_refusal_reads_as_an_action_not_a_mechanism() {
         "This host cannot serve the `mock` provider - check the provider configuration."
     );
 }
+
+/// MCP discovery and calls ride the same door as request/response
+/// traffic: the daemon registers a waiter, the sidecar answers by
+/// request id, and neither disturbs call admission.
+#[tokio::test]
+async fn mcp_list_and_call_round_trip_through_the_door() {
+    let (door, _) = spawn("ok").await.expect("healthy handshake");
+    let servers = vec![openbutler_protocol::sidecar::McpServerDef {
+        id: "echo".to_owned(),
+        transport: "stdio".to_owned(),
+        command: Some("node".to_owned()),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: None,
+        url: None,
+        headers: Default::default(),
+    }];
+
+    let listed = door
+        .mcp_list("usr-1", servers.clone())
+        .await
+        .expect("mcp list");
+    assert_eq!(listed.len(), 1);
+    assert_eq!(listed[0].id, "echo");
+    assert_eq!(listed[0].tools[0].name, "echo");
+    assert!(listed[0].error.is_none());
+
+    let result = door
+        .mcp_call(
+            "usr-1",
+            servers,
+            "echo",
+            "echo",
+            serde_json::json!({ "text": "hi" }),
+            Duration::from_secs(5),
+        )
+        .await
+        .expect("mcp call");
+    assert!(
+        result.to_string().contains("echo:hi"),
+        "the fixture echo came back: {result}"
+    );
+
+    door.shutdown().await;
+}

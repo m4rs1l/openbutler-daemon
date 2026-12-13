@@ -46,8 +46,8 @@ pub fn create_execute_command_tool(
         workspace_root.display()
     );
     ToolDefinition {
-        provider_id: "host",
-        name: "execute_command",
+        provider_id: "host".into(),
+        name: "execute_command".into(),
         description,
         parameters: json!({
             "type": "object",
@@ -107,8 +107,8 @@ pub fn create_execute_command_tool(
 /// ports as a workspace scope — the gate never blocks it in any mode.
 pub fn create_question_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "question",
+        provider_id: "host".into(),
+        name: "question".into(),
         description: "Ask the user one direct question during a run and wait for their answer. Provide short options when you can enumerate the likely answers; the user can still reply in their own words. Use it for a blocking choice or a missing detail you cannot discover with tools or safe defaults — not for progress updates or rhetorical questions. If no interactive user is attached, ask in your final reply; a worker reports it to its parent with parent_message or its final report. Preserve the blocker rather than guessing. Continue independent work while awaiting a required answer; silence is not approval.".to_owned(),
         parameters: json!({
             "type": "object",
@@ -300,7 +300,7 @@ pub fn sidecar_tool(definition: &ToolDefinition) -> Result<SidecarTool, String> 
         definition.description, definition.provider_id, definition.name, definition.effect_json
     );
     Ok(SidecarTool {
-        name: definition.name.to_owned(),
+        name: definition.name.to_string(),
         description: Some(description),
         parameters,
     })

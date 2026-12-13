@@ -26,6 +26,18 @@ use crate::tool_runtime::pipeline::{
     stop_result, stopped_result,
 };
 
+/// The MCP tools one turn discovered: definitions by registered
+/// name, and the call state each name executes with.
+#[derive(Default)]
+pub(crate) struct McpTurnTools {
+    pub definitions:
+        std::collections::HashMap<String, crate::tool_runtime::pipeline::ToolDefinition>,
+    pub contexts: std::collections::HashMap<
+        String,
+        std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
+    >,
+}
+
 /// What one executed batch leaves behind for the turn loop's
 /// post-batch decisions.
 pub(crate) struct ExecutedBatch {
@@ -40,6 +52,52 @@ impl TurnRunner {
     /// per-call gating and approval, the run, and the recorded pair
     /// for every call — denial included, so the next request is valid
     /// whatever happened.
+    /// Discovers one account's MCP tools through the sidecar pool
+    /// and registers them for this turn. No definitions, no answer
+    /// or a dead sidecar all mean an empty registration — the static
+    /// catalog is unaffected, and every failure is logged loudly
+    /// instead of silently dropping the account's tools.
+    pub(crate) async fn register_mcp_tools(
+        &self,
+        account_id: &str,
+    ) -> Vec<(
+        crate::tool_runtime::execution::mcp::RegisteredMcpTool,
+        std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
+    )> {
+        let servers = match crate::settings::mcp::resolved_definitions(&self.data_root, account_id)
+        {
+            Ok(servers) => servers,
+            Err(error) => {
+                eprintln!("openbutlerd: MCP definitions for {account_id} unreadable: {error}");
+                return Vec::new();
+            }
+        };
+        if servers.is_empty() {
+            return Vec::new();
+        }
+        let servers = std::sync::Arc::new(servers);
+        let listed = match self.door.mcp_list(account_id, (*servers).clone()).await {
+            Ok(listed) => listed,
+            Err(error) => {
+                eprintln!("openbutlerd: MCP discovery failed for {account_id}: {error}");
+                return Vec::new();
+            }
+        };
+        crate::tool_runtime::execution::mcp::register(listed)
+            .into_iter()
+            .map(|registered| {
+                let call = std::sync::Arc::new(crate::tool_runtime::pipeline::McpCallContext {
+                    door: self.door.clone(),
+                    account_key: account_id.to_owned(),
+                    servers: std::sync::Arc::clone(&servers),
+                    server_id: registered.server_id.clone(),
+                    tool_name: registered.tool_name.clone(),
+                });
+                (registered, call)
+            })
+            .collect()
+    }
+
     pub(crate) async fn execute_calls(
         &self,
         request: &TurnRequest,
@@ -47,6 +105,7 @@ impl TurnRunner {
         turn_id: &str,
         tool_workspace: &Path,
         calls: &[CollectedCall],
+        mcp: &McpTurnTools,
     ) -> ExecutedBatch {
         let (mut ledger, mut ledger_error) = match LedgerWriter::open(&self.data_root) {
             Ok(writer) => (Some(writer), None),
@@ -82,7 +141,9 @@ impl TurnRunner {
                 &tool_call.name,
                 tool_workspace,
                 request.command_shell.as_deref(),
-            ) {
+            )
+            .or_else(|| mcp.definitions.get(&tool_call.name).cloned())
+            {
                 match self.workspace_binding() {
                     // A bound session whose record cannot be read fails
                     // closed: refuse before the proposal instead of
@@ -116,6 +177,13 @@ impl TurnRunner {
                                         &self.data_root,
                                         &owner,
                                     ));
+                                // An MCP tool carries its call state (door,
+                                // resolved definitions, server, tool); every
+                                // workspace tool runs with none.
+                                let context = match mcp.contexts.get(&tool_call.name) {
+                                    Some(mcp) => context.with_mcp(std::sync::Arc::clone(mcp)),
+                                    None => context,
+                                };
                                 // The machine this workspace lives on: the
                                 // router picks local versus remote from it,
                                 // and only on the record's locality fact.
@@ -223,7 +291,7 @@ impl TurnRunner {
                                                 // falls through to the owner - never to a silent allow.
                                                 let fingerprint =
                                                     crate::auto_review::approvals::fingerprint(
-                                                        definition.name,
+                                                        &definition.name,
                                                         &context.input,
                                                         &context
                                                             .workspace_root
@@ -276,7 +344,7 @@ impl TurnRunner {
                                                     &self.data_root,
                                                     crate::auto_review::approvals::Denial {
                                                         fingerprint: fingerprint.clone(),
-                                                        tool: definition.name.to_owned(),
+                                                        tool: definition.name.to_string(),
                                                         input_preview,
                                                         workspace: context
                                                             .workspace_root

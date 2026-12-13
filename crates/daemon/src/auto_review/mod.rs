@@ -55,7 +55,7 @@ pub fn gate_scoped(
         WorkspaceScope::State => GateDecision::Refused {
             message: crate::self_protected::REFUSAL.to_owned(),
         },
-        WorkspaceScope::Workspace => match policy::judge(definition.name, &context.input) {
+        WorkspaceScope::Workspace => match policy::judge(&definition.name, &context.input) {
             policy::Judgement::Proven => GateDecision::AutoApproved,
             // `manual-review` is the source's own reason for "a scope that
             // neither auto-approves nor classifies" (registry L349); it fits
@@ -106,8 +106,8 @@ mod tests {
             WorkspaceScope::State => state,
         };
         ToolDefinition {
-            provider_id: "openbutler",
-            name: "execute_command",
+            provider_id: "openbutler".into(),
+            name: "execute_command".into(),
             description: String::new(),
             parameters: json!({}),
             effect_json: "{}",
@@ -136,6 +136,7 @@ mod tests {
             command_shell: None,
             ask: None,
             stop: None,
+            mcp: None,
         }
     }
 

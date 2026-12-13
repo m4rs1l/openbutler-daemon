@@ -26,8 +26,8 @@ pub const MAX_SESSION_READ_RESULT_CHARS: usize = 64_000;
 
 pub fn create_session_read_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "session_read",
+        provider_id: "host".into(),
+        name: "session_read".into(),
         description: "Read a bounded window of a saved OpenButler session transcript. session \
                       accepts a full session id or a unique prefix of at least four characters; \
                       ambiguous prefixes are reported with candidates. Windows are 1-based over \

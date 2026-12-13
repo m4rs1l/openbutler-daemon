@@ -53,8 +53,8 @@ pub fn create_file_read_tool(workspace_root: &Path) -> ToolDefinition {
         workspace_root.display()
     );
     ToolDefinition {
-        provider_id: "host",
-        name: "file_read",
+        provider_id: "host".into(),
+        name: "file_read".into(),
         description,
         parameters: json!({
             "type": "object",

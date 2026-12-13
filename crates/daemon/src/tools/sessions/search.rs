@@ -7,8 +7,8 @@ use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture}
 
 pub fn create_session_search_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "session_search",
+        provider_id: "host".into(),
+        name: "session_search".into(),
         description: r#"Search saved session transcripts on this machine. Each match reports the session id, a 1-based entry number (the same numbering session_read uses), the kind, a snippet around the match, and the tier that produced it.
 
 Pass two to four distinctive keywords, not a sentence. Give the root without endings ("install", not "installing"): matching is prefix-based, so a root also finds longer words while a suffixed word finds only itself. Skip filler words (the, did, how, what): they match almost everywhere, and very common keywords are dropped automatically - the result says which keywords were actually searched. A keyword that never appears cannot match, so when results are thin or wrong, read the snippets and search again with a word you saw there, a synonym, or the same word in the other language (these transcripts may be multilingual).

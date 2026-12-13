@@ -109,6 +109,28 @@ impl TurnRunner {
         } else {
             Vec::new()
         };
+        // MCP tools for this turn's account, discovered through the
+        // sidecar pool beside the static catalog. No account (machine
+        // session) or no definitions means no MCP tools — never a
+        // guessed fallback set.
+        let mut mcp_tools = super::execution::McpTurnTools::default();
+        if let Ok((_, owner, _, _)) = self.workspace_binding()
+            && !owner.is_empty()
+        {
+            for (registered, call_context) in self.register_mcp_tools(&owner).await {
+                call.tools.push(openbutler_protocol::sidecar::SidecarTool {
+                    name: registered.namespaced.clone(),
+                    description: Some(registered.sidecar_description.clone()),
+                    parameters: registered.definition.parameters.clone(),
+                });
+                mcp_tools
+                    .contexts
+                    .insert(registered.namespaced.clone(), call_context);
+                mcp_tools
+                    .definitions
+                    .insert(registered.namespaced.clone(), registered.definition);
+            }
+        }
         // One ledger row per model request (legacy `onStepUsage`): the
         // writer opens once per turn; a database that will not open means
         // no rows — the source's absent sink (`if (!sink) return`).
@@ -218,6 +240,7 @@ impl TurnRunner {
                     &turn_id,
                     &tool_workspace,
                     &drained.calls,
+                    &mcp_tools,
                 )
                 .await;
             let stopped = executed.stopped;

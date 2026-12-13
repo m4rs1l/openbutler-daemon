@@ -261,6 +261,8 @@ impl TurnRunner {
                         SidecarEvent::Ready { .. } => {}
                         // A chat step never answers with a structured object;
                         // the review calls read theirs on their own path.
+                        // MCP request/response events never ride a call stream.
+                        SidecarEvent::McpTools { .. } | SidecarEvent::McpResult { .. } => {}
                         SidecarEvent::Object { .. } => {}
                     },
                     Some(Err(DoorError::Cancelled)) => {

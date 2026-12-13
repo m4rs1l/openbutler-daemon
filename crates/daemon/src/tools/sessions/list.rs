@@ -11,8 +11,8 @@ const DEFAULT_SESSION_LIST_LIMIT: i64 = 20;
 
 pub fn create_session_list_tool() -> ToolDefinition {
     ToolDefinition {
-        provider_id: "host",
-        name: "session_list",
+        provider_id: "host".into(),
+        name: "session_list".into(),
         description: "List saved OpenButler sessions visible to the calling account, most recently updated \
                       first, with id, title, workspace, timestamps and message previews. scope \
                       \"all\" (default) covers every visible session on this machine; \"workspace\" \

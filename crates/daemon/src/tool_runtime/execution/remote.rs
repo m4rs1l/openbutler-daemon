@@ -1647,11 +1647,11 @@ impl ToolBackend for RemoteExecutorBackend {
     fn execute(&self, definition: &ToolDefinition, ctx: ToolCallContext) -> ToolFuture {
         // Daemon-world tools keep their local implementation; the
         // bridge decomposes only the six workspace tools.
-        if !is_decomposable(definition.name) {
+        if !is_decomposable(&definition.name) {
             return super::local::LocalBackend.execute(definition, ctx);
         }
         let backend = self.clone_handle();
-        let tool_name = definition.name.to_owned();
+        let tool_name = definition.name.to_string();
         Box::pin(async move {
             match tool_name.as_str() {
                 "execute_command" => backend.exec_shell(&ctx).await,

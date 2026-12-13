@@ -77,7 +77,7 @@ impl TurnRunner {
                 continue;
             }
             let fingerprint = crate::auto_review::approvals::fingerprint(
-                definition.name,
+                &definition.name,
                 &context.input,
                 &context.workspace_root.display().to_string(),
             );

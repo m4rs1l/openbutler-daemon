@@ -6,7 +6,8 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use openbutler_protocol::sidecar::{
-    SIDECAR_PROTOCOL_VERSION, SidecarCall, SidecarCommand, SidecarEvent, SidecarReady,
+    McpListedServer, McpServerDef, SIDECAR_PROTOCOL_VERSION, SidecarCall, SidecarCommand,
+    SidecarEvent, SidecarReady,
 };
 use serde_json::json;
 use tokio::sync::{Mutex, mpsc};
@@ -47,6 +48,12 @@ pub(crate) struct DoorInner {
     /// call id → its route; whoever removes a route delivers its
     /// terminal outcome, and late events after cancel find nothing.
     pub(crate) routes: Mutex<HashMap<String, Route>>,
+    /// MCP request id → its waiter: discovery and calls are plain
+    /// request/response traffic on the same door, outside the call
+    /// admission lane.
+    pub(crate) mcp_pending:
+        Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<SidecarEvent, DoorError>>>>,
+    pub(crate) mcp_seq: AtomicU64,
     pub(crate) inflight: AtomicUsize,
     pub(crate) background_inflight: AtomicUsize,
     pub(crate) queue: queue::Queue,
@@ -120,6 +127,8 @@ impl SidecarDoor {
             last_exit: std::sync::Mutex::new(None),
             exit_recorded: AtomicBool::new(false),
             routes: Mutex::new(HashMap::new()),
+            mcp_pending: Mutex::new(HashMap::new()),
+            mcp_seq: AtomicU64::new(0),
             inflight: AtomicUsize::new(0),
             background_inflight: AtomicUsize::new(0),
             queue: queue::Queue::new(),
@@ -408,6 +417,114 @@ impl SidecarDoor {
             cancelled: false,
             cancel_reported: false,
         })
+    }
+
+    /// One MCP request/response round trip: register the waiter,
+    /// write the command, await its correlating event. Process death
+    /// fails every waiter through `fail_all`; the timeout is the
+    /// backstop for a sidecar that never answers.
+    async fn mcp_request(
+        &self,
+        command: SidecarCommand,
+        request_id: &str,
+        timeout: Duration,
+    ) -> Result<SidecarEvent, DoorError> {
+        self.ensure_ready().await?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.inner
+            .mcp_pending
+            .lock()
+            .await
+            .insert(request_id.to_owned(), tx);
+        let line = serde_json::to_string(&command)
+            .map_err(|error| DoorError::Io(format!("command encoding: {error}")))?;
+        let written = {
+            let mut guard = self.inner.writes.lock().await;
+            match guard.as_mut() {
+                Some(writes) => writes.write_line(&line).await,
+                None => Err(std::io::Error::new(
+                    std::io::ErrorKind::BrokenPipe,
+                    "sidecar is not running",
+                )),
+            }
+        };
+        if let Err(error) = written {
+            self.inner.mcp_pending.lock().await.remove(request_id);
+            return Err(DoorError::Io(error.to_string()));
+        }
+        self.touch();
+        match tokio::time::timeout(timeout, rx).await {
+            Ok(Ok(result)) => result,
+            Ok(Err(_)) => Err(DoorError::ProcessExited),
+            Err(_elapsed) => {
+                self.inner.mcp_pending.lock().await.remove(request_id);
+                Err(DoorError::Io(
+                    "timed out waiting for the sidecar MCP answer".to_owned(),
+                ))
+            }
+        }
+    }
+
+    fn next_mcp_request_id(&self) -> String {
+        let seq = self.inner.mcp_seq.fetch_add(1, Ordering::AcqRel) + 1;
+        format!("mcp-{seq}")
+    }
+
+    /// Discover one account's MCP tools through the sidecar pool.
+    /// The pool connects lazily (first discovery pays the spawn);
+    /// a server that cannot connect reports its own error entry.
+    pub async fn mcp_list(
+        &self,
+        account_key: &str,
+        servers: Vec<McpServerDef>,
+    ) -> Result<Vec<McpListedServer>, DoorError> {
+        let request_id = self.next_mcp_request_id();
+        let command = SidecarCommand::McpList {
+            request_id: request_id.clone(),
+            account_key: account_key.to_owned(),
+            servers,
+        };
+        match self
+            .mcp_request(command, &request_id, Duration::from_secs(60))
+            .await?
+        {
+            SidecarEvent::McpTools { servers, .. } => Ok(servers),
+            _ => Err(DoorError::ProtocolViolation(
+                "unexpected sidecar answer to mcp.list".to_owned(),
+            )),
+        }
+    }
+
+    /// Invoke one MCP tool through the sidecar pool. The caller has
+    /// already gated the call; this is transport only.
+    pub async fn mcp_call(
+        &self,
+        account_key: &str,
+        servers: Vec<McpServerDef>,
+        server_id: &str,
+        tool: &str,
+        arguments: serde_json::Value,
+        timeout: Duration,
+    ) -> Result<serde_json::Value, DoorError> {
+        let request_id = self.next_mcp_request_id();
+        let command = SidecarCommand::McpCall {
+            request_id: request_id.clone(),
+            account_key: account_key.to_owned(),
+            servers,
+            server_id: server_id.to_owned(),
+            tool: tool.to_owned(),
+            arguments,
+            timeout_ms: Some(timeout.as_millis() as u64),
+        };
+        match self
+            .mcp_request(command, &request_id, timeout + Duration::from_secs(5))
+            .await?
+        {
+            SidecarEvent::McpResult { result, .. } => Ok(result),
+            _ => Err(DoorError::ProtocolViolation(
+                "unexpected sidecar answer to mcp.call".to_owned(),
+            )),
+        }
     }
 
     /// Admit queued calls while there is room: capacity check, claim and

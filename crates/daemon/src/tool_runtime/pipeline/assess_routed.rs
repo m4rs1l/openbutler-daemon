@@ -45,14 +45,14 @@ pub async fn assess_routed(
             if !crate::executor::binding_allows(&context.origin, &context.account_id, registry()) {
                 return Err(BackendFailure::OriginUnreachable);
             }
-            if crate::tool_runtime::execution::remote::is_decomposable(definition.name) {
+            if crate::tool_runtime::execution::remote::is_decomposable(&definition.name) {
                 // The spawn runs on the origin: the boundary fact is
                 // the origin's own declared sandbox (hello), consumed
                 // here — an origin that declared none is unbounded
                 // exactly like a local host without one.
                 let bounded = matches!(handle.sandbox.as_str(), "mxc" | "bwrap" | "seatbelt");
                 let scope =
-                    crate::tool_runtime::execution::remote::remote_scope(definition.name, context);
+                    crate::tool_runtime::execution::remote::remote_scope(&definition.name, context);
                 Ok(super::assess::assess_scoped_inner(
                     definition,
                     context,

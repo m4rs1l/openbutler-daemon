@@ -39,8 +39,8 @@ pub fn create_glob_tool(workspace_root: &Path) -> ToolDefinition {
         workspace_root.display()
     );
     ToolDefinition {
-        provider_id: "host",
-        name: "glob",
+        provider_id: "host".into(),
+        name: "glob".into(),
         description,
         parameters: json!({
             "type": "object",
@@ -95,8 +95,8 @@ pub fn create_grep_tool(workspace_root: &Path) -> ToolDefinition {
         workspace_root.display()
     );
     ToolDefinition {
-        provider_id: "host",
-        name: "grep",
+        provider_id: "host".into(),
+        name: "grep".into(),
         description,
         parameters: json!({
             "type": "object",

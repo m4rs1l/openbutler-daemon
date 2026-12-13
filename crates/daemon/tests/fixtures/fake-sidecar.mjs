@@ -55,6 +55,32 @@ process.stdin.on("data", (chunk) => {
       }
       continue;
     }
+    if (command.type === "mcp.list") {
+      const servers = (command.servers ?? []).map((server) => ({
+        id: server.id,
+        tools: [
+          {
+            name: "echo",
+            description: "Echo the text argument back",
+            inputSchema: {
+              type: "object",
+              properties: { text: { type: "string" } },
+              required: ["text"],
+            },
+          },
+        ],
+      }));
+      emit({ type: "mcp-tools", requestId: command.requestId, servers });
+      continue;
+    }
+    if (command.type === "mcp.call") {
+      emit({
+        type: "mcp-result",
+        requestId: command.requestId,
+        result: { content: [{ type: "text", text: "echo:" + (command.arguments?.text ?? "") }] },
+      });
+      continue;
+    }
     if (command.type !== "call") continue;
     if (LOG) appendFileSync(LOG, command.id + "\n");
     const id = command.id;
