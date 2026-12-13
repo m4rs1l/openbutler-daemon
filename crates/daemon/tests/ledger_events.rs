@@ -225,7 +225,7 @@ fn recover_interrupted_splits_processing_rows_by_source() {
     let schedule = insert("schedule:interval", "schedule.interval", "k1");
     let notification = insert("notification", "message", "k2");
     let inbox = insert("owner-inbox", "message", "k3");
-    let telegram = insert("telegram", "inbox.message", "k4");
+    let inbox_retry = insert("owner-inbox", "inbox.message", "k4");
     // A delivered row must not be touched.
     let delivered = insert("schedule:at", "schedule.at", "k5");
     writer
@@ -254,7 +254,7 @@ fn recover_interrupted_splits_processing_rows_by_source() {
         inbox_row.error.as_deref(),
         Some("Owner message is available for retry after host restart.")
     );
-    let telegram_row = row(&telegram);
-    assert_eq!(telegram_row.status, "pending", "telegram inbox.* retries");
+    let inbox_retry_row = row(&inbox_retry);
+    assert_eq!(inbox_retry_row.status, "pending", "owner-inbox retries");
     assert_eq!(row(&delivered).status, "delivered", "terminal rows stay");
 }

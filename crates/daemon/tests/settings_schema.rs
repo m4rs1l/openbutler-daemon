@@ -38,7 +38,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, telegram, team, defaultProvider, defaultModel, custodian";
+const KNOWN_TOP: &str = "providers, mcpServers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, team, telegram, defaultProvider, defaultModel, custodian";
 
 const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
@@ -127,9 +127,6 @@ commandShell: pwsh
 defaultWorkspaceRoot: C:\work
 daemon:
   listen: 127.0.0.1:45278
-telegram:
-  tokenEnv: OPENBUTLER_TELEGRAM_TOKEN
-  workspaceRoot: C:\work
 team:
   role: member
   teamName: Family
@@ -177,10 +174,6 @@ custodian:
         settings.daemon.as_ref().unwrap().listen.as_deref(),
         Some("127.0.0.1:45278")
     );
-
-    let telegram = settings.telegram.as_ref().unwrap();
-    assert!(telegram.enabled);
-    assert_eq!(telegram.token_env, "OPENBUTLER_TELEGRAM_TOKEN");
 
     let custodian = settings.custodian.as_ref().unwrap();
     assert_eq!(custodian.provider.as_deref(), Some("test-provider"));
@@ -290,21 +283,7 @@ fn validation_refuses_by_name_and_range() {
         "settings.yaml",
         "telegram:\n  tokenEnv: 7123-literal-token\n",
     );
-    assert_eq!(
-        load_err(&root),
-        "telegram.tokenEnv must name an environment variable, not contain a token."
-    );
-
-    put(
-        &root,
-        "settings.yaml",
-        &"telegram:\n  tokenEnv: T_OK\n  workspaceRoot: PLACEHOLDER_ABS\n  chatId: \"123\"\n"
-            .replace("PLACEHOLDER_ABS", absolute_root()),
-    );
-    assert_eq!(
-        load_err(&root),
-        "telegram chatId and userId must be paired together."
-    );
+    load_settings(&root).expect("a removed key is accepted and ignored");
 }
 
 #[test]

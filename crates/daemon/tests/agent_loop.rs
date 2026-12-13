@@ -1329,7 +1329,7 @@ async fn system_prompt_reaches_the_provider() {
 }
 
 #[tokio::test]
-async fn workspace_and_channel_labels_reach_the_model_only() {
+async fn workspace_label_reaches_the_model_only() {
     let root = temp_root("labels");
     seed_session(&root);
     let (addr, mock) = mock_server().await;
@@ -1338,7 +1338,7 @@ async fn workspace_and_channel_labels_reach_the_model_only() {
         .await
         .expect("open");
 
-    let mut req = request("basic", addr, UserEntrySource::Telegram);
+    let mut req = request("basic", addr, UserEntrySource::Web);
     req.workspace_root = Some("work/space".to_owned());
     let turn = runner.send(req).await.expect("turn");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
@@ -1348,17 +1348,11 @@ async fn workspace_and_channel_labels_reach_the_model_only() {
         body.contains("[Host context: active workspace work/space]"),
         "the workspace label travels to the model: {body}"
     );
-    assert!(
-        body.contains("[Host context: reply through send_message_to_owner"),
-        "the Telegram delivery hint travels to the model: {body}"
-    );
-
     // Neither label ever enters the transcript.
     let record = saved(&root);
     for entry in &record.entries {
         if let SessionEntry::User { text, .. } = entry {
             assert!(!text.contains("[Host context: active workspace"));
-            assert!(!text.contains("send_message_to_owner"));
         }
     }
 

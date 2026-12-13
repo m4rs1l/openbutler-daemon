@@ -1,14 +1,10 @@
-//! `session.command` (the registry normalization) and the telegram trio
-//! at the dispatch surface.
+//! `session.command` (the registry normalization) at the dispatch surface.
 //!
 //! Source: legacy `daemon-host.ts` L3492 (`session.command` re-dispatch
-//! before the switch), L3261-3271 (telegram), and
-//! `commands/registry.ts` `daemonCommandAction` (L94) — read
-//! 2026-11-18. The registry holds three daemon commands; every other
-//! name is surface-only or unknown and stops with `Unknown command.`.
-//!
-//! `telegram.status` answers from the fixed disabled shape: this build
-//! has no telegram service, which is exactly the source's `?? fallback`.
+//! before the switch) and `commands/registry.ts` `daemonCommandAction`
+//! (L94) — read 2026-11-18. The registry holds three daemon commands;
+//! every other name is surface-only or unknown and stops with
+//! `Unknown command.`.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 mod common;
@@ -233,36 +229,4 @@ fn command_resolves_compact_to_the_routed_action() {
         request("1", "session.command", &[("name", json!("/compact"))]),
     );
     assert_eq!(failure_text(response), "The host has no turn executor.");
-}
-
-#[test]
-fn telegram_status_reports_the_disabled_service() {
-    let dir = temp_data_dir("tg-status");
-    let host = Host::new();
-    let mut state = common::attached_state();
-
-    let response = call(
-        &host,
-        &dir,
-        &mut state,
-        request("1", "telegram.status", &[]),
-    );
-    assert_eq!(
-        success_result(response),
-        json!({ "state": "disabled", "paired": false, "username": null, "error": null })
-    );
-}
-
-#[test]
-fn telegram_pair_and_test_refuse_without_configuration() {
-    let dir = temp_data_dir("tg-pair");
-    let host = Host::new();
-    let mut state = common::attached_state();
-    let expected = "Telegram is not configured. Run `openbutler telegram setup` first.";
-
-    let response = call(&host, &dir, &mut state, request("1", "telegram.pair", &[]));
-    assert_eq!(failure_text(response), expected);
-
-    let response = call(&host, &dir, &mut state, request("2", "telegram.test", &[]));
-    assert_eq!(failure_text(response), expected);
 }

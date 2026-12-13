@@ -1,10 +1,7 @@
 //! Moved from settings/schema.rs by the split (see dispatch-style refactor notes).
 use std::collections::BTreeMap;
 
-use super::{
-    ApprovalMode, CustodianSettings, McpServerState, ProviderState, RoleBinding, TelegramSettings,
-    Theme,
-};
+use super::{ApprovalMode, CustodianSettings, McpServerState, ProviderState, RoleBinding, Theme};
 /// The persisted settings document — the store every load/save moves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsStore {
@@ -28,7 +25,6 @@ pub struct SettingsStore {
     pub update_enabled: Option<bool>,
 
     pub daemon: Option<DaemonSettings>,
-    pub telegram: Option<TelegramSettings>,
     pub custodian: Option<CustodianSettings>,
 }
 
@@ -92,7 +88,6 @@ pub fn default_settings() -> SettingsStore {
         update_enabled: None,
 
         daemon: None,
-        telegram: None,
         custodian: None,
     }
 }

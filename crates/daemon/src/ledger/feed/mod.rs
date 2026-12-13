@@ -304,7 +304,7 @@ impl LedgerWriter {
     pub fn recover_interrupted_events(&self) -> Result<u64, LedgerError> {
         let changed = self.connection.execute(
             "UPDATE openbutler_events SET
-             status = CASE WHEN source IN ('notification','owner-inbox','worker') OR (source = 'telegram' AND kind LIKE 'inbox.%') THEN 'pending' ELSE 'interrupted' END,
+             status = CASE WHEN source IN ('notification','owner-inbox','worker') THEN 'pending' ELSE 'interrupted' END,
              error = CASE WHEN source = 'owner-inbox' THEN 'Owner message is available for retry after host restart.' ELSE 'Host stopped while this event was being processed.' END,
              updated_at = ?1
              WHERE status = 'processing'",

@@ -5,7 +5,6 @@ use serde_json::Value;
 
 use super::SettingsError;
 use super::helpers::{is_environment_name, is_header_name, is_mcp_id, string_array};
-use super::telegram::environment_references;
 use crate::shape::as_record;
 /// `mcpServers.*.state`: enabled or disabled without deleting the config.
 #[derive(Debug, Clone, PartialEq)]
@@ -59,6 +58,38 @@ impl serde::Serialize for McpServerState {
             }
         }
     }
+}
+
+/// Maps names exposed to a server to host environment-variable names. A
+/// literal secret in either half is rejected at parse.
+fn environment_references(
+    value: Option<&Value>,
+    where_: &str,
+    is_target_name: fn(&str) -> bool,
+) -> Result<BTreeMap<String, String>, SettingsError> {
+    let Some(value) = value else {
+        return Ok(BTreeMap::new());
+    };
+    let Some(record) = as_record(value) else {
+        return Err(SettingsError(format!(
+            "{where_} must map names to environment-variable names"
+        )));
+    };
+    let mut out = BTreeMap::new();
+    for (key, reference) in record {
+        let reference_text = reference.as_str().unwrap_or("");
+        if matches!(key.as_str(), "__proto__" | "prototype" | "constructor")
+            || !is_target_name(key)
+            || !reference.is_string()
+            || !is_environment_name(reference_text)
+        {
+            return Err(SettingsError(format!(
+                "{where_}.{key} must name a host environment variable"
+            )));
+        }
+        out.insert(key.clone(), reference_text.to_owned());
+    }
+    Ok(out)
 }
 
 pub fn parse_mcp_server_state(raw: &Value, id: &str) -> Result<McpServerState, SettingsError> {

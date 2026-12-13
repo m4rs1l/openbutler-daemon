@@ -113,9 +113,6 @@ const PRE_ATTACH: &[&str] = &[
     "daemon.enable",
     "daemon.disable",
     "daemon.update",
-    "telegram.status",
-    "telegram.pair",
-    "telegram.test",
     "ledger.events",
     "ledger.actions",
     "ledger.prune",
@@ -313,18 +310,6 @@ fn route(
         },
         "session.entries-range" => sessions::entries_range(data_dir, state, request),
         "session.find-attachment" => sessions::find_attachment(data_dir, state, request),
-        "telegram.status" => success(
-            request,
-            json!({ "state": "disabled", "paired": false, "username": null, "error": null }),
-        ),
-        // No telegram service exists in this build, which is exactly the
-        // source's `telegram?.getStatus() ?? disabled` and its
-        // not-configured guard: setup, pairing and the test message
-        // arrive with the telegram slice.
-        "telegram.pair" | "telegram.test" => failure(
-            request,
-            "Telegram is not configured. Run `openbutler telegram setup` first.".to_owned(),
-        ),
         "session.new" => match session_write::new_chat(host, data_dir, state, request) {
             Ok(()) => success(request, json!({ "accepted": true })),
             Err(error) => failure(request, error),

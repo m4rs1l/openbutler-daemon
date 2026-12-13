@@ -25,7 +25,7 @@ pub use save::{save_settings, save_settings_with_secrets};
 pub use schema::{
     ApprovalMode, BackupScheduleSettings, CustodianSettings, DaemonSettings, McpServerState,
     ProviderModelSpec, ProviderSecrets, ProviderState, RoleBinding, SecretsStore, SettingsStore,
-    TelegramSettings, Theme, WorkerCaps, default_settings,
+    Theme, WorkerCaps, default_settings,
 };
 
 /// A settings refusal. The message *is* the contract: closed schemas report

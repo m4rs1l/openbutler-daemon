@@ -21,11 +21,14 @@ pub const KNOWN_KEYS: [&str; 22] = [
     // drops it (the parser no longer reads it).
     "defaultWorkspaceRoot",
     "daemon",
-    "telegram",
     // Removed from the product: the team feature is gone. The key stays
     // known so a file written by an older build still loads, and the
     // next save drops it (the parser no longer reads it).
     "team",
+    // Removed from the product: there is no telegram service. The key
+    // stays known so a file written by an older build still loads, and
+    // the next save drops it (the parser no longer reads it).
+    "telegram",
     // Removed from the product: there is no default provider or model.
     // The keys stay known so files written by older builds still load;
     // the parser no longer reads them and the next save drops them.
@@ -79,8 +82,6 @@ pub(super) const CUSTODIAN_KEYS: [&str; 6] = [
 ];
 pub(super) const CUSTODIAN_WORKER_CAP_KEYS: [&str; 4] =
     ["perSession", "perWorkerParent", "perMachine", "depth"];
-pub(super) const TELEGRAM_KEYS: [&str; 5] =
-    ["enabled", "tokenEnv", "workspaceRoot", "chatId", "userId"];
 pub(super) const MODEL_SPEC_KEYS: [&str; 5] = ["name", "context", "output", "reasoning", "payload"];
 
 pub(super) const CUSTODIAN_CONTEXT_LIMIT_RANGE: (u64, u64) = (10_000, 2_000_000);

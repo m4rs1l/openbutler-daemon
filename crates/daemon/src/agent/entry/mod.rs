@@ -14,7 +14,6 @@ use openbutler_protocol::entry::EntryInternal;
 /// the transcript — only this message carries them.
 pub(super) fn user_model_message(request: &TurnRequest) -> Value {
     let source_label = match request.source {
-        UserEntrySource::Telegram => "[Host context: owner message via Telegram]",
         UserEntrySource::Terminal => "[Host context: owner message via terminal]",
         UserEntrySource::Web => "[Host context: owner message via web]",
         UserEntrySource::Inbox
@@ -32,18 +31,9 @@ pub(super) fn user_model_message(request: &TurnRequest) -> Value {
         ),
         None => String::new(),
     };
-    // A Telegram turn has to be answered in Telegram: text kept in this
-    // session is invisible to the owner.
-    let delivery_hint = match request.source {
-        UserEntrySource::Telegram => {
-            "[Host context: reply through send_message_to_owner; text written only in this session never reaches the owner]"
-        }
-        _ => "",
-    };
     let text = [
         source_label,
         workspace_label.as_str(),
-        delivery_hint,
         request.text.as_str(),
     ]
     .iter()

@@ -27,7 +27,6 @@ mod provider;
 mod roles;
 mod secrets;
 mod store;
-mod telegram;
 
 pub use custodian::parse_custodian_settings;
 pub use enums::{ApprovalMode, Theme};
@@ -36,7 +35,6 @@ pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
 pub use roles::{CustodianSettings, RoleBinding, WorkerCaps, parse_roles};
 pub use secrets::{ProviderSecrets, SecretsStore, parse_secrets};
 pub use store::{BackupScheduleSettings, DaemonSettings, SettingsStore, default_settings};
-pub use telegram::{TelegramSettings, parse_telegram_settings};
 
 pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsError> {
     for key in doc.keys() {
@@ -284,9 +282,6 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
 
     if let Some(value) = doc.get("trustedPaths") {
         settings.trusted_paths = Some(string_array(value, "trustedPaths")?);
-    }
-    if let Some(value) = doc.get("telegram") {
-        settings.telegram = Some(parse_telegram_settings(value)?);
     }
     if let Some(value) = doc.get("custodian") {
         settings.custodian = Some(parse_custodian_settings(value)?);
