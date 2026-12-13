@@ -7,6 +7,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.2] - 2026-12-13
+
+### Fixed
+
+- Executor-door replies carry the negotiated wire version instead of
+  the client door's stamp.
+- Remote `execute_command` scope now walks the command text like the
+  local hook (cd chain, path tokens, regex layers) instead of
+  reading only the call's cwd, so a `cd` out of the workspace or a
+  state path inside the text classifies as it would locally.
+- Session save three-way merge no longer loses one side's appends
+  from an empty baseline or duplicates an append both sides made.
+- Settings load fails closed when the credential store cannot be
+  read completely, instead of presenting legacy file values as
+  configured keys; the file backend reads the already-loaded
+  secrets instead of re-acquiring the transaction lock.
+- Operator stop markers propagate write failures instead of being
+  dropped, so the health pass cannot undo an unrecorded stop.
+- Silent failure drops removed: denial recording, ledger opening,
+  legacy session import and HTTP dispatch panics are logged.
+
+### Changed
+
+- Shell resolution delegates to the protocol kernel (one flag table,
+  one auto walk); the MXC command-line builder refuses double-quoted
+  parts instead of stripping quotes and altering the command.
+- Dead execution surface removed (`JobState`/`JobEvent`,
+  `ToolBackend::classify`/`requires_origin`); `agent_computer_on`
+  caches on the settings file fingerprint.
+
 ## [0.1.2] - 2026-12-11
 
 ### Added
