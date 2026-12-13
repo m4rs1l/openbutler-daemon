@@ -16,6 +16,7 @@
     "@ai-sdk/gateway": "4.0.146",
     "@ai-sdk/google": "4.0.121",
     "@ai-sdk/groq": "4.0.84",
+    "@ai-sdk/mcp": "2.0.115",
     "@ai-sdk/mistral": "4.0.87",
     "@ai-sdk/openai": "4.0.118",
     "@ai-sdk/openai-compatible": "3.0.92",
