@@ -3495,5 +3495,100 @@ async fn a_turn_calls_an_http_mcp_tool() {
     );
 
     let _ = server.kill();
+    let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The legacy SSE transport rides the same pool and door path: the
+/// fixture announces its endpoint, responses stream back over the
+/// event stream, and the call pairs like any other tool.
+#[tokio::test]
+async fn a_turn_calls_an_sse_mcp_tool() {
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let port = probe.local_addr().expect("addr").port();
+    drop(probe);
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mcp-echo-sse-server.mjs");
+    let mut server = std::process::Command::new("node")
+        .arg(&fixture)
+        .env("MCP_TEST_PORT", port.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("fixture server");
+    let mut up = false;
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(up, "the sse fixture came up");
+
+    let root = temp_root("mcp-sse-turn");
+    let owner = "usr-MCP00003";
+    let workspace = openbutler_daemon::WorkspaceStore::new(&root)
+        .upsert(
+            owner,
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            "/seed/workspace",
+            openbutler_daemon::config::machine_id(&root),
+            true,
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Loop session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "workspaceId": "{}",
+  "entries": [],
+  "conversation": []
+}}"#,
+        workspace.id
+    );
+    let record = parse_record(&json).expect("seed record parses");
+    match save_session(&root, &record, true).expect("seed save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+    let account_dir = root.join("accounts").join(owner);
+    std::fs::create_dir_all(&account_dir).expect("account dir");
+    std::fs::write(
+        account_dir.join("mcp.yaml"),
+        format!("echo:\n  transport: sse\n  url: http://127.0.0.1:{port}/sse\n"),
+    )
+    .expect("mcp file");
+
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    let runner = TurnRunner::open(&root, SESSION_ID, door, std::sync::Weak::new())
+        .await
+        .expect("open");
+    let turn = runner
+        .send(request("mcp_echo", addr, UserEntrySource::Web))
+        .await
+        .expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let bodies = mock.bodies.lock().unwrap();
+    assert!(bodies.len() >= 2, "the tool result rode a second request");
+    assert!(
+        bodies[1].contains("echo:hello-mcp"),
+        "the SSE MCP result paired into the next request: {}",
+        bodies[1]
+    );
+
+    let _ = server.kill();
+    let _ = server.wait();
     let _ = std::fs::remove_dir_all(&root);
 }
