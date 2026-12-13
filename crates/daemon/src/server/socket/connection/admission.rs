@@ -110,7 +110,11 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
         Some(version) => {
             reply(
                 outbound,
-                dispatch::envelope_success(&id, serde_json::json!({ "chosenVersion": version })),
+                dispatch::envelope_success_at(
+                    &id,
+                    version,
+                    serde_json::json!({ "chosenVersion": version }),
+                ),
             )
             .await
             .ok()?;
@@ -127,7 +131,11 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
             } else {
                 crate::executor::HELLO_REFUSED_EXECUTOR_STALE
             };
-            let _ = reply(outbound, dispatch::envelope_failure(&id, sentence)).await;
+            let _ = reply(
+                outbound,
+                dispatch::envelope_failure_at(&id, crate::executor::PROTOCOL_MAX, sentence),
+            )
+            .await;
             None
         }
     }
@@ -172,7 +180,11 @@ pub(super) async fn admit(
     if !version_ok {
         let _ = reply(
             outbound,
-            dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+            dispatch::envelope_failure_at(
+                "",
+                expected_version,
+                auth_plane::REMOTE_FIRST_FRAME_REFUSED,
+            ),
         )
         .await;
         return None;
@@ -180,7 +192,11 @@ pub(super) async fn admit(
     let Some(frame) = auth_plane::parse_admission_frame(frame) else {
         let _ = reply(
             outbound,
-            dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+            dispatch::envelope_failure_at(
+                "",
+                expected_version,
+                auth_plane::REMOTE_FIRST_FRAME_REFUSED,
+            ),
         )
         .await;
         return None;
@@ -207,9 +223,12 @@ pub(super) async fn admit(
                         expires_at,
                     })
                     .unwrap_or(Value::Null);
-                    reply(outbound, dispatch::envelope_success(id, result))
-                        .await
-                        .ok()?;
+                    reply(
+                        outbound,
+                        dispatch::envelope_success_at(id, expected_version, result),
+                    )
+                    .await
+                    .ok()?;
                     crate::audit::note(
                         data_dir,
                         crate::audit::Evidence {
@@ -230,7 +249,11 @@ pub(super) async fn admit(
                     })
                 }
                 Err(error) => {
-                    let _ = reply(outbound, dispatch::envelope_failure(id, error.message())).await;
+                    let _ = reply(
+                        outbound,
+                        dispatch::envelope_failure_at(id, expected_version, error.message()),
+                    )
+                    .await;
                     crate::audit::note(
                         data_dir,
                         crate::audit::Evidence {
@@ -251,7 +274,11 @@ pub(super) async fn admit(
             let Ok(Some(session)) = auth.verify(token).await else {
                 let _ = reply(
                     outbound,
-                    dispatch::envelope_failure(id, auth_plane::SESSION_REFUSED),
+                    dispatch::envelope_failure_at(
+                        id,
+                        expected_version,
+                        auth_plane::SESSION_REFUSED,
+                    ),
                 )
                 .await;
                 crate::audit::note(
@@ -272,9 +299,12 @@ pub(super) async fn admit(
                 authenticated: true,
             })
             .unwrap_or(Value::Null);
-            reply(outbound, dispatch::envelope_success(id, result))
-                .await
-                .ok()?;
+            reply(
+                outbound,
+                dispatch::envelope_success_at(id, expected_version, result),
+            )
+            .await
+            .ok()?;
             // A stored-session presentation is routine admission - a
             // cookie, not evidence. The chain grows on the credential
             // sign-in and on denials; one row per connection would bury
@@ -295,8 +325,9 @@ pub(super) async fn admit(
         FirstFrame::Pair { id, .. } => {
             let _ = reply(
                 outbound,
-                dispatch::envelope_failure(
+                dispatch::envelope_failure_at(
                     id,
+                    expected_version,
                     "Pairing codes are not accepted. Sign in with: openbutler connect <host>:<port> <username>",
                 ),
             )
@@ -306,7 +337,11 @@ pub(super) async fn admit(
         FirstFrame::Refused { id } => {
             let _ = reply(
                 outbound,
-                dispatch::envelope_failure(id, auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+                dispatch::envelope_failure_at(
+                    id,
+                    expected_version,
+                    auth_plane::REMOTE_FIRST_FRAME_REFUSED,
+                ),
             )
             .await;
             None

@@ -9,7 +9,6 @@
 pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
-use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 pub mod container;
 pub mod local;
@@ -44,59 +43,6 @@ pub fn host_property_in(data_dir: &std::path::Path) -> serde_json::Value {
         "enum": hosts,
         "description": "Execution host for this call; defaults to this session's workspace host. Only 'container' may override."
     })
-}
-
-/// One job's position in its lifecycle. Forward-only: a terminal state
-/// has no outgoing transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobState {
-    Accepted,
-    Running,
-    Finished,
-    Failed,
-    Cancelled,
-    TimedOut,
-}
-
-impl JobState {
-    /// Whether `self → next` is a transition the contract allows.
-    pub fn can_transition(self, next: JobState) -> bool {
-        use JobState::*;
-        matches!(
-            (self, next),
-            (Accepted, Running)
-                | (Accepted, Failed)
-                | (Accepted, Cancelled)
-                | (Running, Finished)
-                | (Running, Failed)
-                | (Running, Cancelled)
-                | (Running, TimedOut)
-        )
-    }
-
-    /// A terminal state accepts nothing further.
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            JobState::Finished | JobState::Failed | JobState::Cancelled | JobState::TimedOut
-        )
-    }
-}
-
-/// What an executor reports about a job. `Output` frames carry a
-/// sequence number so a reconnecting consumer can resume mid-stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JobEvent {
-    State {
-        job_id: u64,
-        state: JobState,
-    },
-    Output {
-        job_id: u64,
-        seq: u64,
-        channel: &'static str,
-        text: String,
-    },
 }
 
 /// The only failure `resolve` answers with today: a host whose backend
@@ -194,25 +140,6 @@ impl BackendFailure {
 /// has already gated the call; this is where it runs.
 pub trait ToolBackend: Send + Sync {
     fn host(&self) -> ExecutionHost;
-    /// Classifies the call where the files live (spec: remote client
-    /// executor, faz8a task 5). Local backends inherit the definition's
-    /// own scope hook — `None` means "use it"; a remote backend asks
-    /// its origin and answers `None` only when the probe died.
-    fn classify(
-        &self,
-        definition: &ToolDefinition,
-        context: &ToolCallContext,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<WorkspaceScope>> + Send + '_>>
-    {
-        let _ = (definition, context);
-        Box::pin(async { None })
-    }
-    /// Whether a workspace without a reachable origin must fail the
-    /// job with the pinned sentence instead of falling back to the
-    /// local scope hook.
-    fn requires_origin(&self) -> bool {
-        false
-    }
     fn execute(&self, definition: &ToolDefinition, ctx: ToolCallContext) -> ToolFuture;
 }
 
@@ -272,19 +199,6 @@ mod tests {
             install_command_for(Some("plan9-arm64")).contains("executor start"),
             "unknown platforms get the instruction form, not a guessed dialect"
         );
-    }
-
-    #[test]
-    fn job_states_only_move_forward() {
-        assert!(JobState::Accepted.can_transition(JobState::Running));
-        assert!(JobState::Running.can_transition(JobState::Finished));
-        assert!(
-            !JobState::Finished.can_transition(JobState::Running),
-            "terminal states stay terminal"
-        );
-        assert!(!JobState::Running.can_transition(JobState::Accepted));
-        assert!(JobState::TimedOut.is_terminal());
-        assert!(!JobState::Running.is_terminal());
     }
 
     #[test]

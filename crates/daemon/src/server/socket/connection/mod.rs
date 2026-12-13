@@ -449,7 +449,11 @@ where
                 Err(_) => (None, Some("The origin could not be claimed.")),
             };
             if let Some(sentence) = claim_refusal {
-                let _ = reply(&outbound, dispatch::envelope_failure(&request.id, sentence)).await;
+                let _ = reply(
+                    &outbound,
+                    dispatch::envelope_failure_at(&request.id, negotiated_version, sentence),
+                )
+                .await;
                 drop(dispatch_state);
                 drop(roster);
                 drop_connection(outbound, writer_task).await;
@@ -469,11 +473,15 @@ where
             if let Some(credential) = &enrolled_credential {
                 ack_payload["originCredential"] = serde_json::json!(credential);
             }
-            let ack = serde_json::to_vec(&dispatch::envelope_success(&request.id, ack_payload))
-                .map(|mut bytes| {
-                    bytes.push(b'\n');
-                    bytes
-                });
+            let ack = serde_json::to_vec(&dispatch::envelope_success_at(
+                &request.id,
+                negotiated_version,
+                ack_payload,
+            ))
+            .map(|mut bytes| {
+                bytes.push(b'\n');
+                bytes
+            });
             let Ok(ack) = ack else {
                 if enrolled_credential.is_some() {
                     let _ = origin_store.revoke(&origin, &claim_account);
@@ -501,8 +509,9 @@ where
                 }
                 let _ = reply(
                     &outbound,
-                    dispatch::envelope_failure(
+                    dispatch::envelope_failure_at(
                         &request.id,
+                        negotiated_version,
                         "That origin is already claimed by another account.",
                     ),
                 )
