@@ -33,6 +33,7 @@ fn handle(tx: mpsc::UnboundedSender<Vec<u8>>) -> OriginHandle {
         )),
         shell: "posix".to_owned(),
         platform: "linux-x86_64".to_owned(),
+        sandbox: "bwrap".to_owned(),
     }
 }
 

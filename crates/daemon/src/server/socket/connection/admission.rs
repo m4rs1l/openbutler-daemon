@@ -89,6 +89,9 @@ pub(super) struct HelloOutcome {
     /// The shell dialect the executor declared (`powershell` / `cmd` /
     /// `posix`); the daemon generates commands in it.
     pub(super) shell: String,
+    /// The sandbox boundary the executor's runs execute under
+    /// (`bwrap` / `seatbelt` / `mxc` / `none`), as declared.
+    pub(super) sandbox: String,
 }
 
 /// Answers one hello: the chosen common version on success, the
@@ -115,6 +118,7 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
                 version,
                 capabilities: hello.capabilities,
                 shell: hello.shell,
+                sandbox: hello.sandbox,
             })
         }
         None => {

@@ -27,6 +27,10 @@ pub struct OriginHandle {
     /// The origin platform string from subscribe (`linux-x86_64`,
     /// `windows-x86_64`, …); empty when undeclared.
     pub platform: String,
+    /// The sandbox boundary the origin's runs execute under, as
+    /// declared at hello (`mxc` / `bwrap` / `seatbelt` / `none`);
+    /// empty from an executor that declared none.
+    pub sandbox: String,
 }
 
 /// Who claimed an origin: the account whose authenticated connection

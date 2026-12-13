@@ -90,6 +90,7 @@ fn remote_handle() -> (OriginHandle, mpsc::UnboundedReceiver<Vec<u8>>) {
         outputs: Arc::new(Mutex::new(HashMap::new())),
         shell: "posix".to_owned(),
         platform: "linux-x86_64".to_owned(),
+        sandbox: "bwrap".to_owned(),
     };
     (handle, rx)
 }

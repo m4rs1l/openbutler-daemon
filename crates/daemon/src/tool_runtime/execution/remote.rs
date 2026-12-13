@@ -158,10 +158,16 @@ impl Dialect {
 
     /// Probe: prints `dir`, `file <size>` or `missing`.
     fn probe_cmd(&self, abs: &str) -> String {
+        if self.is_cmd() {
+            let trimmed = abs.trim_end_matches(['/', '\u{5c}']);
+            return format!(
+                "if exist \"{trimmed}\\\" (echo dir) else if exist \"{trimmed}\" (for %F in (\"{trimmed}\") do @echo file %~zF) else echo missing"
+            );
+        }
         if self.is_posix() {
             let q = self.q(abs);
             format!(
-                "if [ -d {q} ]; then echo dir; elif [ -f {q} ]; then printf 'file %s\\n' \"$(stat -c %s {q} 2>/dev/null || stat -f %z {q})\"; else echo missing; fi"
+                "if [ -d {q} ]; then echo dir; elif [ -f {q} ]; then printf 'file %s\n' \"$(stat -c %s {q} 2>/dev/null || stat -f %z {q})\"; else echo missing; fi"
             )
         } else {
             let q = self.q(abs);
@@ -172,7 +178,13 @@ impl Dialect {
     }
 
     /// The file's bytes as base64 on stdout.
+    /// The file's bytes as base64 on stdout.
     fn read_b64_cmd(&self, abs: &str) -> String {
+        if self.is_cmd() {
+            return format!(
+                "certutil -encode \"{abs}\" \"{abs}.ob-b64\" >nul && type \"{abs}.ob-b64\" && del \"{abs}.ob-b64\""
+            );
+        }
         if self.is_posix() {
             format!("base64 < {}", self.q(abs))
         } else {
@@ -184,7 +196,11 @@ impl Dialect {
     }
 
     /// Directory entry names, one per line.
+    /// Directory entry names, one per line.
     fn list_names_cmd(&self, abs_dir: &str) -> String {
+        if self.is_cmd() {
+            return format!("dir /b /a {}", self.q(abs_dir));
+        }
         if self.is_posix() {
             format!("ls -1A -- {}", self.q(abs_dir))
         } else {
@@ -197,6 +213,9 @@ impl Dialect {
 
     /// Every file under the root, absolute paths one per line.
     fn list_files_cmd(&self, abs_root: &str) -> String {
+        if self.is_cmd() {
+            return format!("dir /s /b /a-d {}", self.q(abs_root));
+        }
         if self.is_posix() {
             format!("find {} -type f -print", self.q(abs_root))
         } else {
@@ -209,6 +228,16 @@ impl Dialect {
 
     /// Search hits as `path:line:text` lines.
     fn search_cmd(&self, abs_root: &str, is_file: bool, pattern: &str, regex: bool) -> String {
+        if self.is_cmd() {
+            return if is_file {
+                format!("findstr /n /c:\"{pattern}\" {}", self.q(abs_root))
+            } else {
+                format!(
+                    "findstr /s /n /c:\"{pattern}\" {}",
+                    self.q(&format!("{abs_root}\\*"))
+                )
+            };
+        }
         if self.is_posix() {
             let flag = if regex { "-E" } else { "-F" };
             if is_file {
@@ -244,6 +273,11 @@ impl Dialect {
 
     /// Create the parent directory and truncate the temp file.
     fn trunc_cmd(&self, abs_tmp: &str, abs_dir: &str) -> String {
+        if self.is_cmd() {
+            return format!(
+                "if not exist \"{abs_dir}\" mkdir \"{abs_dir}\" && echo -----BEGIN CERTIFICATE-----> \"{abs_tmp}\""
+            );
+        }
         if self.is_posix() {
             format!("mkdir -p -- {} && : > {}", self.q(abs_dir), self.q(abs_tmp))
         } else {
@@ -257,6 +291,9 @@ impl Dialect {
 
     /// Append one base64 chunk to the temp file.
     fn append_cmd(&self, abs_tmp: &str, chunk_b64: &str) -> String {
+        if self.is_cmd() {
+            return format!("echo {chunk_b64} >> \"{abs_tmp}\"");
+        }
         if self.is_posix() {
             let decoder = if self.is_macos() { "-D" } else { "-d" };
             format!(
@@ -271,6 +308,11 @@ impl Dialect {
                 self.q(chunk_b64)
             ))
         }
+    }
+
+    /// Decode the certutil envelope (cmd dialect write path).
+    fn decode_cmd(&self, abs_tmp: &str, abs_out: &str) -> String {
+        format!("certutil -decode \"{abs_tmp}\" \"{abs_out}\" >nul")
     }
 
     fn move_cmd(&self, abs_tmp: &str, abs_path: &str) -> String {
@@ -586,8 +628,13 @@ impl RemoteExecutorBackend {
                 "error": format!("The file could not be read: {}", collected.failure_text()),
             }));
         }
+        // certutil output (cmd dialect) carries BEGIN/END header
+        // lines; drop dash-led lines before the whitespace strip.
         let compact: String = collected
             .stdout
+            .lines()
+            .filter(|line| !line.trim_start().starts_with('-'))
+            .collect::<String>()
             .chars()
             .filter(|c| !c.is_whitespace())
             .collect();
@@ -632,20 +679,48 @@ impl RemoteExecutorBackend {
                 .await
                 .map_err(|value| value.to_string())?;
             if !collected.ok() {
+                let cleanup = if self.dialect.is_cmd() {
+                    format!("del \"{tmp}\"")
+                } else {
+                    format!("rm -f {}", self.dialect.q(&tmp))
+                };
                 let _ = self
-                    .run_cmd(
-                        format!("rm -f {}", self.dialect.q(&tmp)),
-                        root.to_owned(),
-                        root.to_owned(),
-                        30,
-                    )
+                    .run_cmd(cleanup, root.to_owned(), root.to_owned(), 30)
                     .await;
                 return Err(collected.failure_text());
             }
         }
+        // The cmd dialect travels as a certutil envelope: close
+        // it and decode to the real temp before the move.
+        let move_src = if self.dialect.is_cmd() {
+            let footer = self.dialect.append_cmd(&tmp, "-----END CERTIFICATE-----");
+            let collected = self
+                .run_cmd(footer, root.to_owned(), root.to_owned(), 60)
+                .await
+                .map_err(|value| value.to_string())?;
+            if !collected.ok() {
+                return Err(collected.failure_text());
+            }
+            let decoded = format!("{abs}.ob-dec");
+            let collected = self
+                .run_cmd(
+                    self.dialect.decode_cmd(&tmp, &decoded),
+                    root.to_owned(),
+                    root.to_owned(),
+                    60,
+                )
+                .await
+                .map_err(|value| value.to_string())?;
+            if !collected.ok() {
+                return Err(collected.failure_text());
+            }
+            decoded
+        } else {
+            tmp.clone()
+        };
         let collected = self
             .run_cmd(
-                self.dialect.move_cmd(&tmp, abs),
+                self.dialect.move_cmd(&move_src, abs),
                 root.to_owned(),
                 root.to_owned(),
                 60,
@@ -1429,6 +1504,7 @@ mod tests {
                 outputs: Arc::new(Mutex::new(std::collections::HashMap::new())),
                 shell: "posix".to_owned(),
                 platform: "linux-x86_64".to_owned(),
+                sandbox: "bwrap".to_owned(),
             },
             rx,
         )
@@ -1523,6 +1599,35 @@ mod tests {
         assert_eq!(resolve_abs("/ws", "a/../b.txt"), "/ws/b.txt");
         assert_eq!(resolve_abs("/ws", "/etc/passwd"), "/etc/passwd");
         assert_eq!(resolve_abs("C:/ws", "x.txt"), "C:/ws/x.txt");
+    }
+
+    #[test]
+    fn cmd_dialect_generates_pure_cmd_commands() {
+        let dialect = Dialect {
+            shell: "cmd".to_owned(),
+            platform: "windows-x86_64".to_owned(),
+        };
+        let probe = dialect.probe_cmd("C:/ws/file.txt");
+        assert!(probe.contains("if exist"), "{probe}");
+        assert!(probe.contains("%~zF"), "{probe}");
+        assert!(!probe.contains("powershell"), "{probe}");
+        let read = dialect.read_b64_cmd("C:/ws/file.txt");
+        assert!(read.contains("certutil -encode"), "{read}");
+        let trunc = dialect.trunc_cmd("C:/ws/f.ob-tmp", "C:/ws");
+        assert!(trunc.contains("BEGIN CERTIFICATE"), "{trunc}");
+        assert!(!trunc.to_lowercase().contains("powershell"), "{trunc}");
+        let append = dialect.append_cmd("C:/ws/f.ob-tmp", "aGk=");
+        assert!(append.starts_with("echo aGk= >>"), "{append}");
+        let decode = dialect.decode_cmd("C:/ws/f.ob-tmp", "C:/ws/f.ob-dec");
+        assert!(decode.contains("certutil -decode"), "{decode}");
+        assert!(
+            dialect
+                .list_files_cmd("C:/ws")
+                .starts_with("dir /s /b /a-d")
+        );
+        assert!(dialect.list_names_cmd("C:/ws").starts_with("dir /b /a"));
+        let search = dialect.search_cmd("C:/ws", false, "needle", true);
+        assert!(search.starts_with("findstr /s /n"), "{search}");
     }
 
     #[test]

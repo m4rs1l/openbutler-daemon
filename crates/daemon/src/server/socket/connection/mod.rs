@@ -123,6 +123,7 @@ where
     let mut negotiated_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
     let mut negotiated_capabilities: Vec<String> = Vec::new();
     let mut negotiated_shell = String::new();
+    let mut negotiated_sandbox = String::new();
     let auth = AuthService::new(data_dir.clone(), host.sign_in().clone());
     let mut remote_identity = None;
     if let Admission::Remote { auth_timeout } = admission {
@@ -142,11 +143,13 @@ where
             let mut expected_version = openbutler_protocol::DAEMON_PROTOCOL_VERSION;
             let mut capabilities: Vec<String> = Vec::new();
             let mut outcome_shell = String::new();
+            let mut outcome_sandbox = String::new();
             if peek_hello(&frame).is_some() {
                 let outcome = negotiate_hello(&outbound, &frame).await?;
                 expected_version = outcome.version;
                 capabilities = outcome.capabilities;
                 outcome_shell = outcome.shell;
+                outcome_sandbox = outcome.sandbox;
                 frame = next_frame(
                     &mut reader,
                     &mut admission_decoder,
@@ -163,20 +166,22 @@ where
                         expected_version,
                         capabilities,
                         outcome_shell.clone(),
+                        outcome_sandbox.clone(),
                     )
                 })
         };
         let admitted = tokio::time::timeout(auth_timeout, admission)
             .await
             .unwrap_or(None);
-        let (admitted_identity, version, capabilities, shell) = match admitted {
-            Some((identity, version, capabilities, shell)) => {
-                (Some(identity), version, capabilities, shell)
+        let (admitted_identity, version, capabilities, shell, sandbox) = match admitted {
+            Some((identity, version, capabilities, shell, sandbox)) => {
+                (Some(identity), version, capabilities, shell, sandbox)
             }
             None => (
                 None,
                 openbutler_protocol::DAEMON_PROTOCOL_VERSION,
                 Vec::new(),
+                String::new(),
                 String::new(),
             ),
         };
@@ -184,6 +189,7 @@ where
         negotiated_version = version;
         negotiated_capabilities = capabilities;
         negotiated_shell = shell;
+        negotiated_sandbox = sandbox;
         if remote_identity.is_none() {
             return {
                 drop(dispatch_state);
@@ -247,6 +253,7 @@ where
                         negotiated_version = outcome.version;
                         negotiated_capabilities = outcome.capabilities;
                         negotiated_shell = outcome.shell;
+                        negotiated_sandbox = outcome.sandbox;
                     }
                     None => {
                         refused = true;
@@ -456,6 +463,9 @@ where
             if !negotiated_capabilities.is_empty() {
                 ack_payload["capabilities"] = serde_json::json!(negotiated_capabilities);
             }
+            if !negotiated_sandbox.is_empty() {
+                ack_payload["sandbox"] = serde_json::json!(negotiated_sandbox.clone());
+            }
             if let Some(credential) = &enrolled_credential {
                 ack_payload["originCredential"] = serde_json::json!(credential);
             }
@@ -481,6 +491,7 @@ where
                     outputs: output_jobs.clone(),
                     shell: negotiated_shell.clone(),
                     platform: origin_platform.clone().unwrap_or_default(),
+                    sandbox: negotiated_sandbox.clone(),
                 },
                 binding,
             );
