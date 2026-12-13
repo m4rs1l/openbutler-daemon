@@ -39,6 +39,10 @@ fn error_of(response: DaemonResponse) -> String {
 }
 
 fn host_over(dir: &Path) -> Host {
+    // The file document is this suite's backend (as in CI): the
+    // native store is machine-global, so parallel tests sharing a
+    // provider id would collide in the OS keyring.
+    openbutler_daemon::keys::force_backend_for_tests(openbutler_daemon::keys::BackendKind::File);
     let host = Host::new();
     host.reload_settings(dir).expect("settings load");
     host

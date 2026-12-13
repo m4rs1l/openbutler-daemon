@@ -25,6 +25,8 @@ use openbutler_protocol::SessionEntryMeta;
 use openbutler_protocol::entry::{SessionEntry, TurnOutcome, UserEntrySource};
 use serde_json::{Value, json};
 
+mod common;
+
 // --- fixtures ----------------------------------------------------------------
 
 /// The workspace beside the data directory: a root may never overlap
@@ -41,6 +43,7 @@ fn workspace_of(root: &Path) -> PathBuf {
     workspace
 }
 fn temp_root(tag: &str) -> PathBuf {
+    common::ensure_file_backend();
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()

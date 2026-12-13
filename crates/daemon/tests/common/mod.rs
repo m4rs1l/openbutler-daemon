@@ -157,7 +157,24 @@ fn sweep_stale_scratch() {
 /// gets its own directory — a shared tag+pid path let two parallel tests
 /// race one test's cleanup against another's creation (observed as ENOENT
 /// on the Linux CI runner).
+/// The suite's credential backend is the file document (as in CI,
+/// where the workflow sets `OPENBUTLER_KEYS_BACKEND=file`): the
+/// native store is machine-global, so tests sharing a provider id
+/// would collide in the OS keyring, and tests that seed keys into
+/// `config.yaml` would silently miss them. Process-wide, once;
+/// a test that needs the native store forces it explicitly after
+/// asking for its scratch directory.
+pub fn ensure_file_backend() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| {
+        openbutler_daemon::keys::force_backend_for_tests(
+            openbutler_daemon::keys::BackendKind::File,
+        );
+    });
+}
+
 pub fn temp_data_dir(tag: &str) -> PathBuf {
+    ensure_file_backend();
     sweep_stale_scratch();
     static COUNTER: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     let base = std::env::temp_dir().join(format!(
