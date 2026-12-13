@@ -142,9 +142,14 @@ pub fn add(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Valu
         });
     let mut store = crate::keys::backend(data_dir);
     let mut merged: Vec<String> = Vec::new();
+    // A store read failure aborts the add before anything is
+    // rewritten: dropping the unreadable key here and then
+    // re-densifying slots would persist the loss.
     for slot in 0..template.key_slots.len() {
-        if let Ok(Some(value)) = store.get(&crate::keys::account::provider_key(&provider, slot)) {
-            merged.push(value);
+        match store.get(&crate::keys::account::provider_key(&provider, slot)) {
+            Ok(Some(value)) => merged.push(value),
+            Ok(None) => {}
+            Err(error) => return Err(error.to_string()),
         }
     }
     for key in legacy {
@@ -259,7 +264,13 @@ pub fn remove(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
     }
     let mut store = crate::keys::backend(data_dir);
     if let Some(state) = loaded.store.providers.get(&provider) {
-        for slot in &state.key_slots {
+        // Descending: the file backend deletes by Vec index, so an
+        // ascending pass shifts survivors under the remaining
+        // slots and the last delete silently no-ops, stranding a
+        // key. Native account-name deletes are order-independent.
+        let mut slots = state.key_slots.clone();
+        slots.sort_unstable_by(|a, b| b.cmp(a));
+        for slot in &slots {
             store
                 .delete(&crate::keys::account::provider_key(&provider, *slot))
                 .map_err(|error| error.to_string())?;
