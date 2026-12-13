@@ -153,7 +153,9 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         }
         // The host is up: any earlier operator stop no longer applies -
         // starting is itself the decision to run again.
-        openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir());
+        if let Err(error) = openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir()) {
+            eprintln!("openbutlerd: {error}");
+        }
         // An armed backup restore swaps the data directory before
         // anything reads it (settings reload below must see the
         // restored state). A failed completion refuses the boot

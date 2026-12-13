@@ -352,10 +352,13 @@ async fn run_action(
             };
             envelope_status(status, answer)
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The host could not answer that request.",
-        ),
+        Err(error) => {
+            eprintln!("openbutlerd: http dispatch panicked: {error}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The host could not answer that request.",
+            )
+        }
     }
 }
 

@@ -17,20 +17,9 @@ use serde_json::json;
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::process::Command;
 
-const PROVIDERS: [&str; 12] = [
-    "anthropic",
-    "cerebras",
-    "cohere",
-    "deepinfra",
-    "gateway",
-    "google",
-    "groq",
-    "mistral",
-    "openai",
-    "openai-compatible",
-    "togetherai",
-    "xai",
-];
+// The embedded set's one Rust copy lives with the wire-key mapping
+// it feeds; this test iterates that list against the bundle graph.
+const PROVIDERS: [&str; 12] = openbutler_daemon::agent::context::SIDECAR_PROVIDER_FAMILIES;
 
 fn sidecar_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))

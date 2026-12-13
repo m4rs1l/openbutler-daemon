@@ -12,7 +12,7 @@ use crate::{start_lock, update};
 /// the update swap uses: this binary, `run`, name-checked.
 pub async fn start_host(data_dir: &Path) -> Result<Value, String> {
     // Any start supersedes a previous operator stop.
-    clear_user_stopped(data_dir);
+    clear_user_stopped(data_dir)?;
     if let Some(pid) = start_lock::host_pid(data_dir).await {
         return Ok(
             json!({ "sentence": format!("The host is already running (pid {pid})."), "pid": pid }),
@@ -30,10 +30,11 @@ pub async fn stop_host(data_dir: &Path) -> Result<Value, String> {
     let Some(pid) = start_lock::host_pid(data_dir).await else {
         return Ok(json!({ "sentence": "The host is not running.", "pid": Value::Null }));
     };
+    // The operator's stop, recorded before the signal lands: if the
+    // marker cannot be written the stop does not happen at all,
+    // so the health pass can never undo a stop nobody recorded.
+    mark_user_stopped(data_dir)?;
     terminate(pid)?;
-    // The operator's stop, on this door too: the health pass must not
-    // undo what this stop just did.
-    mark_user_stopped(data_dir);
     let stopped = wait_for_gone(pid).await;
     if !stopped {
         return Err(format!("The host (pid {pid}) did not stop in time."));

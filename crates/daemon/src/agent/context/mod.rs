@@ -337,23 +337,32 @@ fn default_home() -> PathBuf {
 /// the name `settings.setup` asked for and the only one the sidecar can
 /// resolve it by. An npm this build does not embed also keeps the id, so
 /// the sidecar's `unknown provider` sentence names what was configured.
+/// The provider families the bundled sidecar embeds, each as
+/// `@ai-sdk/<family>` in `sidecar/package.json`. The one Rust
+/// copy of that set: the wire-key mapping below derives from it
+/// and the bundle test iterates it, so adding a provider touches
+/// `package.json`, this list and nothing else.
+pub const SIDECAR_PROVIDER_FAMILIES: [&str; 12] = [
+    "anthropic",
+    "cerebras",
+    "cohere",
+    "deepinfra",
+    "gateway",
+    "google",
+    "groq",
+    "mistral",
+    "openai",
+    "openai-compatible",
+    "togetherai",
+    "xai",
+];
+
 pub fn sidecar_provider_key(npm: Option<&str>, provider_id: &str) -> String {
-    let family = match npm {
-        Some("@ai-sdk/anthropic") => "anthropic",
-        Some("@ai-sdk/cerebras") => "cerebras",
-        Some("@ai-sdk/cohere") => "cohere",
-        Some("@ai-sdk/deepinfra") => "deepinfra",
-        Some("@ai-sdk/gateway") => "gateway",
-        Some("@ai-sdk/google") => "google",
-        Some("@ai-sdk/groq") => "groq",
-        Some("@ai-sdk/mistral") => "mistral",
-        Some("@ai-sdk/openai") => "openai",
-        Some("@ai-sdk/openai-compatible") => "openai-compatible",
-        Some("@ai-sdk/togetherai") => "togetherai",
-        Some("@ai-sdk/xai") => "xai",
-        _ => return provider_id.to_owned(),
-    };
-    family.to_owned()
+    let family = npm.and_then(|npm| npm.strip_prefix("@ai-sdk/"));
+    match family {
+        Some(family) if SIDECAR_PROVIDER_FAMILIES.contains(&family) => family.to_owned(),
+        _ => provider_id.to_owned(),
+    }
 }
 
 #[cfg(test)]
@@ -384,6 +393,11 @@ mod tests {
             sidecar_provider_key(Some("@openrouter/ai-sdk-provider"), "openrouter"),
             "openrouter",
             "an npm this build does not embed keeps the id, so the sidecar can name it"
+        );
+        assert_eq!(
+            sidecar_provider_key(Some("@ai-sdk/provider-utils"), "utils"),
+            "utils",
+            "a bundled non-provider @ai-sdk package is not a family either"
         );
     }
 }

@@ -84,13 +84,18 @@ pub fn user_stopped_path(data_dir: &Path) -> std::path::PathBuf {
 }
 
 /// Records an operator stop (the `stop` arm, ordinary stop only).
-pub fn mark_user_stopped(data_dir: &Path) {
-    let _ = std::fs::write(user_stopped_path(data_dir), b"stopped by the operator\\n");
+pub fn mark_user_stopped(data_dir: &Path) -> Result<(), String> {
+    std::fs::write(user_stopped_path(data_dir), b"stopped by the operator\n")
+        .map_err(|error| format!("Could not record the operator stop: {error}"))
 }
 
 /// Forgets the operator stop (any start path).
-pub fn clear_user_stopped(data_dir: &Path) {
-    let _ = std::fs::remove_file(user_stopped_path(data_dir));
+pub fn clear_user_stopped(data_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(user_stopped_path(data_dir)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not clear the operator stop marker: {error}")),
+    }
 }
 
 /// One health pass: a missing host is (re)started, an answering host is
@@ -512,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn the_health_pass_respects_an_operator_stop() {
         let dir = temp_data_dir("stopped");
-        mark_user_stopped(&dir);
+        mark_user_stopped(&dir).expect("record the operator stop");
         assert!(user_stopped_path(&dir).exists(), "the marker is written");
 
         heal_once(&dir)

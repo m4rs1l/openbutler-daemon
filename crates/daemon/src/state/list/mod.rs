@@ -37,7 +37,11 @@ pub fn list_sessions(
         if legacy.is_file() {
             // One-shot: a document beside an imported store retires, a
             // malformed one quarantines — both leave the listing on rows.
-            let _ = load_session(data_root, &id);
+            if load_session(data_root, &id).is_none() {
+                eprintln!(
+                    "openbutlerd: legacy session {id} could not be imported; it stays out of the listing"
+                );
+            }
         }
     }
     let rows = crate::store::sessions::list_rows(data_root)
