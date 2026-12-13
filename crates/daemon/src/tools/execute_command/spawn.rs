@@ -164,11 +164,28 @@ fn run_shell_mxc(
     // The command line the sandboxed shell receives, built by the
     // same builder the operational probe uses — the probe mirrors
     // this run by construction, per (backend, shell) pair.
-    let cmdline = crate::sandbox::native::mxc_window_commandline(
+    let Some(cmdline) = crate::sandbox::native::mxc_window_commandline(
         &shell.executable,
         &shell.launcher_args,
         command,
-    );
+    ) else {
+        // Fail closed: the quoted MXC shape cannot carry a double
+        // quote without altering the approved text, so the run is
+        // refused instead of silently changed.
+        let mut result = serde_json::Map::new();
+        result.insert("status".into(), json!("failed"));
+        result.insert("exitCode".into(), Value::Null);
+        result.insert(
+            "error".into(),
+            json!(
+                "MXC: the command contains a double quote, which the MXC command-line shape cannot carry without altering it; the run was refused rather than changed."
+            ),
+        );
+        result.insert("stdout".into(), json!(""));
+        result.insert("stderr".into(), json!(""));
+        result.insert("truncated".into(), json!(false));
+        return Value::Object(result);
+    };
 
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let mut request = ContainerRequest::new(cmdline);
@@ -395,7 +412,9 @@ pub(super) fn run_shell(
             "exit 0",
         );
         if NativeSandbox::detect() == NativeSandbox::Mxc
-            && crate::sandbox::native::mxc_operational_for(&mxc_probe_line)
+            && mxc_probe_line
+                .as_deref()
+                .is_some_and(crate::sandbox::native::mxc_operational_for)
         {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.

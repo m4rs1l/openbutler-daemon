@@ -246,3 +246,24 @@ fn a_quote_bearing_path_cannot_inject_seatbelt_rules() {
         "a crafted path adds no rules: {profile}"
     );
 }
+
+#[cfg(windows)]
+#[test]
+fn mxc_commandline_refuses_quotes_instead_of_stripping_them() {
+    use openbutler_daemon::sandbox::native::mxc_window_commandline;
+    let flags = vec!["/d".to_owned(), "/c".to_owned()];
+    assert_eq!(
+        mxc_window_commandline("cmd.exe", &flags, "echo hi").as_deref(),
+        Some("\"cmd.exe\" \"/d\" \"/c\" \"echo hi\"")
+    );
+    assert_eq!(
+        mxc_window_commandline("cmd.exe", &flags, "echo \"hi\""),
+        None,
+        "a quoted command is refused, never silently altered"
+    );
+    assert_eq!(
+        mxc_window_commandline("cmd\".exe", &flags, "echo hi"),
+        None,
+        "a quoted executable is refused too"
+    );
+}

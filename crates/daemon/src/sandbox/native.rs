@@ -242,8 +242,23 @@ fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
 /// access-denied on a supported build, and a bare `cmd.exe` probe
 /// passed while the real pwsh spawn failed, so the probe mirrors the
 /// real request (shell included) instead of approximating it.
+/// Builds the one MXC command line a run uses. A double quote
+/// anywhere in the parts refuses (`None`): the quoted shape
+/// cannot carry one without altering the text, and silently
+/// stripping quotes would run a different command than the one
+/// that was approved. Callers fail closed on `None`.
 #[cfg(windows)]
-pub fn mxc_window_commandline(executable: &str, launcher_args: &[String], command: &str) -> String {
+pub fn mxc_window_commandline(
+    executable: &str,
+    launcher_args: &[String],
+    command: &str,
+) -> Option<String> {
+    if executable.contains('"')
+        || launcher_args.iter().any(|flag| flag.contains('"'))
+        || command.contains('"')
+    {
+        return None;
+    }
     let mut cmdline = String::from("\"");
     cmdline.push_str(executable);
     cmdline.push('\u{22}');
@@ -253,9 +268,9 @@ pub fn mxc_window_commandline(executable: &str, launcher_args: &[String], comman
         cmdline.push('\u{22}');
     }
     cmdline.push_str(" \"");
-    cmdline.push_str(&command.replace('\u{22}', ""));
+    cmdline.push_str(command);
     cmdline.push('\u{22}');
-    cmdline
+    Some(cmdline)
 }
 
 /// Whether MXC can actually create a process running this exact

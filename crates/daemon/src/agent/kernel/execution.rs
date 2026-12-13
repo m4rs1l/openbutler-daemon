@@ -144,13 +144,16 @@ impl TurnRunner {
                                     let boundary = match crate::tools::execute_command::shell::resolve_shell(
                                         request.command_shell.as_deref(),
                                     ) {
-                                        Ok(resolved) => crate::sandbox::native::NativeSandbox::detect_for_commandline(
-                                            &crate::sandbox::native::mxc_window_commandline(
-                                                &resolved.executable,
-                                                &resolved.launcher_args,
-                                                "exit 0",
+                                        Ok(resolved) => match crate::sandbox::native::mxc_window_commandline(
+                                            &resolved.executable,
+                                            &resolved.launcher_args,
+                                            "exit 0",
+                                        ) {
+                                            Some(line) => crate::sandbox::native::NativeSandbox::detect_for_commandline(
+                                                &line,
                                             ),
-                                        ),
+                                            None => crate::sandbox::native::NativeSandbox::ApprovalGated,
+                                        },
                                         Err(_) => crate::sandbox::native::NativeSandbox::ApprovalGated,
                                     };
                                     context.with_native_boundary(boundary.has_boundary())
@@ -248,7 +251,7 @@ impl TurnRunner {
                                                 .chars()
                                                 .take(200)
                                                 .collect();
-                                            let _ =
+                                            if let Err(error) =
                                                 crate::auto_review::approvals::record_denial(
                                                     &self.data_root,
                                                     crate::auto_review::approvals::Denial {
@@ -266,7 +269,12 @@ impl TurnRunner {
                                                             .account_id
                                                             .clone(),
                                                     },
+                                                ) {
+                                                eprintln!(
+                                                    "openbutlerd: could not record the denial for {}: {error}",
+                                                    definition.name
                                                 );
+                                            }
                                             push_notice(
                                                 state,
                                                 turn_id,
