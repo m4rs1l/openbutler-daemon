@@ -95,19 +95,23 @@ async fn handle_sandbox_inner(
                 )?;
             // Optional working directory: a container path under the
             // workspace mount, so an exec can never cd into the state
-            // set or a foreign tree through this door.
+            // set or a foreign tree through this door. The path is
+            // normalized first, so `..` segments cannot smuggle the
+            // effective directory past the prefix check.
             let working_dir = match payload.get("cwd") {
                 None | Some(Value::Null) => None,
                 Some(Value::String(cwd)) => {
-                    if !cwd.starts_with(WORKSPACE_TARGET)
-                        || (cwd.len() > WORKSPACE_TARGET.len()
-                            && !cwd[WORKSPACE_TARGET.len()..].starts_with('/'))
-                    {
-                        return Err(format!(
-                            "Sandbox exec refused: cwd must stay under {WORKSPACE_TARGET}."
-                        ));
+                    let normalized = crate::sandbox::normalize_container_cwd(cwd);
+                    match normalized {
+                        Some(normalized) if crate::sandbox::under_workdir(&normalized) => {
+                            Some(normalized)
+                        }
+                        _ => {
+                            return Err(format!(
+                                "Sandbox exec refused: cwd must stay under {WORKSPACE_TARGET}."
+                            ));
+                        }
                     }
-                    Some(cwd.clone())
                 }
                 Some(_) => {
                     return Err("Sandbox exec refused: cwd must be a string.".to_owned());

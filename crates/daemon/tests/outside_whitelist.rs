@@ -276,3 +276,47 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
         let _ = std::fs::remove_dir_all(dir);
     }
 }
+
+/// Regression (security hunt): a junction inside a trusted root
+/// that points outside must not inherit the trust by name — the
+/// matcher resolves through existing parents before comparing,
+/// the same authority the scope classifier reads.
+#[cfg(windows)]
+#[test]
+fn a_junction_inside_a_trusted_root_does_not_inherit_trust() {
+    let base = std::env::temp_dir().join(format!(
+        "ob-whitelist-junction-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos()
+    ));
+    let trusted = base.join("trusted");
+    let outside = base.join("outside");
+    std::fs::create_dir_all(&trusted).unwrap();
+    std::fs::create_dir_all(&outside).unwrap();
+    std::fs::write(outside.join("secret.txt"), "x").unwrap();
+    let status = std::process::Command::new("cmd")
+        .args([
+            "/c",
+            "mklink",
+            "/J",
+            &trusted.join("link").display().to_string(),
+            &outside.display().to_string(),
+        ])
+        .status()
+        .expect("mklink");
+    assert!(status.success(), "junction created");
+
+    let entries = [trusted.display().to_string()];
+    assert!(
+        !is_whitelisted(&trusted.join("link").join("secret.txt"), &entries),
+        "a junction escape is not whitelisted by its trusted parent's name"
+    );
+    assert!(
+        is_whitelisted(&trusted.join("plain.txt"), &entries),
+        "the trusted root itself still matches"
+    );
+    let _ = std::fs::remove_dir_all(&base);
+}

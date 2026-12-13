@@ -219,15 +219,21 @@ fn merge_appended<T: PartialEq + Clone>(baseline: &[T], local: &[T], latest: &[T
     if latest == baseline {
         return local.to_vec();
     }
-    let ours = local.strip_prefix(baseline).unwrap_or(&[]);
-    let theirs = latest.strip_prefix(baseline).unwrap_or(&[]);
-    if ours.len() != local.len() && theirs.len() != latest.len() {
-        let mut merged = local.to_vec();
-        merged.extend_from_slice(theirs);
-        merged
-    } else {
-        local.to_vec()
+    // Both sides changed the list. Only when both are pure appends
+    // over the baseline (the baseline is a prefix of each — an
+    // empty baseline qualifies) can they be unioned; anything else
+    // keeps the local copy whole.
+    let (Some(ours), Some(theirs)) = (local.strip_prefix(baseline), latest.strip_prefix(baseline))
+    else {
+        return local.to_vec();
+    };
+    let mut merged = local.to_vec();
+    for item in theirs {
+        if !ours.contains(item) {
+            merged.push(item.clone());
+        }
     }
+    merged
 }
 
 struct Alignment {
@@ -380,5 +386,20 @@ mod tests {
         let local = vec![notice("local edit", Some("turn"), 1)];
         let latest = vec![notice("disk edit", Some("turn"), 1)];
         assert_eq!(merge_entries(&baseline, &local, &latest), local);
+    }
+
+    #[test]
+    fn appended_merge_keeps_both_sides_from_an_empty_baseline() {
+        // A fresh session: the loaded baseline is empty, this writer
+        // appended one line, and the disk copy appended another.
+        // Neither side may lose the other's line.
+        assert_eq!(merge_appended(&[], &[1], &[2]), vec![1, 2]);
+    }
+
+    #[test]
+    fn appended_merge_does_not_duplicate_an_identical_append() {
+        // Both sides appended the same line (e.g. the same notice
+        // fanned into both copies): it lands once.
+        assert_eq!(merge_appended(&[0], &[0, 1], &[0, 1, 2]), vec![0, 1, 2]);
     }
 }

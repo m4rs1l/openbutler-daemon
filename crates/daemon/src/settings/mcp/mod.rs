@@ -19,24 +19,27 @@ use crate::dispatch::Host;
 const UNIQUE_ID: &str = "Use a unique id with 1-59 letters, digits, underscores, or dashes.";
 
 /// Writes are local-only: a server definition is a command the host
-/// spawns on its own machine, so installing or removing one over a remote
-/// token would grant process execution the source never granted remotely.
+/// spawns on its own machine, so installing or removing one over a
+/// remote token — or any scoped account, even on the local pipe —
+/// would grant process execution the source never granted remotely.
 /// Reading stays open to a remote caller.
 pub const REMOTE_REFUSAL: &str = "MCP servers are managed on the host machine only.";
 
 /// `mcp.manage`: `{command: "list" | "add" | "remove"}` (the envelope
 /// already owns `action`, so the payload field carries the other name).
+/// `untrusted` is the router's not-local-trusted verdict (remote door
+/// or a scoped session), computed from the one identity predicate.
 pub fn manage(
     host: &Host,
     data_dir: &Path,
     request: &openbutler_protocol::DaemonRequest,
-    remote: bool,
+    untrusted: bool,
 ) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::integrations::McpManagePayload =
         request.parse().map_err(|error| error.to_string())?;
     match payload.command.as_deref() {
         None | Some("list") => list(data_dir),
-        Some("add") | Some("remove") if remote => Err(REMOTE_REFUSAL.to_owned()),
+        Some("add") | Some("remove") if untrusted => Err(REMOTE_REFUSAL.to_owned()),
         Some("add") => add(host, data_dir, &request.payload),
         Some("remove") => remove(host, data_dir, &request.payload),
         Some(_) => Err("mcp.manage action must be list, add, or remove.".to_owned()),

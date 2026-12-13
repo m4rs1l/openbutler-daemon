@@ -161,14 +161,31 @@ fn run_shell_mxc(
     use mxc_sdk::v1::policy::FilesystemPolicy;
     use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
 
-    // The command line the sandboxed shell receives: launcher flags
-    // first, the command text last - the same order the local spawn
-    // uses.
-    let mut cmdline = format!("\"{}\"", shell.executable);
-    for flag in &shell.launcher_args {
-        cmdline.push_str(&format!(" \"{flag}\""));
-    }
-    cmdline.push_str(&format!(" \"{command}\""));
+    // The command line the sandboxed shell receives, built by the
+    // same builder the operational probe uses — the probe mirrors
+    // this run by construction, per (backend, shell) pair.
+    let Some(cmdline) = crate::sandbox::native::mxc_window_commandline(
+        &shell.executable,
+        &shell.launcher_args,
+        command,
+    ) else {
+        // Fail closed: the quoted MXC shape cannot carry a double
+        // quote without altering the approved text, so the run is
+        // refused instead of silently changed.
+        let mut result = serde_json::Map::new();
+        result.insert("status".into(), json!("failed"));
+        result.insert("exitCode".into(), Value::Null);
+        result.insert(
+            "error".into(),
+            json!(
+                "MXC: the command contains a double quote, which the MXC command-line shape cannot carry without altering it; the run was refused rather than changed."
+            ),
+        );
+        result.insert("stdout".into(), json!(""));
+        result.insert("stderr".into(), json!(""));
+        result.insert("truncated".into(), json!(false));
+        return Value::Object(result);
+    };
 
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let mut request = ContainerRequest::new(cmdline);
@@ -309,6 +326,43 @@ fn wrap_spawn(
     (executable.to_owned(), arguments, cwd.to_path_buf())
 }
 
+/// The child shell's environment: an explicit allowlist, mirroring
+/// the MXC path's construction. The daemon's own environment never
+/// reaches a child shell wholesale — provider credentials are a
+/// supported daemon configuration (catalog-declared env names),
+/// and a full inherit would hand them to any model command that
+/// prints its environment, auto-approved or not. PATH/HOME-class
+/// locators pass through; temp roots point at the granted scratch
+/// tree like MXC.
+fn apply_child_env(builder: &mut Command, env: &ExecuteEnvironment) {
+    builder.env_clear();
+    for key in [
+        "PATH",
+        "PATHEXT",
+        "COMSPEC",
+        "HOME",
+        "USERPROFILE",
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "TZ",
+    ] {
+        if let Ok(value) = std::env::var(key) {
+            builder.env(key, value);
+        }
+    }
+    #[cfg(windows)]
+    {
+        let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
+        builder.env("SystemRoot", system_root);
+        builder.env("LOCALAPPDATA", env.scratch_root.display().to_string());
+    }
+    let scratch = env.scratch_root.display().to_string();
+    builder.env("TEMP", &scratch);
+    builder.env("TMP", &scratch);
+    builder.env("TMPDIR", &scratch);
+}
+
 pub(super) fn run_shell(
     command: &str,
     cwd: &Path,
@@ -352,7 +406,16 @@ pub(super) fn run_shell(
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = {
         use crate::sandbox::native::NativeSandbox;
-        if NativeSandbox::detect() == NativeSandbox::Mxc {
+        let mxc_probe_line = crate::sandbox::native::mxc_window_commandline(
+            &shell.executable,
+            &shell.launcher_args,
+            "exit 0",
+        );
+        if NativeSandbox::detect() == NativeSandbox::Mxc
+            && mxc_probe_line
+                .as_deref()
+                .is_some_and(crate::sandbox::native::mxc_operational_for)
+        {
             // MXC owns the whole one-shot lifecycle (spawn, capture,
             // timeout): the shell never reaches Command::spawn.
             return run_shell_mxc(command, cwd, env, timeout, &shell);
@@ -364,13 +427,10 @@ pub(super) fn run_shell(
     command_builder
         .args(&arguments)
         .current_dir(spawn_cwd)
-        // The daemon's own configuration never reaches a child shell:
-        // `$OPENBUTLER_DATA_DIR` must not become an expansion channel
-        // the classifier cannot see.
-        .env_remove("OPENBUTLER_DATA_DIR")
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
+    apply_child_env(&mut command_builder, env);
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;

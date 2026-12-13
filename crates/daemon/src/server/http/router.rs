@@ -147,14 +147,31 @@ async fn actions() -> Json<Value> {
 
 /// `GET /metrics`: the Prometheus exposition behind the same bearer the
 /// action door uses — a scrape reads the host's own numbers, which is a
-/// remote read like any other and answers with the same refusal.
+/// remote read like any other and answers with the same refusal. The
+/// scrape also carries the host-wide action counters, so it requires
+/// the host's own key (`host.manage`), not merely any live session:
+/// a member token that could not read the equivalent dispatch
+/// surfaces must not scrape them here either.
 async fn metrics(State(state): State<AppState>, headers: HeaderMap) -> Response {
     let Some(token) = bearer(&headers) else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
     let auth = AuthService::new(state.data_dir.clone(), state.host.sign_in().clone());
-    if auth.verify(token).await.ok().flatten().is_none() {
+    let Some(session) = auth.verify(token).await.ok().flatten() else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
+    };
+    let allowed = crate::auth::UserStore::new(&state.data_dir)
+        .role_and_capabilities(&session.user_id)
+        .map(|(_, capabilities)| {
+            capabilities.contains(
+                &openbutler_protocol::Capability::HostManage
+                    .as_str()
+                    .to_owned(),
+            )
+        })
+        .unwrap_or(false);
+    if !allowed {
+        return json_error(StatusCode::FORBIDDEN, "Permission denied.");
     }
     let status = state.host.status();
     let body = state.host.metrics().render(&crate::metrics::Gauges {
@@ -287,11 +304,18 @@ async fn run_action(
     let Some(session) = admitted else {
         return json_error(StatusCode::UNAUTHORIZED, SESSION_REFUSED);
     };
+    // The framed door's JSON budget, before any parse: a body over
+    // the node/depth budget refuses here instead of materializing
+    // a multi-megabyte document tree per request.
+    if let Err(error) = openbutler_protocol::payload::check_json_budget(&body) {
+        return json_error(StatusCode::BAD_REQUEST, &error.to_string());
+    }
     let request = match bridge_request(&action, &body) {
         Ok(request) => request,
         Err(message) => return json_error(StatusCode::BAD_REQUEST, &message),
     };
     let host = state.host.clone();
+    let shutdown_host = host.clone();
     let data_dir = state.data_dir.clone();
     let answered = tokio::task::spawn_blocking(move || {
         let mut dispatch_state = DispatchState::new();
@@ -308,21 +332,33 @@ async fn run_action(
             dispatch_state.set_role(&role);
             dispatch_state.set_capabilities(capabilities);
         }
-        dispatch::handle(&host, &data_dir, &mut dispatch_state, &request)
+        let answer = dispatch::handle(&host, &data_dir, &mut dispatch_state, &request);
+        // The per-request state dies with this call, so the shutdown
+        // ask has to ride the return value: `stop`/`daemon.update`
+        // set it, and the WS loop honors it after the ack — this
+        // door must convert it before the state is dropped.
+        let shutdown = dispatch_state.take_shutdown_request();
+        (answer, shutdown)
     })
     .await;
     match answered {
-        Ok(answer) => {
+        Ok((answer, shutdown)) => {
+            if shutdown {
+                shutdown_host.request_shutdown();
+            }
             let status = match &answer {
                 DaemonResponse::Failure { error, .. } => failure_status(error),
                 DaemonResponse::Success { .. } => StatusCode::OK,
             };
             envelope_status(status, answer)
         }
-        Err(_) => json_error(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            "The host could not answer that request.",
-        ),
+        Err(error) => {
+            eprintln!("openbutlerd: http dispatch panicked: {error}");
+            json_error(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "The host could not answer that request.",
+            )
+        }
     }
 }
 

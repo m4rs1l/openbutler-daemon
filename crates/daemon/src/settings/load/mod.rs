@@ -187,10 +187,22 @@ pub(crate) fn merge_secrets(
     }
     // A provider that carries the keySlots roster reads its values
     // from the credential store; the file fold above only supplies
-    // legacy values until the migration clears them. A store error
-    // keeps the display as it was - the authoritative read (the turn
-    // context) fails closed on its own.
-    let backend = crate::keys::backend(data_dir);
+    // legacy values until the migration clears them. An incomplete
+    // store read fails closed here too: the loaded copy must never
+    // present legacy file values as the configured keys when the
+    // authoritative store could not be read (the turn context
+    // refuses on its own; the display must not contradict it).
+    //
+    // The file backend reads the already-loaded secrets by slot:
+    // this fold runs under the settings transaction lock, and
+    // `FileStore::get` would re-acquire it and stall to its wait
+    // timeout on every load. The native store reads directly.
+    let file_backend = matches!(crate::keys::backend_kind(), crate::keys::BackendKind::File);
+    let backend = if file_backend {
+        None
+    } else {
+        Some(crate::keys::backend(data_dir))
+    };
     for (id, state) in settings.providers.iter_mut() {
         if state.key_slots.is_empty() {
             continue;
@@ -198,7 +210,15 @@ pub(crate) fn merge_secrets(
         let mut from_store = Vec::with_capacity(state.key_slots.len());
         let mut complete = true;
         for slot in &state.key_slots {
-            match backend.get(&crate::keys::account::provider_key(id, *slot)) {
+            let value = match &backend {
+                Some(backend) => backend.get(&crate::keys::account::provider_key(id, *slot)),
+                None => Ok(secrets
+                    .providers
+                    .get(id)
+                    .and_then(|provider| provider.keys.get(*slot))
+                    .cloned()),
+            };
+            match value {
                 Ok(Some(value)) => from_store.push(value),
                 Ok(None) => {
                     complete = false;
@@ -212,6 +232,8 @@ pub(crate) fn merge_secrets(
         }
         if complete {
             state.keys = from_store;
+        } else {
+            state.keys.clear();
         }
     }
 }

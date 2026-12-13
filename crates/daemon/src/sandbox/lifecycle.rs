@@ -54,9 +54,31 @@ pub(crate) fn engine_answers() -> bool {
 /// the admin setting alone (`daemon.agentSandbox`), absent = off.
 /// Docker presence is probed live at the operations that need it
 /// (enable, preflight); this resolver never shells out, so hot paths
-/// stay cheap. An unreadable settings file resolves off (fail-closed).
+/// stay cheap. The result is cached on the settings file's
+/// fingerprint (path + mtime + size): hot paths call this per tool
+/// execution, and the file only changes through a settings save,
+/// which changes the fingerprint. An unreadable settings file
+/// resolves off (fail-closed).
 pub fn agent_computer_on(data_dir: &Path) -> bool {
-    crate::settings::load_settings(data_dir)
+    use std::sync::Mutex;
+    use std::time::SystemTime;
+    type CacheEntry = Option<(std::path::PathBuf, Option<SystemTime>, u64, bool)>;
+    static CACHE: std::sync::OnceLock<Mutex<CacheEntry>> = std::sync::OnceLock::new();
+    let path = crate::settings::settings_path(data_dir);
+    let fingerprint = std::fs::metadata(&path)
+        .ok()
+        .map(|meta| (meta.modified().ok(), meta.len()));
+    let cache = CACHE.get_or_init(|| Mutex::new(None));
+    if let Some((cached_path, cached_mtime, cached_len, value)) = &*cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+    {
+        let (mtime, len) = fingerprint.unwrap_or((None, 0));
+        if *cached_path == path && *cached_mtime == mtime && *cached_len == len {
+            return *value;
+        }
+    }
+    let value = crate::settings::load_settings(data_dir)
         .map(|loaded| {
             loaded
                 .store
@@ -64,7 +86,12 @@ pub fn agent_computer_on(data_dir: &Path) -> bool {
                 .and_then(|daemon| daemon.agent_sandbox)
                 .unwrap_or(false)
         })
-        .unwrap_or(false)
+        .unwrap_or(false);
+    let (mtime, len) = fingerprint.unwrap_or((None, 0));
+    *cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner) = Some((path, mtime, len, value));
+    value
 }
 
 /// One-time upgrade migration: installs that predate the setting and

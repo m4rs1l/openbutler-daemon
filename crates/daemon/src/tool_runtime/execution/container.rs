@@ -76,14 +76,31 @@ impl ToolBackend for ContainerBackend {
                     .filter(|value| !value.is_empty());
                 match cwd {
                     None => Some(workspace_mount.to_owned()),
-                    Some(cwd) if cwd.starts_with(workspace_mount) => Some(cwd.to_owned()),
                     Some(cwd) if std::path::Path::new(cwd).is_absolute() => {
-                        // An absolute path outside the mount: the scope
-                        // gate already refused it, so this never runs;
-                        // belt and braces with the container's own root.
-                        Some(workspace_mount.to_owned())
+                        // Normalize first (`.`/`..` collapse), then
+                        // the segment-aware under-workspace check: a
+                        // sibling sharing the string prefix, or a
+                        // traversal back out, falls back to the mount
+                        // root — the scope gate already refused
+                        // outside paths, so this is belt and braces
+                        // with the container's own root.
+                        match crate::sandbox::normalize_container_cwd(cwd) {
+                            Some(normalized) if crate::sandbox::under_workdir(&normalized) => {
+                                Some(normalized)
+                            }
+                            _ => Some(workspace_mount.to_owned()),
+                        }
                     }
-                    Some(relative) => Some(format!("{workspace_mount}/{relative}")),
+                    Some(relative) => {
+                        match crate::sandbox::normalize_container_cwd(&format!(
+                            "{workspace_mount}/{relative}"
+                        )) {
+                            Some(normalized) if crate::sandbox::under_workdir(&normalized) => {
+                                Some(normalized)
+                            }
+                            _ => Some(workspace_mount.to_owned()),
+                        }
+                    }
                 }
             };
             let argv = ["sh", "-c", command];

@@ -112,7 +112,15 @@ impl TurnRunner {
         // One ledger row per model request (legacy `onStepUsage`): the
         // writer opens once per turn; a database that will not open means
         // no rows — the source's absent sink (`if (!sink) return`).
-        let mut usage_ledger = LedgerWriter::open(&self.data_root).ok();
+        let mut usage_ledger = match LedgerWriter::open(&self.data_root) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                eprintln!(
+                    "openbutlerd: usage ledger unavailable; this turn's usage will not be recorded: {error}"
+                );
+                None
+            }
+        };
         let mut steps = 0usize;
         let (outcome, final_reply) = loop {
             steps += 1;

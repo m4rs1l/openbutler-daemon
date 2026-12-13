@@ -103,7 +103,7 @@ fn classify_cd(
         if operation == "popd" || operation == "pop-location" {
             return (WorkspaceScope::Outside, current_directory);
         }
-        let target = captures[2].trim().to_owned();
+        let target = captures[2].trim().replace('`', "");
         let target = {
             let stripped = target
                 .strip_prefix("--")
@@ -184,7 +184,13 @@ fn classify_command_access(
     if remote_regex().is_match(command) || piped_shell_regex().is_match(command) {
         return WorkspaceScope::Outside;
     }
-    let text = url_mask_regex().replace_all(command, " ");
+    // The regex layers see absolute shapes and fixed prefixes; the
+    // token pass sees everything else a shell would expand — an
+    // embedded `..`, a variable prefix, a bare parent reference.
+    // Backticks are stripped for the pattern pass too (PowerShell
+    // escapes), so an escaped absolute path matches its real shape.
+    let stripped = command.replace('`', "");
+    let text = url_mask_regex().replace_all(&stripped, " ");
     let mut answer = WorkspaceScope::Workspace;
     for pattern in path_patterns() {
         for captures in pattern.captures_iter(&text) {
@@ -246,6 +252,15 @@ pub(super) fn classify_token(
     data_dir: &Path,
 ) -> WorkspaceScope {
     let token = token.trim();
+    // PowerShell's backtick is its escape character: `` `C:\data ``
+    // and mid-token `` C:\dat`a `` reach the same files as their
+    // unescaped spellings. Classify the unescaped token so the
+    // escape cannot launder a path past the state check (the
+    // execution guard runs this same classifier). Other shells'
+    // backquotes (command substitution) classify by their inner
+    // text either way — the transitional layer's documented limit.
+    let stripped = token.replace('`', "");
+    let token = stripped.as_str();
     if token.is_empty() {
         return WorkspaceScope::Workspace;
     }
@@ -306,7 +321,7 @@ pub(super) fn classify_token(
 /// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`
 /// followed by a path separator; `None` when the token only starts
 /// with the letters (`$PWDfoo` is a different variable).
-fn strip_variable<'a>(token: &'a str, prefix: &str) -> Option<Option<&'a str>> {
+pub(crate) fn strip_variable<'a>(token: &'a str, prefix: &str) -> Option<Option<&'a str>> {
     let rest = token.strip_prefix(prefix)?;
     if rest.is_empty() {
         return Some(None);
@@ -336,7 +351,7 @@ fn collapse(path: &Path) -> PathBuf {
 
 /// `command.split(/&&|\|\||[;&|\n]/)` — the segment boundaries the cd
 /// walk respects.
-fn segment_split(command: &str) -> Vec<&str> {
+pub(crate) fn segment_split(command: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut rest = command;
     while !rest.is_empty() {
@@ -359,7 +374,7 @@ fn segment_split(command: &str) -> Vec<&str> {
     segments
 }
 
-fn quoted_path(target: &str) -> Option<String> {
+pub(crate) fn quoted_path(target: &str) -> Option<String> {
     let bytes = target.as_bytes();
     if bytes.first() == Some(&b'"') && bytes.last() == Some(&b'"') && target.len() >= 2 {
         return Some(target[1..target.len() - 1].to_owned());

@@ -12,7 +12,7 @@ pub mod classify;
 pub mod patterns;
 pub mod shell;
 mod spawn;
-mod tokens;
+pub(crate) mod tokens;
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;

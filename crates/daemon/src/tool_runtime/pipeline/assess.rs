@@ -31,7 +31,7 @@ pub fn assess_scoped(
     context: &ToolCallContext,
     scope: WorkspaceScope,
 ) -> GateDecision {
-    assess_scoped_inner(definition, context, scope, true)
+    assess_scoped_inner(definition, context, scope, true, None)
 }
 
 pub(super) fn assess_scoped_inner(
@@ -39,6 +39,7 @@ pub(super) fn assess_scoped_inner(
     context: &ToolCallContext,
     scope: WorkspaceScope,
     local_execution: bool,
+    remote_bounded: Option<bool>,
 ) -> GateDecision {
     // `execute_command` is the one tool whose effect text alone cannot
     // prove: shell grammar and interpreter code can reach past any
@@ -50,11 +51,17 @@ pub(super) fn assess_scoped_inner(
     // spawns on its origin machine, whose boundary is the origin's own
     // fact — the daemon's marker describes this host only, so the
     // requirement applies to local execution (`local_execution`).
-    if local_execution
+    // A routed call carries the origin's own declared boundary
+    // (`remote_bounded`): an origin that declared no boundary is
+    // unbounded exactly like a local host without one.
+    let unbounded = match remote_bounded {
+        Some(bounded) => !bounded,
+        None => local_execution && !execution_is_bounded(context),
+    };
+    if unbounded
         && scope == WorkspaceScope::Workspace
         && definition.name == "execute_command"
         && context.approval_mode != ApprovalMode::FullAccess
-        && !execution_is_bounded(context)
     {
         return GateDecision::NeedsApproval {
             gate_reason: GateReason::ManualReview,
@@ -62,7 +69,9 @@ pub(super) fn assess_scoped_inner(
     }
     match context.approval_mode {
         ApprovalMode::FullAccess => GateDecision::AutoApproved,
-        ApprovalMode::Workspace => scope_gate_scoped(definition, context, scope, local_execution),
+        ApprovalMode::Workspace => {
+            scope_gate_scoped(definition, context, scope, local_execution, remote_bounded)
+        }
         ApprovalMode::AutoReview => crate::auto_review::gate_scoped(definition, context, scope),
     }
 }
@@ -85,6 +94,7 @@ fn scope_gate_scoped(
     context: &ToolCallContext,
     scope: WorkspaceScope,
     local_execution: bool,
+    remote_bounded: Option<bool>,
 ) -> GateDecision {
     match scope {
         WorkspaceScope::Workspace => GateDecision::AutoApproved,
@@ -99,9 +109,11 @@ fn scope_gate_scoped(
             // tool's one `path` argument resolved the way the tool
             // resolves it - any other shape yields no candidates and
             // the prompt stands (fail closed, never a guess).
-            if !context.trusted_paths.is_empty()
-                && (!local_execution || execution_is_bounded(context))
-            {
+            let boundary_ok = match remote_bounded {
+                Some(bounded) => bounded,
+                None => !local_execution || execution_is_bounded(context),
+            };
+            if !context.trusted_paths.is_empty() && boundary_ok {
                 let candidates: Vec<std::path::PathBuf> = if definition.name == "execute_command" {
                     let command = context
                         .input

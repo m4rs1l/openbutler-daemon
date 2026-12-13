@@ -84,12 +84,26 @@ fn write_file(context: &ToolCallContext) -> Value {
     if let Some(failure) = crate::tools::file_text::refuse_resolved_state(context, &path) {
         return failure;
     }
+    // A hardlink into the state set is a state path by identity even
+    // though its name sits in the workspace: refuse before the
+    // previous-content read below can surface any of it.
+    if crate::self_protected::shares_state_identity(&context.data_dir, &path) {
+        return json!({
+            "status": "error",
+            "error": crate::self_protected::REFUSAL,
+        });
+    }
     let existed = path.exists();
+    // Size first: an oversized previous file (a sparse multi-GB
+    // target would otherwise materialize whole) reads as no
+    // previous content, exactly like the post-read filter did.
     let previous = if existed {
-        std::fs::read(&path)
-            .ok()
-            .filter(|bytes| bytes.len() <= MAX_WRITE_BYTES)
-            .and_then(|bytes| String::from_utf8(bytes).ok())
+        match std::fs::metadata(&path) {
+            Ok(metadata) if metadata.len() <= MAX_WRITE_BYTES as u64 => std::fs::read(&path)
+                .ok()
+                .and_then(|bytes| String::from_utf8(bytes).ok()),
+            _ => None,
+        }
     } else {
         None
     };

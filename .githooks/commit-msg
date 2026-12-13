@@ -1,0 +1,14 @@
+#!/bin/sh
+# DCO 1.1 (see CONTRIBUTING.md): every non-merge commit message carries
+# a Signed-off-by trailer, i.e. the commit was created with
+# `git commit -s`. Merge commits are exempt: git does not sign them
+# the same way, and the dco CI job judges ranges the same way.
+set -eu
+
+[ -f "$(git rev-parse --git-dir)/MERGE_HEAD" ] && exit 0
+
+if ! grep -q '^Signed-off-by:' "$1"; then
+    echo "commit-msg: missing Signed-off-by trailer (DCO 1.1, see CONTRIBUTING.md)." >&2
+    echo "Recreate the commit with: git commit --amend -s --no-edit" >&2
+    exit 1
+fi

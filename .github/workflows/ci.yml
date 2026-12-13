@@ -23,6 +23,13 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      # CI runners have no OS credential store, so the suite uses the
+      # file key backend. This used to live in .cargo/config.toml, which
+      # also downgraded `cargo run` on developer machines; the workflow
+      # env scopes it to CI only. The native backend is judged by the
+      # windows-gated keys_native suite, which forces it explicitly.
+      OPENBUTLER_KEYS_BACKEND: file
     steps:
       - uses: actions/checkout@v4
       # Installs the exact toolchain pinned by rust-toolchain.toml.

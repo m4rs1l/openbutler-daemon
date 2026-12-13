@@ -112,6 +112,13 @@ pub struct DispatchState {
     /// (no account signed in), the `usr-` id once a remote door
     /// admitted one. Audit evidence and session ownership read it.
     user: String,
+    /// Whether this connection IS the machine identity (the host
+    /// pipe's operator, or the control plane's credential knock) —
+    /// set only by `trust_machine_identity`. Deliberately separate
+    /// from `user`: an empty user also arrives via legacy
+    /// empty-user session rows, and those must never inherit the
+    /// machine's scope or keys by sentinel accident.
+    machine_identity: bool,
     /// The role behind this connection's account (`""` on the pipe or
     /// for an unknown account).
     role: String,
@@ -185,9 +192,14 @@ impl DispatchState {
     }
 
     /// Records the authenticated account for audit evidence and for the
-    /// ownership stamp on sessions this connection creates.
+    /// ownership stamp on sessions this connection creates. Naming an
+    /// account ends any machine identity: a pipe connection that
+    /// signs in stops speaking for the machine from that moment.
     pub fn set_user(&mut self, user: impl Into<String>) {
         self.user = user.into();
+        if !self.user.is_empty() {
+            self.machine_identity = false;
+        }
     }
 
     /// The capability keys this connection's account holds (empty until
@@ -201,7 +213,7 @@ impl DispatchState {
     /// the decision actions all read, so no surface re-derives it
     /// from the door or re-looks-up the account.
     pub fn session_scope(&self) -> SessionScope {
-        if self.user.is_empty()
+        if self.machine_identity
             || self.allows(openbutler_protocol::Capability::SessionsAny.as_str())
         {
             SessionScope::Unrestricted
@@ -212,9 +224,11 @@ impl DispatchState {
 
     /// Whether this connection is the machine identity itself (no
     /// account signed in) — the host pipe's operator, as opposed to
-    /// a named account that signed in through the same door.
+    /// a named account that signed in through the same door. Set
+    /// only by `trust_machine_identity`; an empty `user` alone
+    /// (legacy empty-user sessions) never qualifies.
     pub fn is_machine_identity(&self) -> bool {
-        self.user.is_empty()
+        self.machine_identity
     }
 
     /// Records the account's role at admission (empty on the pipe).
@@ -239,6 +253,7 @@ impl DispatchState {
     /// the account surface. The status screen reports exactly these
     /// keys so the operator sees what this connection may do.
     pub fn trust_machine_identity(&mut self) {
+        self.machine_identity = true;
         self.set_capabilities(
             openbutler_protocol::Capability::MACHINE_ADMIN
                 .iter()
@@ -329,9 +344,9 @@ pub struct Host {
     /// The host-wide logger, set once at boot. Before that the host
     /// answers with a discarding logger, so no caller ever branches.
     logger: std::sync::OnceLock<crate::logging::Logger>,
-    /// The session-wide pace: one shared bucket per actor across every
-    /// connection it opens (rate.rs), so reconnecting cannot reset a
-    /// per-connection limit.
+    /// The session-wide pace: one shared bucket per account across
+    /// every connection and login it opens (rate.rs), so neither
+    /// reconnecting nor re-signing-in resets a per-connection limit.
     session_rate:
         std::sync::Mutex<std::collections::HashMap<String, crate::dispatch::rate::RateGate>>,
 }
@@ -372,15 +387,25 @@ impl Host {
     }
 
     /// Auto-review's verdict cache (one per process).
-    /// The session's shared pace: one bucket per actor across all of its
-    /// connections, spent only when the per-connection pace also admits.
-    pub(crate) fn session_admits(&self, actor: &str) -> bool {
+    /// The session's shared pace: one bucket per account (falling
+    /// back to the actor for keyless machine connections) across
+    /// every connection and device session it opens (rate.rs), so
+    /// neither reconnecting nor re-signing-in resets the pace. The
+    /// account is the budget identity: a fresh device session is a
+    /// new actor, and keying on it would hand the same account a
+    /// fresh budget per login.
+    pub(crate) fn session_admits(&self, state: &DispatchState) -> bool {
+        let key = if state.user.is_empty() {
+            format!("actor:{}", state.actor())
+        } else {
+            format!("user:{}", state.user)
+        };
         let mut map = self
             .session_rate
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         let gate = map
-            .entry(actor.to_owned())
+            .entry(key)
             .or_insert_with(crate::dispatch::rate::RateGate::session);
         gate.try_acquire()
     }
@@ -744,11 +769,21 @@ impl Host {
         } else {
             "off"
         };
-        let lines = vec![
+        let mut lines = vec![
             ScreenLine::plain(format!("{:<10} {}", "host:", host_row)),
             ScreenLine::plain(format!("{:<10} {}", "state:", state_row)),
             ScreenLine::plain(format!("{:<10} {}", "agent computer:", agent_row)),
         ];
+        // A credential store that never registered is a degraded
+        // host, said here at startup visibility rather than at the
+        // first failed turn.
+        if !crate::keys::credential_store_available() {
+            lines.push(ScreenLine::plain(format!(
+                "{:<10} {}",
+                "credentials:",
+                "unavailable \u{2014} provider keys cannot be read (see startup log)"
+            )));
+        }
         DaemonStatus {
             pid: std::process::id(),
             started_at: self.started_at.clone(),

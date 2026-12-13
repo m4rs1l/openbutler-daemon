@@ -808,6 +808,16 @@ fn turn_context_clamps_the_account_preference_under_the_host_mode() {
 
     let host = Host::new();
     host.reload_settings(&dir).unwrap();
+    // Resolution now refuses a keyless provider up front; enroll
+    // the fixture provider's key in the selected backend so the
+    // clamp under test is what resolves.
+    let mut key_store = openbutler_daemon::keys::backend(&dir);
+    key_store
+        .set(
+            &openbutler_daemon::keys::account::provider_key("test-provider", 0),
+            "sk-test",
+        )
+        .unwrap();
     let effective = |host: &Host| {
         resolve_turn_context(host, &dir, &meta)
             .unwrap()

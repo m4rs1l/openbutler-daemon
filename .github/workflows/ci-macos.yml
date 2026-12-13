@@ -17,6 +17,10 @@ jobs:
   check:
     name: check (macos-latest)
     runs-on: macos-latest
+    env:
+      # Same reasoning as ci.yml: no credential store on the runner, so
+      # the suite uses the file key backend (CI-scoped only).
+      OPENBUTLER_KEYS_BACKEND: file
     steps:
       - uses: actions/checkout@v4
       # Installs the exact toolchain pinned by rust-toolchain.toml.

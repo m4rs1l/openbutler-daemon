@@ -29,67 +29,18 @@ fn main() -> ExitCode {
     }
 }
 
-/// `openbutlerd executor` — the origin executor's hidden entry (faz8b):
-/// the default mode parks the serve (task1), `--status` and
-/// `--shutdown` answer the CLI's relayed lifecycle verbs. The data
-/// directory comes from the same `OPENBUTLER_DATA_DIR` every other
-/// entry reads; the CLI sets it on the child.
-fn executor(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
-    let data_dir = config::data_dir();
-    let mut mode = "serve";
-    for arg in args {
-        match arg.as_str() {
-            "--status" => mode = "status",
-            "--shutdown" => mode = "shutdown",
-            other => {
-                eprintln!("openbutlerd executor: unknown argument `{other}`");
-                return ExitCode::FAILURE;
-            }
-        }
-    }
-    match mode {
-        "status" => {
-            let status = openbutler_daemon::executor::status(&data_dir);
-            println!("{}", status.sentence());
-            match status {
-                openbutler_daemon::executor::LifecycleStatus::Running(_) => ExitCode::SUCCESS,
-                openbutler_daemon::executor::LifecycleStatus::Stopped => ExitCode::from(2),
-            }
-        }
-        "shutdown" => match openbutler_daemon::executor::shutdown(&data_dir) {
-            Ok(openbutler_daemon::executor::LifecycleStatus::Running(pid)) => {
-                println!("Origin executor stopped (pid {pid}).");
-                ExitCode::SUCCESS
-            }
-            Ok(openbutler_daemon::executor::LifecycleStatus::Stopped) => {
-                println!("Background executor is not running.");
-                ExitCode::from(2)
-            }
-            Err(message) => {
-                eprintln!("openbutlerd: {message}");
-                ExitCode::FAILURE
-            }
-        },
-        _ => {
-            let runtime = match tokio::runtime::Builder::new_multi_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(runtime) => runtime,
-                Err(error) => {
-                    eprintln!("openbutlerd: could not start the executor runtime: {error}");
-                    return ExitCode::FAILURE;
-                }
-            };
-            match runtime.block_on(openbutler_daemon::executor::serve(&data_dir)) {
-                Ok(()) => ExitCode::SUCCESS,
-                Err(message) => {
-                    eprintln!("openbutlerd: {message}");
-                    ExitCode::FAILURE
-                }
-            }
-        }
-    }
+/// `openbutlerd executor` — retired with the executor separation
+/// (2026-12-12): the origin serve runs as the standalone
+/// `openbutler-executor` binary from the openbutler-executor
+/// repository, a tool-independent runner bridge. The mode stays
+/// recognized so old scripts and the CLI's legacy fallback get the
+/// migration sentence instead of an unknown-mode surprise.
+fn executor(_args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
+    eprintln!(
+        "The origin executor now runs as the standalone openbutler-executor binary. \
+         Install it through your client installer, then start it with openbutler executor start."
+    );
+    ExitCode::FAILURE
 }
 
 /// `supervise`: the control plane - status, start, stop, restart for the
@@ -202,7 +153,9 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         }
         // The host is up: any earlier operator stop no longer applies -
         // starting is itself the decision to run again.
-        openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir());
+        if let Err(error) = openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir()) {
+            eprintln!("openbutlerd: {error}");
+        }
         // An armed backup restore swaps the data directory before
         // anything reads it (settings reload below must see the
         // restored state). A failed completion refuses the boot

@@ -25,8 +25,12 @@ pub(super) fn import_legacy_documents(data_dir: &Path) {
         if !state::is_session_id(&id) {
             continue;
         }
-        if entry.path().join(format!("{id}.json")).is_file() {
-            let _ = state::load_session(data_dir, &id);
+        if entry.path().join(format!("{id}.json")).is_file()
+            && state::load_session(data_dir, &id).is_none()
+        {
+            eprintln!(
+                "openbutlerd: legacy session {id} could not be imported before indexing; it will not be indexed"
+            );
         }
     }
 }

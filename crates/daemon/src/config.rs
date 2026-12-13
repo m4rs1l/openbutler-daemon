@@ -20,7 +20,7 @@ pub fn data_dir() -> PathBuf {
     absolute_path(dir)
 }
 
-fn absolute_path(path: PathBuf) -> PathBuf {
+pub(crate) fn absolute_path(path: PathBuf) -> PathBuf {
     if path.is_absolute() {
         return path;
     }
@@ -36,27 +36,51 @@ fn absolute_path(path: PathBuf) -> PathBuf {
 /// and the old bytes survive as `machine.json.bak`: the identity is
 /// never silently rewritten, and two installs never share an id.
 pub fn machine_id(data_dir: &Path) -> String {
-    let path = data_dir.join("machine.json");
-    if let Ok(text) = std::fs::read_to_string(&path) {
-        let valid = serde_json::from_str::<serde_json::Value>(&text)
-            .ok()
-            .and_then(|value| {
-                value
-                    .get("id")
-                    .and_then(|id| id.as_str())
-                    .map(str::to_owned)
-            })
-            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        if let Some(id) = valid {
-            return id;
-        }
-        // Corrupt: keep the evidence, then regenerate.
-        let _ = std::fs::rename(&path, data_dir.join("machine.json.bak"));
+    fn read_valid(path: &Path) -> Option<String> {
+        let text = std::fs::read_to_string(path).ok()?;
+        serde_json::from_str::<serde_json::Value>(&text)
+            .ok()?
+            .get("id")?
+            .as_str()
+            .map(str::to_owned)
+            .filter(|id| id.len() == 32 && id.bytes().all(|byte| byte.is_ascii_hexdigit()))
     }
-    let id = uuid::Uuid::new_v4().simple().to_string();
+    let path = data_dir.join("machine.json");
+    if let Some(id) = read_valid(&path) {
+        return id;
+    }
     let _ = std::fs::create_dir_all(data_dir);
-    let _ = std::fs::write(&path, serde_json::json!({ "id": id }).to_string());
-    id
+    let ours = uuid::Uuid::new_v4().simple().to_string();
+    let payload = serde_json::json!({ "id": ours }).to_string();
+    // Claim by exclusive create: exactly one first user writes
+    // the identity; everyone else reads the winner's id back.
+    // A torn read is a winner mid-write — retry briefly before
+    // treating an existing invalid file as corrupt evidence to
+    // set aside as .bak and claim again.
+    for attempt in 0..50 {
+        match std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&path)
+        {
+            Ok(mut file) => {
+                use std::io::Write as _;
+                let _ = file.write_all(payload.as_bytes());
+                return ours;
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+                if let Some(id) = read_valid(&path) {
+                    return id;
+                }
+                if attempt == 25 {
+                    let _ = std::fs::rename(&path, data_dir.join("machine.json.bak"));
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            Err(_) => std::thread::sleep(std::time::Duration::from_millis(10)),
+        }
+    }
+    read_valid(&path).unwrap_or(ours)
 }
 
 /// The stable scratch area (`<tmpdir>/openbutler-daemon`). The dated
@@ -267,6 +291,27 @@ mod tests {
             .mode()
             & 0o777;
         assert_eq!(mode, 0o700, "the data directory is the account's own");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_first_use_agrees_on_one_identity() {
+        let dir = std::env::temp_dir().join(format!("ob-machine-race-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("dir");
+        let results: Vec<String> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    let dir = dir.clone();
+                    scope.spawn(move || super::machine_id(&dir))
+                })
+                .collect();
+            handles
+                .into_iter()
+                .map(|h| h.join().expect("join"))
+                .collect()
+        });
+        assert!(results.iter().all(|id| id == &results[0]), "{results:?}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -49,10 +49,6 @@ impl NativeSandbox {
         static CACHE: std::sync::OnceLock<NativeSandbox> = std::sync::OnceLock::new();
         *CACHE.get_or_init(|| {
             let detected = Self::detect_with(&real_probe());
-            #[cfg(windows)]
-            if detected == Self::Mxc && !mxc_operational() {
-                return Self::ApprovalGated;
-            }
             #[cfg(target_os = "linux")]
             if detected == Self::Bwrap && !bwrap_operational() {
                 return Self::ApprovalGated;
@@ -68,6 +64,20 @@ impl NativeSandbox {
     /// The detection table over an injected probe.
     pub fn detect_with(probe: &Probe) -> Self {
         detect_platform(probe).unwrap_or(Self::ApprovalGated)
+    }
+
+    /// The boundary for one specific spawn-shaped command line:
+    /// on Windows the MXC candidate only counts when this exact
+    /// (backend, shell) pair demonstrably spawns; everywhere
+    /// else the plain detection stands.
+    pub fn detect_for_commandline(commandline: &str) -> Self {
+        let detected = Self::detect();
+        #[cfg(windows)]
+        if detected == Self::Mxc && !mxc_operational_for(commandline) {
+            return Self::ApprovalGated;
+        }
+        let _ = commandline;
+        detected
     }
 
     /// Whether this backend is a real boundary (the label and the gate
@@ -232,13 +242,71 @@ fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
 /// access-denied on a supported build, and a bare `cmd.exe` probe
 /// passed while the real pwsh spawn failed, so the probe mirrors the
 /// real request (shell included) instead of approximating it.
-#[cfg(target_os = "windows")]
-fn mxc_operational() -> bool {
+/// Builds the one MXC command line a run uses. A double quote
+/// anywhere in the parts refuses (`None`): the quoted shape
+/// cannot carry one without altering the text, and silently
+/// stripping quotes would run a different command than the one
+/// that was approved. Callers fail closed on `None`.
+#[cfg(windows)]
+pub fn mxc_window_commandline(
+    executable: &str,
+    launcher_args: &[String],
+    command: &str,
+) -> Option<String> {
+    if executable.contains('"')
+        || launcher_args.iter().any(|flag| flag.contains('"'))
+        || command.contains('"')
+    {
+        return None;
+    }
+    let mut cmdline = String::from("\"");
+    cmdline.push_str(executable);
+    cmdline.push('\u{22}');
+    for flag in launcher_args {
+        cmdline.push_str(" \"");
+        cmdline.push_str(flag);
+        cmdline.push('\u{22}');
+    }
+    cmdline.push_str(" \"");
+    cmdline.push_str(command);
+    cmdline.push('\u{22}');
+    Some(cmdline)
+}
+
+/// Whether MXC can actually create a process running this exact
+/// command line right now, under the same policy shape a real
+/// spawn uses (temp workspace granted, System32 read-only, the
+/// minimal env). Cached per command line for the process life:
+/// the verdict belongs to the (backend, shell) pair, never to
+/// the backend alone — a packaged MSIX shell can be refused
+/// while cmd.exe spawns fine on the same host.
+#[cfg(windows)]
+pub fn mxc_operational_for(commandline: &str) -> bool {
+    static CACHE: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, bool>>> =
+        std::sync::OnceLock::new();
+    let cache = CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Some(hit) = cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .get(commandline)
+    {
+        return *hit;
+    }
+    let verdict = mxc_probe(commandline);
+    cache
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .insert(commandline.to_owned(), verdict);
+    verdict
+}
+
+#[cfg(windows)]
+fn mxc_probe(commandline: &str) -> bool {
     use mxc_sdk::v1::policy::FilesystemPolicy;
     use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
     let temp = std::env::temp_dir();
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
-    let mut request = ContainerRequest::new(mxc_probe_commandline());
+    let mut request = ContainerRequest::new(commandline.to_owned());
     request.filesystem = Some(FilesystemPolicy {
         readwrite_paths: vec![temp.display().to_string()],
         readonly_paths: vec![format!("{system_root}\\System32")],
@@ -258,29 +326,6 @@ fn mxc_operational() -> bool {
         .unwrap_or(false)
 }
 
-/// The probe command line, built the way a real spawn builds it
-/// (quoted executable, dialect flags, quoted command): the default
-/// resolved shell (`pwsh`, else `powershell`, else cmd).
-#[cfg(target_os = "windows")]
-fn mxc_probe_commandline() -> String {
-    for shell in ["pwsh", "powershell"] {
-        if find_on_path(shell) {
-            return format!(
-                "\"{shell}\" \"-NoLogo\" \"-NoProfile\" \"-NonInteractive\" \"-Command\" \"exit 0\""
-            );
-        }
-    }
-    "cmd.exe /c exit 0".to_owned()
-}
-
-#[cfg(target_os = "windows")]
-fn find_on_path(name: &str) -> bool {
-    let exe = format!("{name}.exe");
-    std::env::var_os("PATH")
-        .map(|paths| std::env::split_paths(&paths).any(|dir| dir.join(&exe).is_file()))
-        .unwrap_or(false)
-}
-
 #[cfg(not(any(target_os = "linux", target_os = "macos", windows)))]
 fn detect_platform(_probe: &Probe) -> Option<NativeSandbox> {
     None
@@ -296,7 +341,20 @@ fn detect_platform(_probe: &Probe) -> Option<NativeSandbox> {
 /// Pure, so the golden test pins it on every platform; the spawn runs
 /// it through `sandbox-exec -p` on macOS only.
 pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
-    let quote = |path: &Path| path.display().to_string();
+    // SBPL strings are double-quoted: a path carrying a quote, a
+    // backslash or a newline must not break out of its literal and
+    // inject rules (the profile language is last-match-wins, so an
+    // injected trailing allow would open the filesystem). Escape
+    // in that order — backslash first so later escapes stay intact.
+    let quote = |path: &Path| {
+        path.display()
+            .to_string()
+            .replace('\\', "\\\\")
+            .replace('"', "\\\"")
+            .replace('\n', "\\n")
+            .replace('\r', "\\r")
+            .replace('\t', "\\t")
+    };
     format!(
         r#"(version 1)
 (deny default)

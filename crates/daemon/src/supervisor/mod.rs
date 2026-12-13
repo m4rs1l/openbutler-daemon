@@ -84,13 +84,18 @@ pub fn user_stopped_path(data_dir: &Path) -> std::path::PathBuf {
 }
 
 /// Records an operator stop (the `stop` arm, ordinary stop only).
-pub fn mark_user_stopped(data_dir: &Path) {
-    let _ = std::fs::write(user_stopped_path(data_dir), b"stopped by the operator\\n");
+pub fn mark_user_stopped(data_dir: &Path) -> Result<(), String> {
+    std::fs::write(user_stopped_path(data_dir), b"stopped by the operator\n")
+        .map_err(|error| format!("Could not record the operator stop: {error}"))
 }
 
 /// Forgets the operator stop (any start path).
-pub fn clear_user_stopped(data_dir: &Path) {
-    let _ = std::fs::remove_file(user_stopped_path(data_dir));
+pub fn clear_user_stopped(data_dir: &Path) -> Result<(), String> {
+    match std::fs::remove_file(user_stopped_path(data_dir)) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(format!("Could not clear the operator stop marker: {error}")),
+    }
 }
 
 /// One health pass: a missing host is (re)started, an answering host is
@@ -512,7 +517,7 @@ mod tests {
     #[tokio::test]
     async fn the_health_pass_respects_an_operator_stop() {
         let dir = temp_data_dir("stopped");
-        mark_user_stopped(&dir);
+        mark_user_stopped(&dir).expect("record the operator stop");
         assert!(user_stopped_path(&dir).exists(), "the marker is written");
 
         heal_once(&dir)
@@ -657,13 +662,18 @@ mod tests {
         request
     }
 
-    fn valid_create_payload() -> serde_json::Value {
+    fn valid_create_payload(dir: &Path) -> serde_json::Value {
+        // The anchored sibling tree of this test's data dir: the
+        // only prefix validate_create accepts mounts from.
+        let source = crate::sandbox::lifecycle::account_tree(dir)
+            .join("alice")
+            .join("root");
         serde_json::json!({
             "op": "create",
             "name": "openbutler-sandbox-alice",
             "labels": [["openbutler.account", "alice"]],
             "mounts": [{
-                "source": "/var/lib/openbutler-sandbox/alice/root",
+                "source": source.display().to_string(),
                 "target": "/home/openbutler",
                 "readonly": false
             }],
@@ -680,7 +690,7 @@ mod tests {
         let answer = lifecycle_with(
             &mut admin,
             &dir,
-            &sandbox_request(valid_create_payload()),
+            &sandbox_request(valid_create_payload(&dir)),
             &transport,
         )
         .await
@@ -699,7 +709,7 @@ mod tests {
         let dir = temp_data_dir("sandbox-create-refused");
         let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
         let transport = RecordingTransport::default();
-        let mut payload = valid_create_payload();
+        let mut payload = valid_create_payload(&dir);
         payload["privileged"] = serde_json::Value::Bool(true);
         let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
             .await
@@ -717,7 +727,7 @@ mod tests {
         let dir = temp_data_dir("sandbox-state-mount");
         let mut admin = state_with(&[LIFECYCLE_CAPABILITY]);
         let transport = RecordingTransport::default();
-        let mut payload = valid_create_payload();
+        let mut payload = valid_create_payload(&dir);
         payload["mounts"][0]["source"] = serde_json::json!("/var/lib/openbutler");
         let error = lifecycle_with(&mut admin, &dir, &sandbox_request(payload), &transport)
             .await
@@ -735,7 +745,7 @@ mod tests {
         let error = lifecycle_with(
             &mut member,
             &dir,
-            &sandbox_request(valid_create_payload()),
+            &sandbox_request(valid_create_payload(&dir)),
             &transport,
         )
         .await
@@ -867,6 +877,34 @@ mod tests {
             .await
             .expect_err("a foreign cwd refuses");
         assert!(error.contains("cwd must stay under"), "{error}");
+
+        // Regression (security hunt): traversal spellings normalize
+        // before the prefix check, so `..` cannot smuggle the
+        // effective directory out of the mount — and an honest
+        // in-mount traversal lands on its collapsed path.
+        let traversal = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/home/openbutler/src/../../etc"
+        });
+        let error = lifecycle_with(&mut admin, &dir, &sandbox_request(traversal), &transport)
+            .await
+            .expect_err("a traversing cwd refuses after normalization");
+        assert!(error.contains("cwd must stay under"), "{error}");
+        let honest = serde_json::json!({
+            "op": "exec",
+            "name": "openbutler-sandbox-alice",
+            "command": ["pwd"],
+            "cwd": "/home/openbutler/src/../lib"
+        });
+        lifecycle_with(&mut admin, &dir, &sandbox_request(honest), &transport)
+            .await
+            .expect("an in-mount traversal runs normalized");
+        assert_eq!(
+            transport.execs.lock().unwrap().last().unwrap().2,
+            Some("/home/openbutler/lib".to_owned())
+        );
 
         // The bounds: empty, oversized and non-string payloads refuse
         // before the transport sees anything.

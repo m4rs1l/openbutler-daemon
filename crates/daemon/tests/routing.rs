@@ -29,7 +29,9 @@ fn subscribed(origin: &str) -> (OriginRegistry, mpsc::UnboundedReceiver<Vec<u8>>
             outputs: Arc::new(Mutex::new(
                 HashMap::<String, mpsc::UnboundedSender<_>>::new(),
             )),
-            probes: Arc::new(Mutex::new(HashMap::<String, oneshot::Sender<_>>::new())),
+            shell: "posix".to_owned(),
+            platform: "linux-x86_64".to_owned(),
+            sandbox: "bwrap".to_owned(),
         },
         OriginBinding {
             account_id: "routing-test".to_owned(),

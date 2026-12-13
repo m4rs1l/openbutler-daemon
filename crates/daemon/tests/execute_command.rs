@@ -456,3 +456,81 @@ fn a_cd_through_a_junction_into_state_is_refused_at_execution() {
     let _ = std::fs::remove_dir_all(&dir);
     let _ = std::fs::remove_dir_all(&env.data_dir);
 }
+
+/// Regression (security hunt): a PowerShell backtick-escaped
+/// absolute state path (`cat `C:\...\keys.json`) classified
+/// Outside — an approvable prompt in scoped modes and a silent
+/// read on the direct-execute path — because the escape
+/// characters were ordinary filename bytes to the classifier.
+/// Backticks are stripped before classification, so the shape
+/// answers State and the execution guard refuses it.
+#[test]
+fn a_backtick_escaped_state_path_is_state_and_refused() {
+    let dir = temp_data_dir("exec-backtick");
+    let env = environment(&dir);
+    std::fs::write(env.data_dir.join("keys.json"), "STATESECRET\n").unwrap();
+    let cmd = format!("cat `{}", env.data_dir.join("keys.json").display());
+    assert_eq!(
+        command_scope(&cmd, &env.workspace_root, &env),
+        WorkspaceScope::State,
+        "the classifier sees through the PowerShell escape"
+    );
+    let value = command(&cmd, &env);
+    assert_eq!(value["status"], "error", "{value}");
+    assert_eq!(
+        value["error"],
+        openbutler_daemon::self_protected::REFUSAL,
+        "{value}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+    let _ = std::fs::remove_dir_all(&env.data_dir);
+}
+
+/// Regression (security hunt): the daemon's environment never
+/// reaches a child shell wholesale — provider credentials are a
+/// supported daemon configuration, and a full inherit handed
+/// them to any model command that prints its environment. The
+/// spawn now carries an explicit allowlist (the MXC path's
+/// construction). Child-process leg: edition 2024 `set_var` is
+/// unsafe and the workspace forbids unsafe, so the secret rides
+/// the re-executed test binary's environment.
+mod env_leak_regression {
+    use super::*;
+
+    const CHILD_MARKER: &str = "OB_EXEC_ENV_CHILD";
+    const SECRET: &str = "OB_POC_PROVIDER_SECRET";
+
+    #[test]
+    fn daemon_env_does_not_reach_the_child_shell() {
+        if std::env::var_os(CHILD_MARKER).is_some() {
+            let dir = temp_data_dir("exec-env-child");
+            let env = environment(&dir);
+            #[cfg(windows)]
+            let probe = format!("echo $env:{SECRET}");
+            #[cfg(not(windows))]
+            let probe = format!("echo ${SECRET}");
+            let value = command(&probe, &env);
+            assert_eq!(value["status"], "completed", "{value}");
+            assert!(
+                !value["stdout"]
+                    .as_str()
+                    .unwrap_or_default()
+                    .contains("leaked-value"),
+                "the daemon secret must not reach the child shell: {value}"
+            );
+            let _ = std::fs::remove_dir_all(&dir);
+            let _ = std::fs::remove_dir_all(&env.data_dir);
+            return;
+        }
+
+        let status = std::process::Command::new(std::env::current_exe().expect("test binary"))
+            .arg("daemon_env_does_not_reach_the_child_shell")
+            .arg("--exact")
+            .arg("--nocapture")
+            .env(CHILD_MARKER, "1")
+            .env(SECRET, "leaked-value")
+            .status()
+            .expect("spawn the child");
+        assert!(status.success(), "the child must prove the allowlist");
+    }
+}

@@ -136,6 +136,28 @@ impl TurnRunner {
                                         None => context,
                                     }
                                 };
+                                // The gate's boundary fact is per (backend,
+                                // configured shell): a packaged MSIX shell
+                                // MXC refuses can never claim the boundary
+                                // the backend alone would suggest.
+                                let context = {
+                                    let boundary = match crate::tools::execute_command::shell::resolve_shell(
+                                        request.command_shell.as_deref(),
+                                    ) {
+                                        Ok(resolved) => match crate::sandbox::native::mxc_window_commandline(
+                                            &resolved.executable,
+                                            &resolved.launcher_args,
+                                            "exit 0",
+                                        ) {
+                                            Some(line) => crate::sandbox::native::NativeSandbox::detect_for_commandline(
+                                                &line,
+                                            ),
+                                            None => crate::sandbox::native::NativeSandbox::ApprovalGated,
+                                        },
+                                        Err(_) => crate::sandbox::native::NativeSandbox::ApprovalGated,
+                                    };
+                                    context.with_native_boundary(boundary.has_boundary())
+                                };
                                 // The state set is never approvable: refuse
                                 // before the proposal, the same
                                 // fail-before-the-pair shape as invalid host
@@ -150,10 +172,18 @@ impl TurnRunner {
                                 )
                                 .await
                                 {
-                                    Err(failure) => (
-                                        json!({ "status": "error", "error": failure.to_string() }),
-                                        false,
-                                    ),
+                                    Err(failure) => {
+                                        let mut result = json!({
+                                            "status": "error",
+                                            "error": failure.to_string()
+                                        });
+                                        if let Some(remediation) =
+                                            failure.remediation(&self.data_root, &context.origin)
+                                        {
+                                            result["remediation"] = remediation;
+                                        }
+                                        (result, false)
+                                    }
                                     Ok(GateDecision::Refused { message }) => {
                                         (json!({ "status": "error", "error": message }), false)
                                     }
@@ -221,7 +251,7 @@ impl TurnRunner {
                                                 .chars()
                                                 .take(200)
                                                 .collect();
-                                            let _ =
+                                            if let Err(error) =
                                                 crate::auto_review::approvals::record_denial(
                                                     &self.data_root,
                                                     crate::auto_review::approvals::Denial {
@@ -239,7 +269,12 @@ impl TurnRunner {
                                                             .account_id
                                                             .clone(),
                                                     },
+                                                ) {
+                                                eprintln!(
+                                                    "openbutlerd: could not record the denial for {}: {error}",
+                                                    definition.name
                                                 );
+                                            }
                                             push_notice(
                                                 state,
                                                 turn_id,

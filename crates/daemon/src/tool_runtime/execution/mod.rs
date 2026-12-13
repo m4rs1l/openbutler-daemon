@@ -9,7 +9,6 @@
 pub use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
-use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 pub mod container;
 pub mod local;
@@ -44,59 +43,6 @@ pub fn host_property_in(data_dir: &std::path::Path) -> serde_json::Value {
         "enum": hosts,
         "description": "Execution host for this call; defaults to this session's workspace host. Only 'container' may override."
     })
-}
-
-/// One job's position in its lifecycle. Forward-only: a terminal state
-/// has no outgoing transition.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum JobState {
-    Accepted,
-    Running,
-    Finished,
-    Failed,
-    Cancelled,
-    TimedOut,
-}
-
-impl JobState {
-    /// Whether `self → next` is a transition the contract allows.
-    pub fn can_transition(self, next: JobState) -> bool {
-        use JobState::*;
-        matches!(
-            (self, next),
-            (Accepted, Running)
-                | (Accepted, Failed)
-                | (Accepted, Cancelled)
-                | (Running, Finished)
-                | (Running, Failed)
-                | (Running, Cancelled)
-                | (Running, TimedOut)
-        )
-    }
-
-    /// A terminal state accepts nothing further.
-    pub fn is_terminal(self) -> bool {
-        matches!(
-            self,
-            JobState::Finished | JobState::Failed | JobState::Cancelled | JobState::TimedOut
-        )
-    }
-}
-
-/// What an executor reports about a job. `Output` frames carry a
-/// sequence number so a reconnecting consumer can resume mid-stream.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum JobEvent {
-    State {
-        job_id: u64,
-        state: JobState,
-    },
-    Output {
-        job_id: u64,
-        seq: u64,
-        channel: &'static str,
-        text: String,
-    },
 }
 
 /// The only failure `resolve` answers with today: a host whose backend
@@ -145,29 +91,55 @@ impl std::fmt::Display for BackendFailure {
     }
 }
 
+/// The install command for an origin machine on `platform`
+/// (`windows-*`, `linux-*`, `macos-*`, ... as the executor declares
+/// it at subscribe). Unknown platform gets the instruction form:
+/// guessing an installer dialect for an unknown machine is worse
+/// than saying it plainly.
+pub fn install_command_for(platform: Option<&str>) -> String {
+    match platform {
+        Some(platform) if platform.starts_with("windows") => {
+            "irm https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.ps1 | iex"
+                .to_owned()
+        }
+        Some(platform) if platform.starts_with("linux") || platform.starts_with("macos") => {
+            "curl -fsSL https://raw.githubusercontent.com/m4rs1l/openbutler/main/install.sh | sh"
+                .to_owned()
+        }
+        _ => "Install OpenButler on the origin machine, then run: openbutler executor start"
+            .to_owned(),
+    }
+}
+
+impl BackendFailure {
+    /// Structured remediation for this failure at the origin:
+    /// the install command for the platform that origin enrolled
+    /// with. The pinned sentence stays the `error` field; this rides
+    /// beside it so clients render the way out without recomputing.
+    pub fn remediation(
+        &self,
+        data_dir: &std::path::Path,
+        origin: &str,
+    ) -> Option<serde_json::Value> {
+        match self {
+            BackendFailure::OriginUnreachable => {
+                let platform = crate::store::executor_origins::ExecutorOriginStore::new(data_dir)
+                    .platform_of(origin)
+                    .ok()
+                    .flatten();
+                Some(serde_json::json!({
+                    "installCommand": install_command_for(platform.as_deref())
+                }))
+            }
+            BackendFailure::Unavailable(_) => None,
+        }
+    }
+}
+
 /// One execution backend. Backends never decide security: the pipeline
 /// has already gated the call; this is where it runs.
 pub trait ToolBackend: Send + Sync {
     fn host(&self) -> ExecutionHost;
-    /// Classifies the call where the files live (spec: remote client
-    /// executor, faz8a task 5). Local backends inherit the definition's
-    /// own scope hook — `None` means "use it"; a remote backend asks
-    /// its origin and answers `None` only when the probe died.
-    fn classify(
-        &self,
-        definition: &ToolDefinition,
-        context: &ToolCallContext,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Option<WorkspaceScope>> + Send + '_>>
-    {
-        let _ = (definition, context);
-        Box::pin(async { None })
-    }
-    /// Whether a workspace without a reachable origin must fail the
-    /// job with the pinned sentence instead of falling back to the
-    /// local scope hook.
-    fn requires_origin(&self) -> bool {
-        false
-    }
     fn execute(&self, definition: &ToolDefinition, ctx: ToolCallContext) -> ToolFuture;
 }
 
@@ -218,16 +190,15 @@ mod tests {
     use super::*;
 
     #[test]
-    fn job_states_only_move_forward() {
-        assert!(JobState::Accepted.can_transition(JobState::Running));
-        assert!(JobState::Running.can_transition(JobState::Finished));
+    fn install_command_matches_the_origin_platform() {
+        assert!(install_command_for(Some("windows-x86_64")).contains("install.ps1"));
+        assert!(install_command_for(Some("linux-x86_64")).contains("install.sh"));
+        assert!(install_command_for(Some("macos-aarch64")).contains("install.sh"));
+        assert!(install_command_for(None).contains("executor start"));
         assert!(
-            !JobState::Finished.can_transition(JobState::Running),
-            "terminal states stay terminal"
+            install_command_for(Some("plan9-arm64")).contains("executor start"),
+            "unknown platforms get the instruction form, not a guessed dialect"
         );
-        assert!(!JobState::Running.can_transition(JobState::Accepted));
-        assert!(JobState::TimedOut.is_terminal());
-        assert!(!JobState::Running.is_terminal());
     }
 
     #[test]

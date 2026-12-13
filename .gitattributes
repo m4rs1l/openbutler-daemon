@@ -10,6 +10,7 @@
 *.md text eol=lf
 *.yml text eol=lf
 *.sh text eol=lf
+.githooks/* text eol=lf
 
 # The prompt assets are a byte contract with the legacy sources: git must
 # never rewrite their line endings on any platform, in any module's

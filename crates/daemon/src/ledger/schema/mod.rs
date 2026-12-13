@@ -21,7 +21,7 @@ use migrations::migrate;
 
 /// The shape this build expects. Bump it when a migration is added below;
 /// an older file is upgraded on the next open, never by hand.
-pub const SCHEMA_VERSION: i64 = 18;
+pub const SCHEMA_VERSION: i64 = 19;
 
 static OPEN_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 

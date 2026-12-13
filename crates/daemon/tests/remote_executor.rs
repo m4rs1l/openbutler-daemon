@@ -20,11 +20,9 @@ use openbutler_daemon::tool_runtime::pipeline::{
     ApprovalOutcome, GateDecision, ToolCallContext, ToolDefinition, assess_routed, run_tool_call,
 };
 use openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope;
-use openbutler_protocol::DAEMON_PROTOCOL_VERSION;
+
 use openbutler_protocol::envelope::DaemonRequest;
-use openbutler_protocol::job::{
-    ClassifyAnswer, JOB_CLASSIFY, JOB_OFFER, JOB_OUTPUT, JOB_RESULT, JobResult, ScopeAnswer,
-};
+use openbutler_protocol::job::{JOB_OUTPUT, JOB_RESULT, JOB_RUN, JobResult};
 use serde_json::json;
 use tokio::sync::mpsc;
 
@@ -58,10 +56,13 @@ fn echo_tool() -> ToolDefinition {
 }
 
 fn context(dir: &Path, origin: &str) -> ToolCallContext {
+    // The workspace sits beside the data dir, never inside it: the
+    // state set owns everything under the data dir.
+    let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
     ToolCallContext::new(
         json!({ "command": "echo remote" }),
         ApprovalMode::Workspace,
-        dir.join("workspace"),
+        workspace,
         ExecutionHost::Client,
         dir.join("scratch"),
         dir.to_path_buf(),
@@ -87,7 +88,9 @@ fn remote_handle() -> (OriginHandle, mpsc::UnboundedReceiver<Vec<u8>>) {
         to_origin: tx,
         pending: Arc::new(Mutex::new(HashMap::new())),
         outputs: Arc::new(Mutex::new(HashMap::new())),
-        probes: Arc::new(Mutex::new(HashMap::new())),
+        shell: "posix".to_owned(),
+        platform: "linux-x86_64".to_owned(),
+        sandbox: "bwrap".to_owned(),
     };
     (handle, rx)
 }
@@ -108,26 +111,13 @@ async fn a_remote_job_classifies_offers_and_completes() {
     registry().subscribe(origin, handle, test_binding());
 
     let fake = tokio::spawn(async move {
-        // The classify probe: answer from the origin's own files.
-        let probe = parse_frame(rx.recv().await.expect("classify probe"));
-        assert_eq!(probe.action, JOB_CLASSIFY, "the gate probes first");
-        let answer = fake_handle
-            .probes
-            .lock()
-            .unwrap()
-            .remove(&probe.id)
-            .expect("the probe is registered");
-        answer
-            .send(ClassifyAnswer {
-                scope: ScopeAnswer::Workspace,
-            })
-            .expect("the waiter lives");
-
-        // Exactly one offer, then one output chunk and the result.
-        let offer = parse_frame(rx.recv().await.expect("offer"));
-        assert_eq!(offer.action, JOB_OFFER, "one offer follows the gate");
+        // The gate is daemon-side lexical now: no probe travels.
+        // Exactly one run, then one output chunk and the result.
+        let offer = parse_frame(rx.recv().await.expect("run"));
+        assert_eq!(offer.action, JOB_RUN, "one run follows the gate");
+        assert_eq!(offer.payload["command"], "echo remote");
         let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
-        assert!(rx.try_recv().is_err(), "exactly one offer");
+        assert!(rx.try_recv().is_err(), "exactly one run");
 
         let outputs = fake_handle.outputs.lock().unwrap();
         let output = outputs.get(&job_id).expect("output lane registered");
@@ -149,7 +139,7 @@ async fn a_remote_job_classifies_offers_and_completes() {
                 state: "finished".to_owned(),
                 exit_code: Some(0),
                 error: None,
-                result: None,
+                boundary: Some("bwrap".to_owned()),
             })
             .expect("the waiter lives");
     });
@@ -157,10 +147,10 @@ async fn a_remote_job_classifies_offers_and_completes() {
     let ctx = context(&dir, origin);
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
-        .expect("a subscribed origin classifies");
+        .expect("a subscribed origin gates");
     assert!(
         matches!(decision, GateDecision::AutoApproved),
-        "the origin said workspace: {decision:?}"
+        "the workspace classifies inside lexically: {decision:?}"
     );
 
     let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
@@ -184,114 +174,175 @@ async fn a_remote_job_classifies_offers_and_completes() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A non-shell tool's result value travels home verbatim: when the
-/// origin's terminal frame carries a result body, the backend
-/// returns it instead of reconstructing a shell-shaped answer.
+/// An origin that declared no sandbox boundary is unbounded:
+/// its in-workspace shell call goes to manual approval exactly
+/// like a local host without a native layer.
 #[tokio::test]
-async fn a_result_value_from_the_origin_returns_verbatim() {
-    let origin = "machine-verbatim-1";
-    let dir = temp_data_dir("remote-verbatim");
-    let (handle, mut rx) = remote_handle();
-    let fake_handle = handle.clone();
-
-    let fake = tokio::spawn(async move {
-        let offer = parse_frame(rx.recv().await.expect("offer"));
-        assert_eq!(offer.action, JOB_OFFER);
-        let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
-        let mut pending = fake_handle.pending.lock().unwrap();
-        let result = pending.remove(&job_id).expect("result lane registered");
-        result
-            .send(JobResult {
-                job_id,
-                state: "finished".to_owned(),
-                exit_code: Some(0),
-                error: None,
-                result: Some(Box::new(json!({
-                    "status": "completed",
-                    "path": "hello.txt",
-                    "content": "from the origin file",
-                }))),
-            })
-            .expect("the waiter lives");
-    });
-
-    let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
-    let outcome = backend.execute(&echo_tool(), context(&dir, origin)).await;
-    assert_eq!(outcome["content"], "from the origin file", "{outcome}");
-    assert_eq!(outcome["path"], "hello.txt", "{outcome}");
-
-    fake.await.expect("the fake ran");
-    registry().drop_origin(origin);
-    let _ = std::fs::remove_dir_all(&dir);
-}
-
-#[tokio::test]
-async fn a_state_classify_refuses_before_any_offer() {
-    let origin = "machine-state-1";
-    let dir = temp_data_dir("remote-state");
-    let (handle, mut rx) = remote_handle();
-    let fake_handle = handle.clone();
+async fn an_unbounded_origin_shell_call_needs_approval() {
+    let origin = "machine-unbounded-1";
+    let dir = temp_data_dir("remote-unbounded");
+    let (mut handle, _rx) = remote_handle();
+    handle.sandbox = "none".to_owned();
     registry().subscribe(origin, handle, test_binding());
-
-    let fake = tokio::spawn(async move {
-        let probe = parse_frame(rx.recv().await.expect("classify probe"));
-        let answer = fake_handle
-            .probes
-            .lock()
-            .unwrap()
-            .remove(&probe.id)
-            .expect("the probe is registered");
-        answer
-            .send(ClassifyAnswer {
-                scope: ScopeAnswer::State,
-            })
-            .expect("the waiter lives");
-        // No offer may follow: the gate refuses first.
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        assert!(
-            rx.try_recv().is_err(),
-            "a state answer never reaches an offer"
-        );
-    });
 
     let ctx = context(&dir, origin);
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
-        .expect("a subscribed origin classifies");
+        .expect("a subscribed origin gates");
+    assert!(
+        matches!(&decision, GateDecision::NeedsApproval { gate_reason } if *gate_reason == openbutler_daemon::tool_runtime::pipeline::GateReason::ManualReview),
+        "unbounded origin shell needs approval: {decision:?}"
+    );
+
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A file_read decomposes into origin commands: a probe, then the
+/// base64 read; the daemon shapes the local reader's result from
+/// the fetched bytes.
+#[tokio::test]
+async fn a_file_read_decomposes_into_probe_and_read_commands() {
+    use base64::Engine;
+    let origin = "machine-read-1";
+    let dir = temp_data_dir("remote-read");
+    let (handle, mut rx) = remote_handle();
+    let fake_handle = handle.clone();
+
+    let fake = tokio::spawn(async move {
+        // First run: the probe. Answer `file 5`.
+        let probe = parse_frame(rx.recv().await.expect("probe run"));
+        assert_eq!(probe.action, JOB_RUN);
+        let probe_cmd = probe.payload["command"].as_str().expect("command");
+        assert!(
+            probe_cmd.contains("hello.txt"),
+            "probe targets the file: {probe_cmd}"
+        );
+        let probe_id = probe.payload["jobId"].as_str().expect("jobId").to_owned();
+        let sender = fake_handle
+            .outputs
+            .lock()
+            .unwrap()
+            .get(&probe_id)
+            .cloned()
+            .expect("lane");
+        sender
+            .send(openbutler_protocol::job::JobOutput {
+                job_id: probe_id.clone(),
+                seq: 1,
+                stream: "stdout".to_owned(),
+                chunk: "file 5\n".to_owned(),
+            })
+            .expect("lane lives");
+        drop(sender);
+        fake_handle
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&probe_id)
+            .expect("waiter")
+            .send(JobResult {
+                job_id: probe_id,
+                state: "finished".to_owned(),
+                exit_code: Some(0),
+                error: None,
+                boundary: Some("bwrap".to_owned()),
+            })
+            .expect("waiter lives");
+
+        // Second run: the read, answered with base64 of `hello`.
+        let read = parse_frame(rx.recv().await.expect("read run"));
+        assert_eq!(read.action, JOB_RUN);
+        let read_id = read.payload["jobId"].as_str().expect("jobId").to_owned();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(b"hello");
+        let sender = fake_handle
+            .outputs
+            .lock()
+            .unwrap()
+            .get(&read_id)
+            .cloned()
+            .expect("lane");
+        sender
+            .send(openbutler_protocol::job::JobOutput {
+                job_id: read_id.clone(),
+                seq: 1,
+                stream: "stdout".to_owned(),
+                chunk: b64,
+            })
+            .expect("lane lives");
+        drop(sender);
+        fake_handle
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&read_id)
+            .expect("waiter")
+            .send(JobResult {
+                job_id: read_id,
+                state: "finished".to_owned(),
+                exit_code: Some(0),
+                error: None,
+                boundary: Some("bwrap".to_owned()),
+            })
+            .expect("waiter lives");
+    });
+
+    let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
+    let definition = openbutler_daemon::tool_runtime::catalog::native_definition(
+        "file_read",
+        &dir.join("workspace"),
+        None,
+    )
+    .expect("definition");
+    let mut ctx = context(&dir, origin);
+    ctx.input = json!({ "path": "hello.txt" });
+    let outcome = backend.execute(&definition, ctx).await;
+    assert_eq!(outcome["status"], "completed", "{outcome}");
+    assert_eq!(outcome["content"], "hello", "{outcome}");
+    assert_eq!(outcome["sizeBytes"], 5, "{outcome}");
+
+    fake.await.expect("the fake ran");
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+#[tokio::test]
+async fn a_state_target_refuses_before_any_run() {
+    let origin = "machine-state-1";
+    let dir = temp_data_dir("remote-state");
+    let (handle, _rx) = remote_handle();
+    registry().subscribe(origin, handle, test_binding());
+
+    // The call's cwd is the daemon data dir itself: lexical scope
+    // answers State and the gate refuses with the pinned sentence.
+    let mut ctx = context(&dir, origin);
+    ctx.input = json!({ "command": "echo x", "cwd": dir.display().to_string() });
+    let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
+        .await
+        .expect("a subscribed origin gates");
     assert!(
         matches!(&decision, GateDecision::Refused { message } if message.as_str() == openbutler_daemon::self_protected::REFUSAL),
         "state refuses with the pinned sentence: {decision:?}"
     );
-    fake.await.expect("the fake ran");
 
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[tokio::test]
-async fn a_disconnect_before_the_classify_answer_fails_with_the_pinned_sentence() {
-    let origin = "machine-gone-1";
+async fn an_offline_origin_fails_with_the_pinned_sentence() {
+    let origin = "machine-never-1";
     let dir = temp_data_dir("remote-gone");
-    let (handle, rx) = remote_handle();
-    registry().subscribe(origin, handle, test_binding());
-
-    // The origin takes the probe and never answers: its lane closes.
-    drop(rx);
-
     let ctx = context(&dir, origin);
     let error = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
-        .expect_err("a silent origin fails the job");
+        .expect_err("an unsubscribed origin fails the job");
     assert_eq!(
         error.to_string(),
         MISSING_ORIGIN_SENTENCE,
         "the cause renders the pinned sentence"
     );
-
-    registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 // --- over the wire (the pump routes) ---------------------------------------
 
 #[cfg(windows)]
@@ -421,12 +472,22 @@ async fn an_oversized_inbound_frame_closes_the_executor_connection() {
 async fn the_pump_routes_a_full_job_over_the_wire() {
     let data_dir = temp_data_dir("remote-pump");
     let (host, served, mut stream) = serve_one(&data_dir).await;
+    use openbutler_protocol::job::EXECUTOR_PROTOCOL_VERSION;
+
+    // Hello first: the v3 bridge range negotiates to 3.
+    let hello_ack = exchange(
+        &mut stream,
+        r#"{"version":3,"id":"hello1","action":"executor.hello","protocolMin":3,"protocolMax":3,"executorVersion":"0.1.0","capabilities":["cancel"],"shell":"powershell","sandbox":"mxc"}"#,
+    )
+    .await;
+    let hello_value: serde_json::Value = serde_json::from_str(&hello_ack).expect("hello ack");
+    assert_eq!(hello_value["result"]["chosenVersion"], 3, "{hello_ack}");
 
     let origin = "machine-pump-1";
     let ack = exchange(
         &mut stream,
         &format!(
-            r#"{{"version":2,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+            r#"{{"version":3,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
         ),
     )
     .await;
@@ -436,40 +497,27 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     // The wire subscribe rode the machine pipe (empty account), so
     // its records carry the empty owner the binding allows.
     let handle = registry().get(origin).expect("the pump registered");
+    assert_eq!(
+        handle.shell, "powershell",
+        "the hello shell rides the handle"
+    );
+    assert_eq!(
+        handle.sandbox, "mxc",
+        "the declared boundary rides the handle"
+    );
     let dir = temp_data_dir("remote-pump-caller");
     let ctx = context(&dir, origin).with_account("");
 
-    // The origin side, over the socket: classify echo, then output and
-    // result for the offer it receives.
+    // The origin side, over the socket: one run, then output + result.
     let origin_side = tokio::spawn(async move {
-        let probe_line = read_line(&mut stream).await;
-        let probe: DaemonRequest = serde_json::from_str(&probe_line).expect("probe frame");
-        assert_eq!(probe.action, JOB_CLASSIFY, "the gate probes first");
-        let echo = serde_json::to_string(&DaemonRequest {
-            version: DAEMON_PROTOCOL_VERSION,
-            id: probe.id,
-            action: JOB_CLASSIFY.to_owned(),
-            payload: serde_json::to_value(ClassifyAnswer {
-                scope: ScopeAnswer::Workspace,
-            })
-            .expect("answer")
-            .as_object()
-            .expect("object")
-            .clone(),
-        })
-        .expect("echo");
-        let mut payload = echo.into_bytes();
-        payload.push(b'\n');
-        use tokio::io::AsyncWriteExt;
-        stream.write_all(&payload).await.unwrap();
-
-        let offer_line = read_line(&mut stream).await;
-        let offer: DaemonRequest = serde_json::from_str(&offer_line).expect("offer frame");
-        assert_eq!(offer.action, JOB_OFFER, "one offer follows the gate");
-        let job_id = offer.payload["jobId"].as_str().expect("jobId").to_owned();
+        let run_line = read_line(&mut stream).await;
+        let run: DaemonRequest = serde_json::from_str(&run_line).expect("run frame");
+        assert_eq!(run.action, JOB_RUN, "one run follows the gate");
+        assert_eq!(run.version, EXECUTOR_PROTOCOL_VERSION);
+        let job_id = run.payload["jobId"].as_str().expect("jobId").to_owned();
 
         let output = serde_json::to_string(&DaemonRequest {
-            version: DAEMON_PROTOCOL_VERSION,
+            version: EXECUTOR_PROTOCOL_VERSION,
             id: format!("out-{job_id}"),
             action: JOB_OUTPUT.to_owned(),
             payload: json!({
@@ -485,16 +533,18 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
         .expect("output frame");
         let mut payload = output.into_bytes();
         payload.push(b'\n');
+        use tokio::io::AsyncWriteExt;
         stream.write_all(&payload).await.unwrap();
 
         let result = serde_json::to_string(&DaemonRequest {
-            version: DAEMON_PROTOCOL_VERSION,
+            version: EXECUTOR_PROTOCOL_VERSION,
             id: format!("res-{job_id}"),
             action: JOB_RESULT.to_owned(),
             payload: json!({
                 "jobId": job_id,
                 "state": "finished",
                 "exitCode": 0,
+                "boundary": "mxc",
             })
             .as_object()
             .expect("object")
@@ -509,10 +559,10 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
 
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
-        .expect("the wire answered the probe");
+        .expect("the subscribed origin gates lexically");
     assert!(
         matches!(decision, GateDecision::AutoApproved),
-        "the origin said workspace: {decision:?}"
+        "in-workspace classifies inside: {decision:?}"
     );
 
     let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
@@ -528,7 +578,6 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     let _ = std::fs::remove_dir_all(&data_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
-
 /// The claim binds to the admitting account: a second account cannot
 /// steal a live origin, and revoking the owning member kills its pump
 /// at the next job frame (the lease re-verification), unregistering
@@ -702,4 +751,137 @@ async fn an_origin_claim_requires_the_enrolled_credential() {
     stop(&host, served).await;
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn hello_disjoint_ranges_refuse_with_the_update_sentence() {
+    let data_dir = temp_data_dir("remote-hello-disjoint");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let refused = exchange(
+        &mut stream,
+        r#"{"version":99,"id":"hello1","action":"executor.hello","protocolMin":5,"protocolMax":6,"executorVersion":"9.9.9","capabilities":[]}"#,
+    )
+    .await;
+    assert!(
+        refused.contains("No common executor protocol version"),
+        "disjoint hello refuses with the update sentence: {refused}"
+    );
+    assert!(
+        refused.contains("Update the daemon"),
+        "an executor ahead of the daemon is sent to update the daemon: {refused}"
+    );
+
+    use tokio::io::AsyncReadExt;
+    let mut probe = [0u8; 8];
+    let read = stream.read(&mut probe).await.unwrap_or(0);
+    assert_eq!(read, 0, "the refused hello closes the connection");
+
+    stop(&host, served).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn hello_below_range_refuses_toward_updating_the_executor() {
+    let data_dir = temp_data_dir("remote-hello-below");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let refused = exchange(
+        &mut stream,
+        r#"{"version":0,"id":"hello1","action":"executor.hello","protocolMin":0,"protocolMax":1,"executorVersion":"0.0.1","capabilities":[]}"#,
+    )
+    .await;
+    assert!(
+        refused.contains("openbutler executor update"),
+        "an executor behind the daemon is sent to update itself: {refused}"
+    );
+
+    stop(&host, served).await;
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[tokio::test]
+async fn hello_overlap_then_subscribe_at_the_chosen_version() {
+    let data_dir = temp_data_dir("remote-hello-overlap");
+    let (host, served, mut stream) = serve_one(&data_dir).await;
+
+    let ack = exchange(
+        &mut stream,
+        r#"{"version":2,"id":"hello1","action":"executor.hello","protocolMin":1,"protocolMax":3,"executorVersion":"0.2.0","capabilities":["classify"]}"#,
+    )
+    .await;
+    let ack_value: serde_json::Value = serde_json::from_str(&ack).expect("hello ack parses");
+    assert_eq!(
+        ack_value["result"]["chosenVersion"], 3,
+        "the highest common version is chosen: {ack}"
+    );
+
+    let origin = "machine-hello-1";
+    let sub_ack = exchange(
+        &mut stream,
+        &format!(
+            r#"{{"version":3,"id":"sub1","action":"executor.subscribe","originId":"{origin}"}}"#
+        ),
+    )
+    .await;
+    assert!(
+        sub_ack.contains("subscribed"),
+        "subscribe after hello acks: {sub_ack}"
+    );
+    assert!(registry().get(origin).is_some(), "the pump registered");
+
+    stop(&host, served).await;
+    registry().drop_origin(origin);
+    let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn remote_scope_reads_the_command_text_like_the_local_hook() {
+    use openbutler_daemon::tool_runtime::execution::remote::remote_scope;
+    let dir = temp_data_dir("remote-scope-parity");
+    let scope_of = |input: serde_json::Value| {
+        let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
+        let ctx = ToolCallContext::new(
+            input,
+            ApprovalMode::Workspace,
+            workspace,
+            ExecutionHost::Client,
+            dir.join("scratch"),
+            dir.clone(),
+            "ses-AAAAAAAAA".to_owned(),
+            None,
+        )
+        .expect("plain input carries no timeout field");
+        remote_scope("execute_command", &ctx)
+    };
+    assert_eq!(
+        scope_of(json!({ "command": "echo hi" })),
+        WorkspaceScope::Workspace,
+        "a bare in-workspace command stays inside"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cd /etc && ls" })),
+        WorkspaceScope::Outside,
+        "a cd out of the workspace leaves it, like the local hook"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cat /etc/hosts" })),
+        WorkspaceScope::Outside,
+        "an absolute outside path token leaves it"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cat ../outside.txt" })),
+        WorkspaceScope::Outside,
+        "a parent reference resolves out of the workspace"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "echo $OPENBUTLER_DATA_DIR" })),
+        WorkspaceScope::State,
+        "the data-dir variable is the state set, never downgraded"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "ls", "cwd": "/etc" })),
+        WorkspaceScope::Outside,
+        "an outside cwd decides before the text is read"
+    );
 }

@@ -10,14 +10,29 @@ use std::path::Path;
 
 /// Whether `path` sits inside one of the trusted entries. Component
 /// matching on purpose: `/home/u/project-evil` does not match
-/// `/home/u/project`.
+/// `/home/u/project`. Both sides are resolved through their
+/// existing parents first, so a symlink/junction inside a trusted
+/// root that points outside does not inherit the trust by name —
+/// the filesystem's answer decides, the same authority the scope
+/// classifier reads.
 pub fn is_whitelisted(path: &Path, entries: &[String]) -> bool {
     if entries.is_empty() {
         return false;
     }
-    let target = collapse(path);
+    let resolve = |candidate: &Path| {
+        // Resolution through existing parents; when the walk gives
+        // up (a `..` ending a still-missing tail), fall back to the
+        // same absolutized lexical form the pre-resolution matcher
+        // compared, so a nonexistent trusted tree keeps its old
+        // lexical answer instead of matching nothing.
+        let resolved =
+            crate::tool_runtime::workspace_scope::resolve_through_existing_parents(candidate)
+                .unwrap_or_else(|| std::env::current_dir().unwrap_or_default().join(candidate));
+        crate::state::strip_windows_prefix(&collapse(&resolved))
+    };
+    let target = collapse(&resolve(path));
     entries.iter().any(|entry| {
-        let entry = collapse(Path::new(entry.trim_end_matches(['/', '\\'])));
+        let entry = collapse(&resolve(Path::new(entry.trim_end_matches(['/', '\\']))));
         target.starts_with(&entry)
     })
 }

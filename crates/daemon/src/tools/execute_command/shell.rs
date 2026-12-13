@@ -100,9 +100,6 @@ impl ShellEnvironment {
 // Flags belong to the dialect, never to a machine: PowerShell and CMD
 // parse their own command line, POSIX shells read one trailing string,
 // and WSL execs bash inside the guest.
-const POWERSHELL_FLAGS: [&str; 4] = ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"];
-const CMD_FLAGS: [&str; 3] = ["/d", "/s", "/c"];
-const POSIX_FLAGS: [&str; 1] = ["-c"];
 const WSL_FLAGS: [&str; 3] = ["-e", "bash", "-c"];
 
 /// Joins the way the *injected* platform joins, so fixtures behave the
@@ -122,24 +119,21 @@ fn base_name(executable: &str) -> String {
 }
 
 /// The executable's own filename picks the dialect, so an arbitrary path
-/// maps exactly like its preset twin; anything else is POSIX.
+/// maps exactly like its preset twin; anything else is POSIX. The
+/// file-name rule itself lives in the protocol kernel, shared with
+/// the executor's capability declaration.
 fn dialect_of(executable: &str) -> ShellDialect {
-    match base_name(executable).as_str() {
-        "pwsh" | "powershell" => ShellDialect::Powershell,
+    match openbutler_protocol::shell::dialect_of(executable) {
+        "powershell" => ShellDialect::Powershell,
         "cmd" => ShellDialect::Cmd,
         _ => ShellDialect::Posix,
     }
 }
 
 fn flags_for(dialect: ShellDialect) -> Vec<String> {
-    match dialect {
-        ShellDialect::Powershell => POWERSHELL_FLAGS
-            .iter()
-            .map(|flag| (*flag).to_owned())
-            .collect(),
-        ShellDialect::Cmd => CMD_FLAGS.iter().map(|flag| (*flag).to_owned()).collect(),
-        ShellDialect::Posix => POSIX_FLAGS.iter().map(|flag| (*flag).to_owned()).collect(),
-    }
+    // The flag tables live in the protocol kernel beside the
+    // executor's resolution: dialect flags are one fact, stated once.
+    openbutler_protocol::shell::flags_for(dialect.as_str())
 }
 
 fn entry(
@@ -307,22 +301,16 @@ fn find_git_bash(env: &ShellEnvironment, has: &dyn Fn(&str) -> bool) -> Option<S
 }
 
 fn resolve_auto(env: &ShellEnvironment, has: &dyn Fn(&str) -> bool) -> ResolvedShell {
-    if env.is_windows {
-        // Newest first; a missing program only ends the walk later.
-        if has("pwsh") {
-            return entry("pwsh", ShellDialect::Powershell, "auto", None);
-        }
-        if has("powershell") {
-            return entry("powershell", ShellDialect::Powershell, "auto", None);
-        }
-        return entry("cmd", ShellDialect::Cmd, "auto", None);
-    }
-    if let Some(shell) = env.shell.as_deref().filter(|shell| !shell.is_empty())
-        && has(shell)
-    {
-        return entry(shell, dialect_of(shell), "auto", None);
-    }
-    entry("/bin/sh", ShellDialect::Posix, "auto", None)
+    // The `auto` walk itself is the protocol kernel's (shared with
+    // the executor); this binary only supplies its richer probe
+    // (PATHEXT stat plus the `where.exe` fallback) above.
+    let auto = openbutler_protocol::shell::resolve_auto(env.is_windows, env.shell.as_deref(), has);
+    entry(
+        &auto.executable,
+        dialect_of(&auto.executable),
+        "auto",
+        Some(auto.launcher_args),
+    )
 }
 
 /// Production entry point: resolve against the real process environment.

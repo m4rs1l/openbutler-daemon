@@ -49,11 +49,16 @@ pub(crate) fn stop(
     if restarting {
         // A warm restart carries the host over itself: any earlier
         // operator stop no longer applies.
-        crate::supervisor::clear_user_stopped(data_dir);
+        if let Err(error) = crate::supervisor::clear_user_stopped(data_dir) {
+            return failure(request, error);
+        }
     } else {
         // An ordinary stop is a decision the health pass must not
-        // undo five seconds later.
-        crate::supervisor::mark_user_stopped(data_dir);
+        // undo five seconds later. Unrecorded, it would be: refuse
+        // the stop instead of pretending it was recorded.
+        if let Err(error) = crate::supervisor::mark_user_stopped(data_dir) {
+            return failure(request, error);
+        }
     }
     let requester = state.sink.clone();
     host.clients().broadcast_notification(

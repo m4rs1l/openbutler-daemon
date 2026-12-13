@@ -225,7 +225,15 @@ impl TurnRunner {
         // `recordUsage`): best effort — a failed write logs and the
         // compaction continues, exactly as the source's sink does
         // (`if (!sink) return` when the writer cannot open).
-        let usage_ledger = Mutex::new(LedgerWriter::open(&self.data_root).ok());
+        let usage_ledger = Mutex::new(match LedgerWriter::open(&self.data_root) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                eprintln!(
+                    "openbutlerd: usage ledger unavailable; this compaction's usage will not be recorded: {error}"
+                );
+                None
+            }
+        });
         let usage_session = self.session_id.clone();
         let usage_workspace = meta.workspace_root.clone();
         let usage_provider = meta.provider_id.clone();
@@ -384,7 +392,15 @@ impl TurnRunner {
         // `recordUsage`): best effort — a failed write logs and the
         // compaction continues, exactly as the source's sink does
         // (`if (!sink) return` when the writer cannot open).
-        let usage_ledger = Mutex::new(LedgerWriter::open(&self.data_root).ok());
+        let usage_ledger = Mutex::new(match LedgerWriter::open(&self.data_root) {
+            Ok(writer) => Some(writer),
+            Err(error) => {
+                eprintln!(
+                    "openbutlerd: usage ledger unavailable; this compaction's usage will not be recorded: {error}"
+                );
+                None
+            }
+        });
         let usage_session = self.session_id.clone();
         let usage_workspace = meta.workspace_root.clone();
         let usage_provider = meta.provider_id.clone();

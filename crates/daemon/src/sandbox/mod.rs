@@ -22,6 +22,35 @@ use std::path::{Path, PathBuf};
 /// path without any permission carve-outs.
 pub const WORKSPACE_TARGET: &str = "/home/openbutler";
 
+/// Lexically collapses a container path: `.` segments drop, `..`
+/// pops (refusing to pop past the container root). The exec doors
+/// normalize every caller-supplied cwd through this before the
+/// under-workspace check, so `/home/openbutler/../../etc` lands
+/// outside the prefix check instead of slipping the string test.
+pub(crate) fn normalize_container_cwd(cwd: &str) -> Option<String> {
+    let mut parts: Vec<&str> = Vec::new();
+    for segment in cwd.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            other => parts.push(other),
+        }
+    }
+    Some(format!("/{}", parts.join("/")))
+}
+
+/// Whether a normalized container path sits at or under the
+/// workspace mount (segment-aware: a sibling sharing the string
+/// prefix is outside).
+pub(crate) fn under_workdir(normalized: &str) -> bool {
+    normalized == WORKSPACE_TARGET
+        || normalized
+            .strip_prefix(WORKSPACE_TARGET)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 /// A mount: where the host tree appears inside the container.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -243,14 +272,29 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if request.privileged {
         return refuse("privileged mode is never granted");
     }
-    if request.name
-        != request
-            .labels
-            .iter()
-            .find(|(key, _)| key == "openbutler.account")
-            .map(|(_, account)| container_name(account))
-            .unwrap_or_default()
-    {
+    // Duplicate keys refuse before anything reads them: the Docker
+    // labels map keeps the last occurrence while a first-match read
+    // here would validate against a different value, silently
+    // misattributing the container's ownership.
+    let mut seen_keys = std::collections::HashSet::new();
+    for (key, _) in &request.labels {
+        if !seen_keys.insert(key.as_str()) {
+            return refuse("duplicate labels are refused");
+        }
+    }
+    // The account label is alphabet-checked BEFORE it shapes any
+    // name comparison: `container_name` asserts its input, and a
+    // refusal must never become a panic through this door.
+    let account = request
+        .labels
+        .iter()
+        .find(|(key, _)| key == "openbutler.account")
+        .map(|(_, value)| value.as_str())
+        .unwrap_or_default();
+    if !is_account_id(account) {
+        return refuse("the account label is outside the sandbox alphabet");
+    }
+    if request.name != format!("openbutler-sandbox-{account}") {
         return refuse("name does not match the account label");
     }
     for (key, _) in &request.labels {
@@ -261,39 +305,31 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if request.mounts.is_empty() {
         return refuse("a container without its workspace is refused");
     }
-    let account = request
-        .labels
-        .iter()
-        .find(|(key, _)| key == "openbutler.account")
-        .map(|(_, value)| value.as_str())
-        .unwrap_or_default();
-    let sandbox_root = request
-        .mounts
-        .first()
-        .map(|mount| {
-            // The mount is the account's root:
-            // <sandbox-root>/<account>/root - the sandbox root sits
-            // two levels up.
-            mount
-                .source
-                .parent()
-                .and_then(Path::parent)
-                .map(Path::to_path_buf)
-                .unwrap_or_default()
-        })
-        .unwrap_or_default();
-    if !is_account_id(account) {
-        return refuse("the account label is outside the sandbox alphabet");
-    }
+    // The sandbox root is anchored to this install's sibling tree
+    // (`<state>-sandbox`, the one authority `account_tree` derives),
+    // never derived from the request's own first mount — a
+    // self-derived prefix would bless any `<x>/<account>/root`.
+    let sandbox_root = crate::sandbox::lifecycle::account_tree(state_dir);
     for mount in &request.mounts {
         if mount.target != WORKSPACE_TARGET {
             return refuse("only the workspace target may be mounted");
         }
+        // The state check reads the resolved path when it exists:
+        // a symlink/junction component in the source must not
+        // smuggle the mount into the state tree past the lexical
+        // comparison (Docker resolves the real path). It runs
+        // before the prefix check so its sentence stays the
+        // refusal a state-bound source earns.
+        let effective =
+            std::fs::canonicalize(&mount.source).unwrap_or_else(|_| mount.source.clone());
+        let effective_state =
+            std::fs::canonicalize(state_dir).unwrap_or_else(|_| state_dir.to_path_buf());
+        if lexical_inside(&effective, &effective_state) || lexical_inside(&mount.source, state_dir)
+        {
+            return refuse("the state directory never mounts");
+        }
         if !lexical_inside(&mount.source, &sandbox_root) {
             return refuse("a mount source lies outside the sandbox prefix");
-        }
-        if lexical_inside(&mount.source, state_dir) {
-            return refuse("the state directory never mounts");
         }
         let expected = sandbox_root.join(account).join("root");
         if mount.source != expected {
@@ -302,15 +338,14 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     }
     match &request.network {
         NetworkPolicy::Disabled => {}
-        NetworkPolicy::Allowlist(domains) if domains.is_empty() => {
-            return refuse("an enabled network needs at least one domain");
-        }
-        NetworkPolicy::Allowlist(domains) => {
-            for domain in domains {
-                if domain.is_empty() || domain.contains(char::is_whitespace) {
-                    return refuse("allowlist domains must be non-empty names");
-                }
-            }
+        // Fail closed until egress enforcement exists: an allowlist
+        // that validation accepts but the transport cannot enforce
+        // would silently run with unrestricted network while the
+        // spec claims a domain restriction.
+        NetworkPolicy::Allowlist(_) => {
+            return refuse(
+                "an allowlist network policy is not enforceable yet; network stays disabled",
+            );
         }
     }
     Ok(())

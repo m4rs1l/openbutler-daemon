@@ -17,6 +17,7 @@ mod catalog_pick;
 pub mod clients;
 mod commands;
 mod config_report;
+mod executor_origins;
 pub mod fanout;
 mod host;
 mod identity;
@@ -73,6 +74,7 @@ const PRE_ATTACH: &[&str] = &[
     "auth.logout",
     "device.list",
     "device.revoke",
+    "executor.origins",
     "settings.reload",
     "settings.setup",
     "settings.setup.review",
@@ -177,10 +179,10 @@ pub fn handle(
     // client is answered with a refusal instead of being served. The HTTP
     // door opens a fresh state per request, so its semaphore stays the
     // bulkhead there; the refusal still passes through the metrics record
-    // below like any other failure. The session's budget is the second
-    // gate: one actor's short-lived connections share it, so reconnecting
-    // cannot reset the per-connection pace.
-    let answer = if state.rate.try_acquire() && host.session_admits(state.actor()) {
+    // below like any other failure. The account's budget is the second
+    // gate: one account's connections and logins share it, so neither
+    // reconnecting nor re-signing-in resets the per-connection pace.
+    let answer = if state.rate.try_acquire() && host.session_admits(state) {
         route(host, data_dir, state, request)
     } else {
         failure(request, RATE_LIMITED.to_owned())
@@ -382,7 +384,16 @@ fn route(
         }
         "stop" => lifecycle::stop(host, data_dir, state, request),
         "settings.reload" => settings::reload(host, data_dir, request),
-        "mcp.manage" => match crate::settings::mcp::manage(host, data_dir, request, state.remote) {
+        "mcp.manage" => match crate::settings::mcp::manage(
+            host,
+            data_dir,
+            request,
+            // The catalog declares the write subcommands Local: only
+            // the machine identity itself may install/remove, so a
+            // scoped account on the local pipe (remote=false) is as
+            // untrusted here as a remote caller.
+            state.remote || state.session_scope() != SessionScope::Unrestricted,
+        ) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
@@ -449,6 +460,9 @@ fn route(
         // — the machine identity signs in nowhere, so it has no account.
         "device.list" => identity::list(data_dir, state, request),
         "device.revoke" => identity::revoke(data_dir, state, request),
+        // This account's enrolled origin machines (packaging spec
+        // section 6): durable rows plus live flags, computed here.
+        "executor.origins" => executor_origins::list(data_dir, state, request),
         "user.list" => match users::list(data_dir) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -670,8 +684,19 @@ fn audit_event(
 /// Shared by the dispatcher and the admission gate: every response frame in
 /// the daemon is built here.
 pub(crate) fn envelope_success(id: &str, result: serde_json::Value) -> DaemonResponse {
+    envelope_success_at(id, DAEMON_PROTOCOL_VERSION, result)
+}
+
+/// Success envelope at an explicit wire version: the executor door
+/// negotiates its own version at hello and its replies carry that
+/// stamp, never the client door's.
+pub(crate) fn envelope_success_at(
+    id: &str,
+    version: u32,
+    result: serde_json::Value,
+) -> DaemonResponse {
     DaemonResponse::Success {
-        version: DAEMON_PROTOCOL_VERSION,
+        version,
         id: id.to_owned(),
         ok: true,
         result,
@@ -680,8 +705,14 @@ pub(crate) fn envelope_success(id: &str, result: serde_json::Value) -> DaemonRes
 
 /// Failure envelope at the current protocol version, echoing the request id.
 pub(crate) fn envelope_failure(id: &str, error: &str) -> DaemonResponse {
+    envelope_failure_at(id, DAEMON_PROTOCOL_VERSION, error)
+}
+
+/// Failure envelope at an explicit wire version (see
+/// [`envelope_success_at`]).
+pub(crate) fn envelope_failure_at(id: &str, version: u32, error: &str) -> DaemonResponse {
     DaemonResponse::Failure {
-        version: DAEMON_PROTOCOL_VERSION,
+        version,
         id: id.to_owned(),
         ok: false,
         error: error.to_owned(),

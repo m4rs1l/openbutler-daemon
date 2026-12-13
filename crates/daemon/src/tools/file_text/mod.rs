@@ -146,8 +146,17 @@ fn has_write_controls(value: &str) -> bool {
 
 /// Reads a text file under the source's gate: size first, then strict
 /// UTF-8, then control characters. A refusal is a shaped result, never a
-/// panic or a half-read string.
-pub fn read_text_file(path: &Path, max_bytes: usize) -> Result<TextFile, Value> {
+/// panic or a half-read string. A hardlink into the state set refuses
+/// by file identity before any byte is read — name classification
+/// cannot see that shape.
+pub fn read_text_file(data_dir: &Path, path: &Path, max_bytes: usize) -> Result<TextFile, Value> {
+    if crate::self_protected::shares_state_identity(data_dir, path) {
+        return Err(json!({
+            "status": "error",
+            "path": clip_path(path),
+            "error": crate::self_protected::REFUSAL,
+        }));
+    }
     let metadata = match fs::metadata(path) {
         Ok(metadata) => metadata,
         Err(error) => {
