@@ -11,7 +11,7 @@ pub(super) fn regex(pattern: &str) -> Regex {
         .unwrap_or_else(|error| panic!("static pattern `{pattern}` is valid: {error}"))
 }
 
-pub(super) fn cd_regex() -> &'static Regex {
+pub(crate) fn cd_regex() -> &'static Regex {
     static CD: OnceLock<Regex> = OnceLock::new();
     CD.get_or_init(|| {
         regex(r"(?i)\b(cd|chdir|pushd|push-location|popd|pop-location|set-location|sl)\b(.*)$")
@@ -20,7 +20,7 @@ pub(super) fn cd_regex() -> &'static Regex {
 
 /// The install/privilege/home/environment access rules, verbatim from
 /// the source (one pattern per rule).
-pub(super) fn install_regexes() -> &'static [Regex] {
+pub(crate) fn install_regexes() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [
@@ -37,7 +37,7 @@ pub(super) fn install_regexes() -> &'static [Regex] {
     })
 }
 
-pub(super) fn remote_regex() -> &'static Regex {
+pub(crate) fn remote_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         regex(
@@ -46,7 +46,7 @@ pub(super) fn remote_regex() -> &'static Regex {
     })
 }
 
-pub(super) fn piped_shell_regex() -> &'static Regex {
+pub(crate) fn piped_shell_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| {
         regex(
@@ -55,13 +55,13 @@ pub(super) fn piped_shell_regex() -> &'static Regex {
     })
 }
 
-pub(super) fn url_mask_regex() -> &'static Regex {
+pub(crate) fn url_mask_regex() -> &'static Regex {
     static PATTERN: OnceLock<Regex> = OnceLock::new();
     PATTERN.get_or_init(|| regex(r#"(?i)https?://[^\s"'`<>|;&,\)\]\}]*"#))
 }
 
 /// The five path shapes the source scans after URLs are masked out.
-pub(super) fn path_patterns() -> &'static [Regex] {
+pub(crate) fn path_patterns() -> &'static [Regex] {
     static PATTERNS: OnceLock<Vec<Regex>> = OnceLock::new();
     PATTERNS.get_or_init(|| {
         [

@@ -140,7 +140,6 @@ async fn a_remote_job_classifies_offers_and_completes() {
                 exit_code: Some(0),
                 error: None,
                 boundary: Some("bwrap".to_owned()),
-                result: None,
             })
             .expect("the waiter lives");
     });
@@ -248,7 +247,6 @@ async fn a_file_read_decomposes_into_probe_and_read_commands() {
                 exit_code: Some(0),
                 error: None,
                 boundary: Some("bwrap".to_owned()),
-                result: None,
             })
             .expect("waiter lives");
 
@@ -285,7 +283,6 @@ async fn a_file_read_decomposes_into_probe_and_read_commands() {
                 exit_code: Some(0),
                 error: None,
                 boundary: Some("bwrap".to_owned()),
-                result: None,
             })
             .expect("waiter lives");
     });
@@ -836,4 +833,55 @@ async fn hello_overlap_then_subscribe_at_the_chosen_version() {
     stop(&host, served).await;
     registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
+}
+
+#[test]
+fn remote_scope_reads_the_command_text_like_the_local_hook() {
+    use openbutler_daemon::tool_runtime::execution::remote::remote_scope;
+    let dir = temp_data_dir("remote-scope-parity");
+    let scope_of = |input: serde_json::Value| {
+        let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
+        let ctx = ToolCallContext::new(
+            input,
+            ApprovalMode::Workspace,
+            workspace,
+            ExecutionHost::Client,
+            dir.join("scratch"),
+            dir.clone(),
+            "ses-AAAAAAAAA".to_owned(),
+            None,
+        )
+        .expect("plain input carries no timeout field");
+        remote_scope("execute_command", &ctx)
+    };
+    assert_eq!(
+        scope_of(json!({ "command": "echo hi" })),
+        WorkspaceScope::Workspace,
+        "a bare in-workspace command stays inside"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cd /etc && ls" })),
+        WorkspaceScope::Outside,
+        "a cd out of the workspace leaves it, like the local hook"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cat /etc/hosts" })),
+        WorkspaceScope::Outside,
+        "an absolute outside path token leaves it"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "cat ../outside.txt" })),
+        WorkspaceScope::Outside,
+        "a parent reference resolves out of the workspace"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "echo $OPENBUTLER_DATA_DIR" })),
+        WorkspaceScope::State,
+        "the data-dir variable is the state set, never downgraded"
+    );
+    assert_eq!(
+        scope_of(json!({ "command": "ls", "cwd": "/etc" })),
+        WorkspaceScope::Outside,
+        "an outside cwd decides before the text is read"
+    );
 }

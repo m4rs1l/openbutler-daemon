@@ -4,7 +4,7 @@
 /// separate, quotes keep words together and never survive into the
 /// token, and a backslash is an ordinary character — a path separator
 /// on Windows and a harmless fragment elsewhere.
-pub(super) fn path_tokens(command: &str) -> Vec<String> {
+pub(crate) fn path_tokens(command: &str) -> Vec<String> {
     let mut tokens = Vec::new();
     let mut current = String::new();
     let mut quote: Option<char> = None;

@@ -321,7 +321,7 @@ pub(super) fn classify_token(
 /// `Some(rest)` when the token is exactly `prefix` (`None`) or `prefix`
 /// followed by a path separator; `None` when the token only starts
 /// with the letters (`$PWDfoo` is a different variable).
-fn strip_variable<'a>(token: &'a str, prefix: &str) -> Option<Option<&'a str>> {
+pub(crate) fn strip_variable<'a>(token: &'a str, prefix: &str) -> Option<Option<&'a str>> {
     let rest = token.strip_prefix(prefix)?;
     if rest.is_empty() {
         return Some(None);
@@ -351,7 +351,7 @@ fn collapse(path: &Path) -> PathBuf {
 
 /// `command.split(/&&|\|\||[;&|\n]/)` — the segment boundaries the cd
 /// walk respects.
-fn segment_split(command: &str) -> Vec<&str> {
+pub(crate) fn segment_split(command: &str) -> Vec<&str> {
     let mut segments = Vec::new();
     let mut rest = command;
     while !rest.is_empty() {
@@ -374,7 +374,7 @@ fn segment_split(command: &str) -> Vec<&str> {
     segments
 }
 
-fn quoted_path(target: &str) -> Option<String> {
+pub(crate) fn quoted_path(target: &str) -> Option<String> {
     let bytes = target.as_bytes();
     if bytes.first() == Some(&b'"') && bytes.last() == Some(&b'"') && target.len() >= 2 {
         return Some(target[1..target.len() - 1].to_owned());
