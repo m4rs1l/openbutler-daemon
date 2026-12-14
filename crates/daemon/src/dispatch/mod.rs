@@ -27,6 +27,7 @@ mod lifecycle;
 mod logs;
 mod model_list;
 mod notifications;
+pub mod oauth;
 mod permissions;
 pub mod rate;
 pub(crate) mod schedule;
@@ -91,6 +92,8 @@ const PRE_ATTACH: &[&str] = &[
     "user.enable",
     "user.passwd",
     "mcp.manage",
+    "oauth.begin",
+    "oauth.complete",
     "settings.set-agent-computer",
     "settings.set-backup-schedule",
     "settings.set-listen",
@@ -409,6 +412,8 @@ fn route(
                 Err(error) => failure(request, error),
             }
         }
+        "oauth.begin" => oauth::begin(data_dir, state, request),
+        "oauth.complete" => oauth::complete(data_dir, state, request),
         "settings.setup.review" => settings::setup_review(request),
         "settings.setup" => settings::setup(host, data_dir, state, request),
         "settings.models" => settings::models(host, data_dir, state, request),

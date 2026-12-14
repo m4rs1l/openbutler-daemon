@@ -172,7 +172,7 @@ fn username_id(data_dir: &Path, username: &str) -> Result<String, String> {
 /// machine identity has no account of its own and must name one; the
 /// wire names accounts by username, the store resolves to the id the
 /// files are keyed by.
-fn resolve_account(
+pub(crate) fn resolve_account(
     data_dir: &Path,
     caller: Option<&str>,
     named: Option<String>,
@@ -402,12 +402,14 @@ pub fn resolved_definitions(
                     cwd: None,
                     url: None,
                     headers: BTreeMap::new(),
+                    oauth: false,
                 });
             }
             McpServerState::Http {
                 transport,
                 url,
                 headers,
+                oauth,
             } => out.push(openbutler_protocol::sidecar::McpServerDef {
                 id,
                 transport: transport.to_owned(),
@@ -417,6 +419,7 @@ pub fn resolved_definitions(
                 cwd: None,
                 url: Some(url),
                 headers: resolve_refs(&headers),
+                oauth: oauth.is_some(),
             }),
         }
     }

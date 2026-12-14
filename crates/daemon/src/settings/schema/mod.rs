@@ -30,7 +30,7 @@ mod store;
 
 pub use custodian::parse_custodian_settings;
 pub use enums::{ApprovalMode, Theme};
-pub use mcp::{McpServerState, parse_mcp_server_state};
+pub use mcp::{McpOAuthSettings, McpServerState, parse_mcp_server_state};
 pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
 pub use roles::{CustodianSettings, RoleBinding, WorkerCaps, parse_roles};
 pub use secrets::{ProviderSecrets, SecretsStore, parse_secrets};

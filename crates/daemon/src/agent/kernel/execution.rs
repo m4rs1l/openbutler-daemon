@@ -64,16 +64,63 @@ impl TurnRunner {
         crate::tool_runtime::execution::mcp::RegisteredMcpTool,
         std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
     )> {
-        let servers = match crate::settings::mcp::resolved_definitions(&self.data_root, account_id)
-        {
-            Ok(servers) => servers,
-            Err(error) => {
-                eprintln!("openbutlerd: MCP definitions for {account_id} unreadable: {error}");
-                return Vec::new();
-            }
-        };
+        let mut servers =
+            match crate::settings::mcp::resolved_definitions(&self.data_root, account_id) {
+                Ok(servers) => servers,
+                Err(error) => {
+                    eprintln!("openbutlerd: MCP definitions for {account_id} unreadable: {error}");
+                    return Vec::new();
+                }
+            };
         if servers.is_empty() {
             return Vec::new();
+        }
+        // OAuth servers carry no credential in their definition: the
+        // daemon resolves a fresh bearer per turn (refreshing when
+        // due) and injects it as the Authorization header. The
+        // blocking store and HTTP work runs off the async runtime.
+        for definition in &mut servers {
+            if !definition.oauth {
+                continue;
+            }
+            let server_id = definition.id.clone();
+            let data_root = self.data_root.clone();
+            let account = account_id.to_owned();
+            let resolved = tokio::task::spawn_blocking(move || {
+                crate::dispatch::oauth::ensure_access_token(&data_root, &account, &server_id)
+            })
+            .await;
+            match resolved {
+                Ok(Ok(Some(token))) => {
+                    if definition.headers.contains_key("Authorization") {
+                        eprintln!(
+                            "openbutlerd: OAuth token replaces the configured Authorization header for MCP server {}",
+                            definition.id
+                        );
+                    }
+                    definition
+                        .headers
+                        .insert("Authorization".to_owned(), format!("Bearer {token}"));
+                }
+                Ok(Ok(None)) => {
+                    eprintln!(
+                        "openbutlerd: MCP server {} needs OAuth but the account has no token; authorize it first",
+                        definition.id
+                    );
+                }
+                Ok(Err(error)) => {
+                    eprintln!(
+                        "openbutlerd: OAuth token for MCP server {} could not be resolved: {error}",
+                        definition.id
+                    );
+                }
+                Err(error) => {
+                    eprintln!(
+                        "openbutlerd: OAuth token task for MCP server {} failed: {error}",
+                        definition.id
+                    );
+                }
+            }
         }
         let servers = std::sync::Arc::new(servers);
         let listed = match self.door.mcp_list(account_id, (*servers).clone()).await {
