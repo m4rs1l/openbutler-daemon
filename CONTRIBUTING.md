@@ -7,6 +7,7 @@ Nothing lands unless the whole gate passes on the exact tree that is pushed:
 ```sh
 (cd sidecar && npm ci && npm run build)
 cargo fmt --all --check
+python3 scripts/check_sizes.py
 cargo clippy --all-targets -- -D warnings
 cargo test
 cargo build --release
@@ -76,7 +77,10 @@ that the contribution is licensed under the Apache License, Version 2.0
 (see [LICENSE](LICENSE)).
 
 A commit without the sign-off line does not land: review rejects it, and
-the DCO check on the pull request must be green.
+the DCO check on the pull request must be green. The CI `dco` job walks
+the pushed or pull-request range (`scripts/check_dco.py`) and fails on
+any non-merge commit in it without the trailer; history from before
+the job existed is not rewritten, so only new ranges are judged.
 
 ```text
 Developer Certificate of Origin

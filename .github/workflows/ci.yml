@@ -80,6 +80,28 @@ jobs:
       # allowlisted files may only shrink.
       - run: python3 scripts/check_sizes.py
 
+  dco:
+    name: dco sign-off
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: every non-merge commit in the range carries Signed-off-by
+        shell: bash
+        run: |
+          set -euo pipefail
+          head_sha="${{ github.sha }}"
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            base_sha="${{ github.event.pull_request.base.sha }}"
+          else
+            base_sha="${{ github.event.before }}"
+            if [ -z "$base_sha" ] || [ "$base_sha" = "0000000000000000000000000000000000000000" ]; then
+              base_sha="$(git merge-base "$head_sha" origin/main || echo "$head_sha^")"
+            fi
+          fi
+          python3 scripts/check_dco.py "$base_sha" "$head_sha"
+
   deny:
     name: supply chain
     runs-on: ubuntu-latest

@@ -50,9 +50,18 @@ jobs:
       - run: cargo clippy --all-targets -- -D warnings
       - run: cargo test
 
+  # The file-size ratchet gates the release too (scripts/check_sizes.py):
+  # a tag cut from a tree that only ci.yml would reject must not publish.
+  sizes:
+    name: file-size ratchet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 scripts/check_sizes.py
+
   build:
     name: build (${{ matrix.asset }})
-    needs: verify
+    needs: [verify, sizes]
     strategy:
       fail-fast: false
       matrix:
