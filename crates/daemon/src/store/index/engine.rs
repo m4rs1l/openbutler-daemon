@@ -17,12 +17,12 @@ use crate::state;
 /// plan reads rows. One-shot per document: rows win afterwards, the
 /// file retires (or quarantines) exactly as every other reader does.
 pub(super) fn import_legacy_documents(data_dir: &Path) {
-    let Ok(entries) = fs::read_dir(state::sessions_directory(data_dir)) else {
+    let Ok(entries) = fs::read_dir(crate::records::paths::sessions_directory(data_dir)) else {
         return;
     };
     for entry in entries.flatten() {
         let id = entry.file_name().to_string_lossy().into_owned();
-        if !state::is_session_id(&id) {
+        if !crate::records::paths::is_session_id(&id) {
             continue;
         }
         if entry.path().join(format!("{id}.json")).is_file()
@@ -326,7 +326,7 @@ fn entry_chunks(entry: &SessionEntry) -> Vec<(&'static str, String)> {
                     None => name,
                 }
             });
-            let output = crate::state::slice_chars(result, MAX_OUTPUT_CHARS);
+            let output = crate::shape::slice_chars(result, MAX_OUTPUT_CHARS);
             vec![("command", command_text), ("output", output)]
         }
         // Reasoning is filtered before this point; the arm keeps the match

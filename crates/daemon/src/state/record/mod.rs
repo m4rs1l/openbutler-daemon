@@ -11,35 +11,11 @@ mod preview;
 mod read;
 mod stream;
 
-use openbutler_protocol::entry::SessionEntry;
-use openbutler_protocol::session::SessionMeta;
-use serde_json::Value;
+pub use crate::records::{FULL_READ_LIMIT_BYTES, SessionRecord};
 
-/// A record on disk: header fields plus the transcript. The `conversation`
-/// arrays are part of the record — a load-then-save round trip must carry   /// them through untouched, so they are parsed (and only parsed; the door   /// treats their contents as an opaque AI-SDK payload).
-#[derive(Debug, Clone, serde::Deserialize)]
-/// One saved session: meta, transcript entries, and conversation.
-pub struct SessionRecord {
-    #[serde(flatten)]
-    pub meta: SessionMeta,
-    #[serde(default)]
-    pub entries: Vec<SessionEntry>,
-    #[serde(default)]
-    pub conversation: Vec<Value>,
-    #[serde(default, rename = "conversationArchive")]
-    pub conversation_archive: Option<Vec<Value>>,
-}
-
-/// Bound on a full read; a larger record is treated as unreadable rather
-/// than allocated wholesale (the commit-pressure question stays open).
-pub const FULL_READ_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
-
-pub(crate) use parse::derive_meta;
+pub(crate) use crate::records::preview::{entry_preview, first_user_text, last_assistant_text};
 pub use parse::parse_record;
 pub use preview::session_exists;
-pub(crate) use preview::{
-    entry_preview, first_user_text, last_assistant_text, slice_chars, slice_utf16,
-};
 pub(crate) use read::iso_ms;
 pub use read::{load_session, read_session_record, read_session_view, record_path};
 pub use stream::stream_session_record;
@@ -47,6 +23,10 @@ pub use stream::stream_session_record;
 #[cfg(test)]
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
+    use openbutler_protocol::entry::SessionEntry;
+
+    use crate::shape::{slice_chars, slice_utf16};
+
     use super::*;
 
     const HEAD: &str = r#"{"version":1,"id":"ses-AAAAAAAAA","title":"t","createdAt":"2026-11-15T20:00:00.000Z","updatedAt":"2026-11-15T20:00:00.000Z","providerId":"p","modelId":"m","hasUserMessage":true,"entries":"#;

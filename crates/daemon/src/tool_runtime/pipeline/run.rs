@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 use super::{ApprovalOutcome, ToolCallContext, ToolDefinition};
 use crate::ledger::{LedgerWriter, ToolActionState, ToolActionUpdate};
-use crate::state::slice_utf16;
+use crate::shape::slice_utf16;
 use crate::tool_runtime::tool_output::{ToolOutputWriter, tool_output_notice, tool_output_root_in};
 
 /// The denial message (registry L366-381), shared by the result and the

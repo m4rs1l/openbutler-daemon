@@ -7,9 +7,9 @@ use openbutler_protocol::SessionView;
 use openbutler_protocol::session::SessionMeta;
 use serde_json::Value;
 
-use super::parse::derive_meta;
 use super::preview::session_exists;
 use super::{FULL_READ_LIMIT_BYTES, SessionRecord, parse::parse_record};
+use crate::records::derive_meta;
 use crate::state::paths::session_directory;
 
 /// Reads one record whole: bounded read, parse, verify the id against the

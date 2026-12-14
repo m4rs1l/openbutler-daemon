@@ -4,7 +4,7 @@
 
 use std::path::Path;
 
-use crate::state::schedules::{ScheduleError, ScheduleRow};
+use crate::records::{ScheduleError, ScheduleRow};
 
 /// How many rows the store carries — zero when no store exists yet, so
 /// the import can ask before one has been created.

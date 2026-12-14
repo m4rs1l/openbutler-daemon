@@ -18,6 +18,9 @@ use std::path::Path;
 use crate::settings::transaction;
 use crate::shape::{as_record, is_id_token, js_len, json_size};
 
+pub use crate::records::ScheduleError;
+pub(crate) use crate::records::ScheduleRow;
+
 /// One scheduled instruction (`{adapter, options}` trigger).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -42,38 +45,6 @@ pub struct ScheduleState {
 pub struct ScheduleTrigger {
     pub adapter: String,
     pub options: serde_json::Value,
-}
-
-/// The row the repository reads and writes: the trigger already
-/// serialised, so the document half's refusal happens before storage.
-#[derive(Debug)]
-pub(crate) struct ScheduleRow {
-    pub(crate) position: i64,
-    pub(crate) id: String,
-    pub(crate) name: String,
-    pub(crate) enabled: bool,
-    pub(crate) workspace_root: String,
-    pub(crate) origin_session_id: String,
-    pub(crate) instruction: String,
-    pub(crate) provider_id: Option<String>,
-    pub(crate) model_id: Option<String>,
-    pub(crate) trigger_json: String,
-}
-
-/// A store refusal. The message *is* the contract.
-#[derive(Debug, thiserror::Error)]
-/// Why a schedules document was refused.
-pub enum ScheduleError {
-    #[error("{0}")]
-    Refusal(String),
-    #[error("{0}")]
-    Io(#[from] std::io::Error),
-    /// A store failure — not a refusal, never dressed up as one.
-    #[error("{0}")]
-    Database(#[from] rusqlite::Error),
-    /// The one writable/read-only open failing (schema, path, pragmas).
-    #[error("{0}")]
-    Ledger(#[from] crate::ledger::LedgerError),
 }
 
 /// The schedule record's closed key set (`parseScheduleState`).

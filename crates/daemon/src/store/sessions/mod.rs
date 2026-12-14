@@ -6,7 +6,7 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use crate::state::{FULL_READ_LIMIT_BYTES, SessionRecord, derive_meta};
+use crate::records::{FULL_READ_LIMIT_BYTES, SessionRecord, derive_meta};
 
 /// RFC3339 stamp → epoch millis; `0` when absent or unparseable (an
 /// ordering value, not a claim about the moment).

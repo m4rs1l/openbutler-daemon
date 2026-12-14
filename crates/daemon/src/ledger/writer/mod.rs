@@ -262,7 +262,7 @@ fn safe_json(value: &Value) -> String {
         return serialized;
     }
     let original_chars = utf16_len(&serialized);
-    let preview = crate::state::slice_utf16(&serialized, MAX_STORED_JSON_CHARS);
+    let preview = crate::shape::slice_utf16(&serialized, MAX_STORED_JSON_CHARS);
     json!({
         "status": "truncated",
         "preview": preview,

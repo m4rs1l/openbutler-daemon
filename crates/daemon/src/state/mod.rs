@@ -35,9 +35,6 @@ pub use record::{
     FULL_READ_LIMIT_BYTES, SessionRecord, load_session, parse_record, read_session_record,
     read_session_view, record_path, session_exists, stream_session_record,
 };
-/// The text cuts: a UTF-16 preview slice for the ledger envelope and a
-/// character cut for the index, both on a grapheme boundary.
-pub(crate) use record::{derive_meta, slice_chars, slice_utf16};
 pub(crate) use save::save_session_with_baseline;
 pub use save::{SaveOutcome, save_session, update_session};
 

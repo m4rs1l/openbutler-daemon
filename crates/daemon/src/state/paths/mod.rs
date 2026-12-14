@@ -6,14 +6,11 @@ use std::path::{Component, Path, PathBuf};
 use super::StateError;
 use crate::shape::is_absolute_path;
 
+pub use crate::records::paths::{is_session_id, sessions_directory};
+
 /// The machine custodian is an internal session, not a chat: reserved id on
 /// every install, never listed, never removable.
 pub const CUSTODIAN_SESSION_ID: &str = "ses-CSTDN0000";
-
-/// The sessions root inside a data directory.
-pub fn sessions_directory(data_root: &Path) -> PathBuf {
-    data_root.join("sessions")
-}
 
 /// `sessions/<id>` for a validated id. Validation happens before any path is
 /// built, so a crafted id can never escape the root.
@@ -22,13 +19,6 @@ pub fn session_directory(data_root: &Path, id: &str) -> Result<PathBuf, StateErr
         return Err(StateError::InvalidSessionId);
     }
     Ok(sessions_directory(data_root).join(id))
-}
-
-/// Session id shape: the registry's `ses-` kind - the prefix plus nine
-/// Crockford base32 characters. Legacy UUID sessions are not accepted: the
-/// short form is the only shape this build writes or reads.
-pub fn is_session_id(value: &str) -> bool {
-    crate::id::SESSION.matches(value)
 }
 
 /// Path equality: two spellings of one directory are equal even when they

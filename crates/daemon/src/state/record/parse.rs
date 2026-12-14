@@ -2,11 +2,7 @@
 
 use std::borrow::Cow;
 
-use openbutler_protocol::entry::SessionEntry;
-use openbutler_protocol::session::SessionMeta;
-
 use super::SessionRecord;
-use super::preview::{entry_preview, first_user_text, is_user_entry, last_assistant_text};
 
 /// Parses a record body — partial or whole. Callers verify the id.
 /// The two ways a legacy record carries text that is not valid JSON while
@@ -93,32 +89,4 @@ fn hex4(bytes: &[u8]) -> Option<u32> {
 
 pub fn parse_record(text: &str) -> Option<SessionRecord> {
     serde_json::from_str(&repair_json(text)).ok()
-}
-
-/// Fills the four denormalised fields from `entries` when the record
-/// predates them — the preview derivation, in one place for the header
-/// read and the full view alike.
-pub(crate) fn derive_meta(meta: SessionMeta, entries: &[SessionEntry]) -> SessionMeta {
-    let has_user_message = meta
-        .has_user_message
-        .unwrap_or_else(|| entries.iter().any(is_user_entry));
-    let preview = meta
-        .preview
-        .clone()
-        .unwrap_or_else(|| entry_preview(entries));
-    let first_user_message = meta
-        .first_user_message
-        .clone()
-        .unwrap_or_else(|| first_user_text(entries));
-    let last_assistant_message = meta
-        .last_assistant_message
-        .clone()
-        .unwrap_or_else(|| last_assistant_text(entries));
-    SessionMeta {
-        has_user_message: Some(has_user_message),
-        preview: Some(preview),
-        first_user_message: Some(first_user_message),
-        last_assistant_message: Some(last_assistant_message),
-        ..meta
-    }
 }
