@@ -192,6 +192,33 @@ pub trait SandboxTransport: Send + Sync {
         command: &'a [String],
         working_dir: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>;
+    /// Runs one argv like `exec`, forwarding each output chunk to
+    /// the sink as it arrives so attached clients watch long runs
+    /// live. The default collects through `exec` and replays the
+    /// collected text at the end — the honest fallback for a
+    /// transport with no streaming seam; streaming transports
+    /// override it.
+    fn exec_stream<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+        working_dir: Option<&'a str>,
+        sink: Option<std::sync::Arc<dyn crate::tool_call::OutputSink>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
+    {
+        Box::pin(async move {
+            let output = self.exec(name, command, working_dir).await?;
+            if let Some(sink) = sink {
+                if !output.stdout.is_empty() {
+                    sink.on_output(&output.stdout);
+                }
+                if !output.stderr.is_empty() {
+                    sink.on_output(&output.stderr);
+                }
+            }
+            Ok(output)
+        })
+    }
 }
 
 /// What one exec answered: the three fields the shell tool reports.

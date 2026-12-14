@@ -41,7 +41,7 @@ pub(crate) struct McpTurnTools {
     >,
 }
 
-/// The live-output sink one `execute_command` call streams into:
+/// The live-output sink one tool call streams into:
 /// chunks accumulate in a shared buffer and the publish arm of
 /// the batch loop drains them into the running entry (throttled
 /// here so a flooding command cannot publish per chunk).
@@ -612,12 +612,13 @@ impl TurnRunner {
                                                                 - Duration::from_millis(200),
                                                         ),
                                                     });
-                                                let context = if tool_call.name == "execute_command"
-                                                {
-                                                    context.with_output_sink(Some(sink))
-                                                } else {
-                                                    context
-                                                };
+                                                // Every call gets the sink:
+                                                // producers that stream
+                                                // (shell backends, MCP
+                                                // progress) feed the live
+                                                // entry; the rest never
+                                                // call it.
+                                                let context = context.with_output_sink(Some(sink));
                                                 let live_buffer = Some(buffer);
                                                 running_entry = Some(start_tool_entry(
                                                     state,

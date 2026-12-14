@@ -222,6 +222,17 @@ impl SandboxTransport for DockerTransport {
         working_dir: Option<&'a str>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
+        self.exec_stream(name, command, working_dir, None)
+    }
+
+    fn exec_stream<'a>(
+        &'a self,
+        name: &'a str,
+        command: &'a [String],
+        working_dir: Option<&'a str>,
+        sink: Option<std::sync::Arc<dyn crate::tool_call::OutputSink>>,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
+    {
         Box::pin(async move {
             let config = Self::exec_body(command, working_dir);
             let created = self
@@ -252,10 +263,18 @@ impl SandboxTransport for DockerTransport {
                     match chunk {
                         bollard::container::LogOutput::StdOut { message }
                         | bollard::container::LogOutput::Console { message } => {
-                            stdout.push_str(&String::from_utf8_lossy(&message));
+                            let text = String::from_utf8_lossy(&message);
+                            if let Some(sink) = &sink {
+                                sink.on_output(&text);
+                            }
+                            stdout.push_str(&text);
                         }
                         bollard::container::LogOutput::StdErr { message } => {
-                            stderr.push_str(&String::from_utf8_lossy(&message));
+                            let text = String::from_utf8_lossy(&message);
+                            if let Some(sink) = &sink {
+                                sink.on_output(&text);
+                            }
+                            stderr.push_str(&text);
                         }
                         _ => {}
                     }

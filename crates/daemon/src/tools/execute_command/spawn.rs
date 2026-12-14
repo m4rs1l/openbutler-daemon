@@ -166,7 +166,7 @@ fn run_shell_mxc(
     shell: &shell::ResolvedShell,
 ) -> Value {
     use mxc_sdk::v1::policy::{FilesystemPolicy, UiPolicy};
-    use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
+    use mxc_sdk::v1::{ContainerRequest, SpawnOptions, spawn};
 
     // The command line the sandboxed shell receives, built by the
     // same builder the operational probe uses — the probe mirrors
@@ -235,47 +235,12 @@ fn run_shell_mxc(
     request.timeout_ms = Some(timeout.as_millis().min(u128::from(u32::MAX)) as u32);
 
     let mut result = serde_json::Map::new();
-    match run(request, RunOptions { telemetry: None }) {
-        Ok(execution) => {
-            let code = match execution.outcome {
-                mxc_sdk::v1::WaitResult::Exited(code) => Some(code),
-                _ => None,
-            };
-            let timed_out = !matches!(execution.outcome, mxc_sdk::v1::WaitResult::Exited(_));
-            if timed_out {
-                result.insert("status".into(), json!("timed_out"));
-                result.insert(
-                    "error".into(),
-                    json!(format!(
-                        "Tool exceeded {} seconds. Cancellation was requested; inspect the target before retrying because external effects may be incomplete.",
-                        timeout.as_secs()
-                    )),
-                );
-                result.insert("exitCode".into(), Value::Null);
-            } else {
-                result.insert(
-                    "status".into(),
-                    json!(if code == Some(0) {
-                        "completed"
-                    } else {
-                        "failed"
-                    }),
-                );
-                result.insert(
-                    "exitCode".into(),
-                    match code {
-                        Some(code) => json!(code),
-                        None => Value::Null,
-                    },
-                );
-                result.insert("error".into(), Value::Null);
-            }
-            let stdout = child_output::decode_complete(&execution.stdout);
-            let stderr = child_output::decode_complete(&execution.stderr);
-            result.insert("stdout".into(), json!(clean_output(&stdout)));
-            result.insert("stderr".into(), json!(clean_output(&stderr)));
-            result.insert("truncated".into(), json!(false));
-        }
+    // The cancellable spawn path (the executor's MXC runner shape):
+    // reader threads stream decoded chunks into the capture buffers
+    // and the live-output sink while the run is in flight; the poll
+    // loop owns deadline and stop.
+    let mut process = match spawn(request, SpawnOptions { telemetry: None }) {
+        Ok(process) => process,
         Err(error) => {
             // A backend that cannot serve the request (host prep, tier,
             // policy): the honest failure, never a silent local spawn.
@@ -285,8 +250,124 @@ fn run_shell_mxc(
             result.insert("stdout".into(), json!(""));
             result.insert("stderr".into(), json!(""));
             result.insert("truncated".into(), json!(false));
+            return Value::Object(result);
+        }
+    };
+    let stdout_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let stderr_buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let (done_tx, done_rx) = std::sync::mpsc::channel::<()>();
+    let pipes = [
+        (process.take_stdout(), std::sync::Arc::clone(&stdout_buf)),
+        (process.take_stderr(), std::sync::Arc::clone(&stderr_buf)),
+    ];
+    for (pipe, buf) in pipes {
+        let Some(mut pipe) = pipe else { continue };
+        let sink = env.output_sink.clone();
+        let done = done_tx.clone();
+        std::thread::spawn(move || {
+            let mut decoder = child_output::ChildOutput::new();
+            let mut buffer = [0u8; 8192];
+            loop {
+                match pipe.read(&mut buffer) {
+                    Ok(0) | Err(_) => break,
+                    Ok(count) => {
+                        let text = decoder.push(&buffer[..count]);
+                        if !text.is_empty() {
+                            if let Some(sink) = &sink {
+                                sink.on_output(&text);
+                            }
+                            buf.lock()
+                                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                                .push_str(&text);
+                        }
+                    }
+                }
+            }
+            let tail = decoder.finish();
+            if !tail.is_empty() {
+                if let Some(sink) = &sink {
+                    sink.on_output(&tail);
+                }
+                buf.lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner)
+                    .push_str(&tail);
+            }
+            let _ = done.send(());
+        });
+    }
+    drop(done_tx);
+    let deadline = std::time::Instant::now() + timeout;
+    let mut timed_out = false;
+    let mut stopped = false;
+    let exit_code = loop {
+        if crate::tools::execute_command::stop_requested(env.stop.as_ref()) && !stopped {
+            stopped = true;
+            let _ = process.kill();
+        }
+        if !stopped && !timed_out && std::time::Instant::now() >= deadline {
+            timed_out = true;
+            let _ = process.kill_for_timeout();
+        }
+        match process.try_wait() {
+            Ok(Some(code)) => break Some(code),
+            Ok(None) => std::thread::sleep(Duration::from_millis(10)),
+            Err(_) => break None,
+        }
+    };
+    // Readers end at pipe EOF; a survivor holding a pipe gets one
+    // kill and a bounded wait, never an unbounded join.
+    let _ = process.kill();
+    for _ in 0..2 {
+        if done_rx.recv_timeout(Duration::from_millis(300)).is_err() {
+            let _ = process.kill();
         }
     }
+    let stdout = stdout_buf
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    let stderr = stderr_buf
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+        .clone();
+    if stopped {
+        result.insert("status".into(), json!("stopped"));
+        result.insert(
+            "error".into(),
+            json!("The command was stopped by the user."),
+        );
+        result.insert("exitCode".into(), Value::Null);
+    } else if timed_out {
+        result.insert("status".into(), json!("timed_out"));
+        result.insert(
+            "error".into(),
+            json!(format!(
+                "Tool exceeded {} seconds. Cancellation was requested; inspect the target before retrying because external effects may be incomplete.",
+                timeout.as_secs()
+            )),
+        );
+        result.insert("exitCode".into(), Value::Null);
+    } else {
+        result.insert(
+            "status".into(),
+            json!(if exit_code == Some(0) {
+                "completed"
+            } else {
+                "failed"
+            }),
+        );
+        result.insert(
+            "exitCode".into(),
+            match exit_code {
+                Some(code) => json!(code),
+                None => Value::Null,
+            },
+        );
+        result.insert("error".into(), Value::Null);
+    }
+    result.insert("stdout".into(), json!(clean_output(&stdout)));
+    result.insert("stderr".into(), json!(clean_output(&stderr)));
+    result.insert("truncated".into(), json!(false));
     Value::Object(result)
 }
 

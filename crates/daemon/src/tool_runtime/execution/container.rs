@@ -105,7 +105,12 @@ impl ToolBackend for ContainerBackend {
             };
             let argv = ["sh", "-c", command];
             match transport
-                .exec(&name, &argv.map(str::to_owned), working_dir.as_deref())
+                .exec_stream(
+                    &name,
+                    &argv.map(str::to_owned),
+                    working_dir.as_deref(),
+                    ctx.output_sink.clone(),
+                )
                 .await
             {
                 Ok(output) => serde_json::json!({

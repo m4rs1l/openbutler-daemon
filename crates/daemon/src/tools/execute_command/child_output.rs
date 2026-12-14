@@ -79,15 +79,6 @@ impl ChildOutput {
     }
 }
 
-/// One-shot decode for a buffer that arrived whole (the MXC path).
-#[cfg(windows)]
-pub fn decode_complete(bytes: &[u8]) -> String {
-    match std::str::from_utf8(bytes) {
-        Ok(text) => text.to_owned(),
-        Err(_) => decode_ansi(bytes.to_vec(), system_code_page()),
-    }
-}
-
 /// Decodes bytes with an explicit code page (the pure core, tested on
 /// every platform).
 fn decode_ansi(bytes: Vec<u8>, code_page: u16) -> String {
