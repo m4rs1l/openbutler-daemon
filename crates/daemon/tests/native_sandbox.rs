@@ -157,6 +157,15 @@ fn the_seatbelt_profile_grants_only_the_roots() {
         !profile.contains("network-outbound"),
         "no network rule: the sandbox stays offline like bwrap --unshare-all"
     );
+    // System reads cover the whole /usr tree (the bwrap ro-bind
+    // parity) plus the package-manager prefixes where user tools
+    // actually live on macOS; an enumerated subpath list silently
+    // starved /opt/homebrew binaries (node) under the sandbox.
+    assert!(profile.contains(r#"(subpath "/usr")"#), "{profile}");
+    assert!(
+        profile.contains(r#"(subpath "/opt/homebrew")"#),
+        "{profile}"
+    );
     // The state directory never appears.
     assert!(
         !profile.contains("/var/lib/openbutler"),
