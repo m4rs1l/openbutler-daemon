@@ -668,7 +668,48 @@ where
         if buffer_events {
             outbound.begin_event_buffer();
         }
-        let response = dispatch::handle(&host, &data_dir, &mut dispatch_state, &request);
+        // Dispatch is synchronous and can block on stores, disks and
+        // subprocesses, so it runs on the blocking pool under the
+        // doors' shared deadline (`server::DISPATCH_TIMEOUT`) instead
+        // of parking this async connection task. The per-connection
+        // state moves into the closure and comes back with the
+        // answer; `mem::take` leaves an empty placeholder behind, so
+        // the timeout path compiles and drops harmlessly while the
+        // detached thread still owns the real state.
+        let request_id = request.id.clone();
+        let state_for_dispatch = std::mem::take(&mut dispatch_state);
+        let host_for_dispatch = host.clone();
+        let data_dir_for_dispatch = data_dir.clone();
+        let dispatched = tokio::time::timeout(
+            crate::server::DISPATCH_TIMEOUT,
+            tokio::task::spawn_blocking(move || {
+                let mut state = state_for_dispatch;
+                let response = dispatch::handle(
+                    &host_for_dispatch,
+                    &data_dir_for_dispatch,
+                    &mut state,
+                    &request,
+                );
+                (response, state)
+            }),
+        )
+        .await;
+        let mut close_after_response = false;
+        let response = match dispatched {
+            Ok(Ok((response, returned_state))) => {
+                dispatch_state = returned_state;
+                response
+            }
+            Ok(Err(join_error)) => {
+                close_after_response = true;
+                eprintln!("openbutlerd: dispatch panicked: {join_error}");
+                dispatch::envelope_failure(&request_id, "The host could not answer that request.")
+            }
+            Err(_elapsed) => {
+                close_after_response = true;
+                dispatch::envelope_failure(&request_id, crate::server::DISPATCH_TIMEOUT_SENTENCE)
+            }
+        };
         let Ok(mut bytes) = serde_json::to_vec(&response) else {
             return {
                 drop(dispatch_state);
@@ -686,6 +727,11 @@ where
                 drop(roster);
                 drop_connection(outbound, writer_task).await
             };
+        }
+        // A timed-out or panicked dispatch still owns the real state
+        // (or lost it): the failure answer is on the wire, now close.
+        if close_after_response {
+            break;
         }
         // Events an action queued behind its answer (the attach snapshot
         // event) go out only after the response is on the wire.
