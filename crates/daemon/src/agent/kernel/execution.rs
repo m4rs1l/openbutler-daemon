@@ -153,7 +153,7 @@ impl TurnRunner {
                         }
                         let root_text = workspace_root.display().to_string();
                         match crate::executor::relay::hub()
-                            .open_session(&handle, origin, &info.id, &root_text)
+                            .open_session(&handle, origin, &info.id, &root_text, &info.config_hash)
                             .await
                         {
                             Ok(session_id) => {

@@ -3667,6 +3667,7 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
         hosted_servers: vec![HostedServerInfo {
             id: "echo".to_owned(),
             transport: "stdio".to_owned(),
+            config_hash: "test-hash".to_owned(),
         }],
     };
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
@@ -3687,80 +3688,86 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
         .join("tests")
         .join("fixtures")
         .join("mcp-echo-server.mjs");
-    let executor_task = tokio::spawn(async move {
-        let mut child: Option<tokio::process::Child> = None;
-        let mut stdin: Option<tokio::process::ChildStdin> = None;
-        while let Some(frame) = rx.recv().await {
-            let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
-            else {
-                continue;
-            };
-            match request.action.as_str() {
-                HOST_OPEN => {
-                    let Ok(open) =
-                        serde_json::from_value::<HostOpen>(Value::Object(request.payload.clone()))
-                    else {
-                        continue;
-                    };
-                    let mut proc = tokio::process::Command::new("node")
-                        .arg(&fixture)
-                        .stdin(std::process::Stdio::piped())
-                        .stdout(std::process::Stdio::piped())
-                        .stderr(std::process::Stdio::null())
-                        .spawn()
-                        .expect("fixture server");
-                    stdin = proc.stdin.take();
-                    let mut stdout = proc.stdout.take().expect("stdout");
-                    child = Some(proc);
-                    openbutler_daemon::executor::relay::hub().complete_opened(
-                        &open.session_id,
-                        true,
-                        None,
-                        Some("none".to_owned()),
-                    );
-                    let sid = open.session_id.clone();
-                    tokio::spawn(async move {
-                        let mut buffer = [0u8; 8192];
-                        loop {
-                            match stdout.read(&mut buffer).await {
-                                Ok(0) | Err(_) => break,
-                                Ok(count) => {
-                                    openbutler_daemon::executor::relay::hub()
-                                        .forward_to_sidecar(
-                                            &sid,
-                                            &base64::engine::general_purpose::STANDARD
-                                                .encode(&buffer[..count]),
-                                        )
-                                        .await;
+    let open_count = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let executor_task = {
+        let open_count = Arc::clone(&open_count);
+        tokio::spawn(async move {
+            let mut child: Option<tokio::process::Child> = None;
+            let mut stdin: Option<tokio::process::ChildStdin> = None;
+            while let Some(frame) = rx.recv().await {
+                let Ok(request) =
+                    serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
+                else {
+                    continue;
+                };
+                match request.action.as_str() {
+                    HOST_OPEN => {
+                        open_count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                        let Ok(open) = serde_json::from_value::<HostOpen>(Value::Object(
+                            request.payload.clone(),
+                        )) else {
+                            continue;
+                        };
+                        let mut proc = tokio::process::Command::new("node")
+                            .arg(&fixture)
+                            .stdin(std::process::Stdio::piped())
+                            .stdout(std::process::Stdio::piped())
+                            .stderr(std::process::Stdio::null())
+                            .spawn()
+                            .expect("fixture server");
+                        stdin = proc.stdin.take();
+                        let mut stdout = proc.stdout.take().expect("stdout");
+                        child = Some(proc);
+                        openbutler_daemon::executor::relay::hub().complete_opened(
+                            &open.session_id,
+                            true,
+                            None,
+                            Some("none".to_owned()),
+                        );
+                        let sid = open.session_id.clone();
+                        tokio::spawn(async move {
+                            let mut buffer = [0u8; 8192];
+                            loop {
+                                match stdout.read(&mut buffer).await {
+                                    Ok(0) | Err(_) => break,
+                                    Ok(count) => {
+                                        openbutler_daemon::executor::relay::hub()
+                                            .forward_to_sidecar(
+                                                &sid,
+                                                &base64::engine::general_purpose::STANDARD
+                                                    .encode(&buffer[..count]),
+                                            )
+                                            .await;
+                                    }
                                 }
                             }
-                        }
-                    });
-                }
-                HOST_INPUT => {
-                    if let Ok(input) =
-                        serde_json::from_value::<HostInput>(Value::Object(request.payload.clone()))
-                        && let Ok(bytes) =
+                        });
+                    }
+                    HOST_INPUT => {
+                        if let Ok(input) = serde_json::from_value::<HostInput>(Value::Object(
+                            request.payload.clone(),
+                        )) && let Ok(bytes) =
                             base64::engine::general_purpose::STANDARD.decode(&input.data_base64)
-                        && let Some(stdin) = stdin.as_mut()
-                    {
-                        let _ = stdin.write_all(&bytes).await;
-                        let _ = stdin.flush().await;
+                            && let Some(stdin) = stdin.as_mut()
+                        {
+                            let _ = stdin.write_all(&bytes).await;
+                            let _ = stdin.flush().await;
+                        }
                     }
-                }
-                HOST_CLOSE => {
-                    if let Some(mut proc) = child.take() {
-                        let _ = proc.kill().await;
+                    HOST_CLOSE => {
+                        if let Some(mut proc) = child.take() {
+                            let _ = proc.kill().await;
+                        }
+                        stdin = None;
                     }
-                    stdin = None;
+                    _ => {}
                 }
-                _ => {}
             }
-        }
-        if let Some(mut proc) = child {
-            let _ = proc.kill().await;
-        }
-    });
+            if let Some(mut proc) = child {
+                let _ = proc.kill().await;
+            }
+        })
+    };
 
     let (addr, mock) = mock_server().await;
     let door = spawn_door().await;
@@ -3787,6 +3794,20 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
             bodies.get(1)
         );
     }
+
+    // A second turn on the same session reuses the hosted
+    // process: registration runs again, but no second host.open
+    // leaves the daemon (the spawn cost is paid once, not per turn).
+    let turn2 = runner
+        .send(request("mcp_origin_echo", addr, UserEntrySource::Web))
+        .await
+        .expect("second turn");
+    assert_eq!(turn2.outcome, TurnOutcome::Completed);
+    assert_eq!(
+        open_count.load(std::sync::atomic::Ordering::SeqCst),
+        1,
+        "the hosted session was reused across turns"
+    );
 
     openbutler_daemon::executor::relay::hub()
         .close_origin(origin)

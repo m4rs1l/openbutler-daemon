@@ -37,6 +37,12 @@ struct Session {
     server_id: String,
     handle: OriginHandle,
     waiter: Option<oneshot::Sender<Result<(), String>>>,
+    /// The definition content the live process was spawned with;
+    /// a changed hash closes and reopens instead of reusing.
+    config_hash: String,
+    /// The workspace root the process is confined to; a rebind to
+    /// another root on the same origin reopens under the new root.
+    workspace_root: String,
 }
 
 /// The process-global relay state.
@@ -114,16 +120,34 @@ impl RelayHub {
     }
 
     /// Opens one hosted session on `handle`'s origin and waits for
-    /// the executor's answer. A previous session for the same
-    /// (origin, server) is closed first — one live process per
-    /// server per origin, replaced atomically here.
+    /// the executor's answer — or reuses the live one: a session
+    /// for the same (origin, server) whose definition hash and
+    /// workspace root still match is returned as-is, so turns do
+    /// not pay the spawn + handshake per message. A changed hash
+    /// or root closes and reopens instead.
     pub async fn open_session(
         &self,
         handle: &OriginHandle,
         origin: &str,
         server_id: &str,
         workspace_root: &str,
+        config_hash: &str,
     ) -> Result<String, String> {
+        {
+            let sessions = self
+                .sessions
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if let Some((session_id, _session)) = sessions.iter().find(|(_, s)| {
+                s.origin == origin
+                    && s.server_id == server_id
+                    && s.config_hash == config_hash
+                    && s.workspace_root == workspace_root
+                    && s.waiter.is_none()
+            }) {
+                return Ok(session_id.clone());
+            }
+        }
         self.close_pair(origin, server_id).await;
         let session_id = uuid::Uuid::new_v4().simple().to_string();
         let (tx, rx) = oneshot::channel();
@@ -137,6 +161,8 @@ impl RelayHub {
                     server_id: server_id.to_owned(),
                     handle: handle.clone(),
                     waiter: Some(tx),
+                    config_hash: config_hash.to_owned(),
+                    workspace_root: workspace_root.to_owned(),
                 },
             );
         let open = HostOpen {
@@ -394,7 +420,10 @@ mod tests {
         let opener = {
             let hub = hub.clone();
             let handle = handle.clone();
-            tokio::spawn(async move { hub.open_session(&handle, "org-u", "echo", "/tmp").await })
+            tokio::spawn(async move {
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
         };
         let open = next_request(&mut rx).await;
         assert_eq!(open.action, HOST_OPEN);
@@ -420,6 +449,68 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_matching_session_is_reused_and_a_changed_hash_reopens() {
+        let hub = Arc::new(RelayHub {
+            door: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
+        });
+        let (handle, mut rx) = fake_handle();
+        let opener = {
+            let hub = hub.clone();
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
+        };
+        let open = next_request(&mut rx).await;
+        assert_eq!(open.action, HOST_OPEN);
+        let session_id = open.payload["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        hub.complete_opened(&session_id, true, None, None);
+        assert_eq!(
+            opener.await.expect("opener task").as_deref(),
+            Ok(session_id.as_str())
+        );
+
+        // Same hash + root: the live session is returned as-is and
+        // no second host.open leaves the daemon.
+        let reused = hub
+            .open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+            .await
+            .expect("reuse");
+        assert_eq!(reused, session_id);
+        assert!(rx.try_recv().is_err(), "no second open frame was sent");
+
+        // A changed hash closes the old session and opens a new one.
+        let opener = {
+            let hub = hub.clone();
+            let handle = handle.clone();
+            tokio::spawn(async move {
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-b")
+                    .await
+            })
+        };
+        let close = next_request(&mut rx).await;
+        assert_eq!(close.action, HOST_CLOSE, "the old session closes first");
+        let reopen = next_request(&mut rx).await;
+        assert_eq!(reopen.action, HOST_OPEN);
+        let new_id = reopen.payload["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        assert_ne!(new_id, session_id);
+        hub.complete_opened(&new_id, true, None, None);
+        assert_eq!(
+            opener.await.expect("opener task").as_deref(),
+            Ok(new_id.as_str())
+        );
+        assert_eq!(hub.session_count(), 1);
+    }
+
+    #[tokio::test]
     async fn a_refused_open_and_a_dead_origin_fail_the_waiter() {
         let hub = Arc::new(RelayHub {
             door: Mutex::new(None),
@@ -429,7 +520,10 @@ mod tests {
         let opener = {
             let hub = hub.clone();
             let handle = handle.clone();
-            tokio::spawn(async move { hub.open_session(&handle, "org-u", "echo", "/tmp").await })
+            tokio::spawn(async move {
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
         };
         let open = next_request(&mut rx).await;
         let session_id = open.payload["sessionId"]
@@ -452,7 +546,10 @@ mod tests {
         let opener = {
             let hub = hub.clone();
             let handle = handle.clone();
-            tokio::spawn(async move { hub.open_session(&handle, "org-u", "echo", "/tmp").await })
+            tokio::spawn(async move {
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
         };
         let _open = next_request(&mut rx).await;
         hub.close_origin("org-u").await;
