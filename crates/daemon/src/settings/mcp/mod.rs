@@ -29,11 +29,13 @@ use crate::store::users::UserStore;
 /// underscores or dashes (the pattern is the schema's `is_mcp_id`).
 const UNIQUE_ID: &str = "Use a unique id with 1-59 letters, digits, underscores, or dashes.";
 
-/// Writes are local-only: a server definition is a command the host
-/// spawns on its own machine, so installing or removing one over a
-/// remote token — or any scoped account, even on the local pipe —
-/// would grant process execution the source never granted remotely.
-/// Reading stays open to the owning account.
+/// Writes are owner-scoped: the machine identity writes any
+/// account's set; a signed-in account holding the `mcp.manage`
+/// capability writes only its own, from anywhere — a definition is a
+/// command the host spawns inside the account's sandbox, so the
+/// write grant is the capability, never the door. The catalog gate
+/// refuses callers without the key before this handler runs; the
+/// check here is the defense-in-depth copy.
 pub const REMOTE_REFUSAL: &str = "MCP servers are managed on the host machine only.";
 
 /// Servers one account may hold; the cap is refused by name at add.
@@ -196,31 +198,31 @@ fn resolve_account(
 /// `mcp.manage`: `{command: "list" | "add" | "remove", account?}`
 /// (the envelope already owns `action`, so the payload field carries
 /// the other name). `caller_account` is the scoped caller's account
-/// id, `None` for the machine identity; `untrusted` is the router's
-/// not-local-trusted verdict (remote door or a scoped session),
-/// computed from the one identity predicate.
+/// id (`None` for the machine identity), `machine` marks the host
+/// pipe's own identity, and `has_capability` is the caller's
+/// `mcp.manage` holding as the catalog gate computed it.
 pub fn manage(
     data_dir: &Path,
     request: &openbutler_protocol::DaemonRequest,
     caller_account: Option<&str>,
-    untrusted: bool,
+    machine: bool,
+    has_capability: bool,
 ) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::integrations::McpManagePayload =
         request.parse().map_err(|error| error.to_string())?;
-    match payload.command.as_deref() {
-        None | Some("list") => {
-            let account_id = resolve_account(data_dir, caller_account, payload.account, false)?;
-            list(data_dir, &account_id)
-        }
-        Some("add") | Some("remove") if untrusted => Err(REMOTE_REFUSAL.to_owned()),
-        Some("add") => {
-            let account_id = resolve_account(data_dir, caller_account, payload.account, true)?;
-            add(data_dir, &account_id, &request.payload)
-        }
-        Some("remove") => {
-            let account_id = resolve_account(data_dir, caller_account, payload.account, true)?;
-            remove(data_dir, &account_id, &request.payload)
-        }
+    let command = payload.command.as_deref();
+    let is_write = matches!(command, Some("add") | Some("remove"));
+    if is_write && !machine && !has_capability {
+        return Err(REMOTE_REFUSAL.to_owned());
+    }
+    let account_id = resolve_account(data_dir, caller_account, payload.account, machine)?;
+    if is_write && !machine && caller_account != Some(account_id.as_str()) {
+        return Err(REMOTE_REFUSAL.to_owned());
+    }
+    match command {
+        None | Some("list") => list(data_dir, &account_id),
+        Some("add") => add(data_dir, &account_id, &request.payload),
+        Some("remove") => remove(data_dir, &account_id, &request.payload),
         Some(_) => Err("mcp.manage action must be list, add, or remove.".to_owned()),
     }
 }

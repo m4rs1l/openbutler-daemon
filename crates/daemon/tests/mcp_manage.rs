@@ -315,14 +315,12 @@ fn an_unknown_action_is_refused() {
     );
 }
 
-/// Regression (security hunt): the catalog declares the write
-/// subcommands `Local`, but the router gates only the action-level
-/// Remote entry and the handler checked only the door's `remote`
-/// flag — a scoped account signed in on the local pipe (holding a
-/// custom `settings.manage` bundle, `remote=false`) passed both
-/// gates and could install/remove MCP servers: host process
-/// definitions. Local means the machine identity, so the handler
-/// now reads the session scope, not the door.
+/// Regression (security hunt): a scoped account signed in on the
+/// local pipe once passed both gates with a custom bundle and could
+/// install/remove MCP servers — host process definitions. The
+/// catalog now gates the whole action on the `mcp.manage` key a
+/// member holds only when an admin grants it, so the scoped pipe
+/// caller without the key is refused at the gate, list included.
 #[test]
 fn a_scoped_pipe_account_cannot_install_or_remove_a_server() {
     let dir = temp_data_dir("mcp-scoped-pipe");
@@ -344,7 +342,7 @@ fn a_scoped_pipe_account_cannot_install_or_remove_a_server() {
     else {
         panic!("a scoped pipe install must be refused");
     };
-    assert_eq!(error, "MCP servers are managed on the host machine only.");
+    assert_eq!(error, "Permission denied.");
 
     let servers = load_account_mcp(&dir, &alice).expect("account file");
     assert!(
@@ -352,12 +350,15 @@ fn a_scoped_pipe_account_cannot_install_or_remove_a_server() {
         "the refusal left the account file untouched"
     );
 
-    // Reading its own set stays open to the same scoped connection.
+    // Without the key the surface does not exist for this caller,
+    // its own list included (the keys precedent).
     let mut list = DaemonRequest::new("s2", "mcp.manage");
     list.payload.insert("command".to_owned(), json!("list"));
-    let DaemonResponse::Success { .. } = dispatch::handle(&host, &dir, &mut scoped, &list) else {
-        panic!("a scoped caller may still read its own list");
+    let DaemonResponse::Failure { error, .. } = dispatch::handle(&host, &dir, &mut scoped, &list)
+    else {
+        panic!("a keyless scoped list must be refused");
     };
+    assert_eq!(error, "Permission denied.");
 }
 
 #[test]
@@ -371,7 +372,11 @@ fn a_scoped_account_cannot_name_another_account() {
     scoped.set_actor("ses-TEST0000002");
     scoped.set_user(alice);
     scoped.set_role("admin");
-    scoped.set_capabilities(["settings.manage"].into_iter().map(str::to_owned));
+    scoped.set_capabilities(
+        ["settings.manage", "mcp.manage"]
+            .into_iter()
+            .map(str::to_owned),
+    );
 
     let mut list = DaemonRequest::new("s3", "mcp.manage");
     list.payload.insert("command".to_owned(), json!("list"));
@@ -427,4 +432,53 @@ fn the_legacy_global_set_drops_without_a_single_admin() {
         !text.contains("mcpServers"),
         "the key still dropped: {text}"
     );
+}
+
+/// The granted permission in action: a member holding `mcp.manage`
+/// installs, lists and removes from its own account without the
+/// machine identity — remotely, through the same handler rules.
+#[test]
+fn a_capability_holder_manages_its_own_set_remotely() {
+    let dir = temp_data_dir("mcp-self-service");
+    let alice = seed_admin(&dir, "alice");
+    let host = Host::new();
+
+    let mut remote = dispatch::DispatchState::new();
+    remote.set_remote(true);
+    remote.set_actor("ses-TEST0000003");
+    remote.set_user(alice.clone());
+    remote.set_role("member");
+    remote.set_capabilities(["mcp.manage".to_owned()]);
+
+    let mut add = DaemonRequest::new("s1", "mcp.manage");
+    add.payload.insert("command".to_owned(), json!("add"));
+    add.payload.insert("account".to_owned(), json!("alice"));
+    add.payload.insert("serverId".to_owned(), json!("acme"));
+    add.payload.insert("server".to_owned(), stdio_server());
+    let response = dispatch::handle(&host, &dir, &mut remote, &add);
+    let DaemonResponse::Success { result, .. } = &response else {
+        panic!("a capability holder installs its own server remotely: {response:?}");
+    };
+    assert_eq!(
+        texts(result),
+        vec![
+            "Saved MCP server acme. OpenButler will ask before connecting at session start."
+                .to_owned()
+        ]
+    );
+    assert!(
+        load_account_mcp(&dir, &alice)
+            .expect("load")
+            .contains_key("acme")
+    );
+
+    let mut remove = DaemonRequest::new("s2", "mcp.manage");
+    remove.payload.insert("command".to_owned(), json!("remove"));
+    remove.payload.insert("serverId".to_owned(), json!("acme"));
+    let response = dispatch::handle(&host, &dir, &mut remote, &remove);
+    let DaemonResponse::Success { result, .. } = &response else {
+        panic!("a capability holder removes its own server remotely: {response:?}");
+    };
+    assert_eq!(texts(result), vec!["Removed MCP server acme.".to_owned()]);
+    assert!(load_account_mcp(&dir, &alice).expect("load").is_empty());
 }

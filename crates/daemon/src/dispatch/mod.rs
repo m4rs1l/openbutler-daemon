@@ -371,16 +371,18 @@ fn route(
         "stop" => lifecycle::stop(host, data_dir, state, request),
         "settings.reload" => settings::reload(host, data_dir, request),
         "mcp.manage" => {
-            // The catalog declares the write subcommands Local: only
-            // the machine identity itself may install/remove, so a
-            // scoped account on the local pipe (remote=false) is as
-            // untrusted here as a remote caller. The caller account
-            // scopes reads to its own per-account set; writes name
-            // their target explicitly.
+            // Per-account MCP authority: the machine identity names
+            // any account; a scoped caller holding the mcp.manage
+            // capability manages only its own set (the catalog gate
+            // already refused callers without the key).
             let caller = (!state.user().is_empty()).then(|| state.user().to_owned());
-            let untrusted = state.remote || state.session_scope() != SessionScope::Unrestricted;
-            let result =
-                crate::settings::mcp::manage(data_dir, request, caller.as_deref(), untrusted);
+            let result = crate::settings::mcp::manage(
+                data_dir,
+                request,
+                caller.as_deref(),
+                state.is_machine_identity(),
+                state.allows(openbutler_protocol::Capability::McpManage.as_str()),
+            );
             let command = request
                 .payload
                 .get("command")
