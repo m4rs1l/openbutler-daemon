@@ -17,13 +17,10 @@ ROOT = pathlib.Path(__file__).resolve().parent.parent / "crates" / "daemon" / "s
 LIMIT = 800
 
 # path (relative to crates/daemon/src) -> maximum lines tolerated today.
-ALLOWLIST = {
-    "dispatch/mod.rs": 941,  # the router, gates and shared helpers
-    "dispatch/schedule/mod.rs": 938,
-    "supervisor/mod.rs": 931,  # serve loop + door tests (security regressions pinned here)
-    "dispatch/host/mod.rs": 857,  # DispatchState + Host records (machine marker + pace tests)
-    "agent/compaction/mod.rs": 827,
-}
+# Empty: every former entry was split under the limit (router gates and
+# envelopes, Host state, schedule concerns, supervisor tests, compaction
+# paths), so the ratchet now tolerates nothing over LIMIT anywhere.
+ALLOWLIST = {}
 
 
 def main() -> int:
