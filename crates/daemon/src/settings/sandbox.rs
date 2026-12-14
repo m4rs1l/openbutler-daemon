@@ -250,7 +250,9 @@ pub fn proxy_env(account_id: &str) -> Vec<String> {
 /// reach the listener), one allow rule per chunk of allowlist
 /// patterns, then deny everything else. A bare entry matches the
 /// host and its subdomains; a `*.` entry matches subdomains only,
-/// exactly as written.
+/// exactly as written. Ports are pinned to 80/443: an allowlisted
+/// name is a web endpoint, and an open port field would let the
+/// agent reach arbitrary services on allowlisted hosts.
 pub fn proxy_config(allowlist: &[String]) -> String {
     let mut patterns: Vec<String> = Vec::new();
     for entry in allowlist {
@@ -267,7 +269,7 @@ pub fn proxy_config(allowlist: &[String]) -> String {
          auth iponly\n",
     );
     for chunk in patterns.chunks(16) {
-        out.push_str(&format!("allow * * {} *\n", chunk.join(",")));
+        out.push_str(&format!("allow * * {} 80,443 *\n", chunk.join(",")));
     }
     out.push_str("deny *\nflush\nproxy -p3128\n");
     out
@@ -609,6 +611,10 @@ mod tests {
         );
         assert!(config.contains("*.github.com"), "{config}");
         assert!(config.contains("deny *"), "{config}");
+        assert!(
+            config.contains(" 80,443 "),
+            "ports pinned to web ports: {config}"
+        );
         assert!(config.contains("proxy -p3128"), "{config}");
     }
 
