@@ -8,12 +8,24 @@ pub(super) fn http_client() -> Result<reqwest::blocking::Client, String> {
         .map_err(|error| format!("could not build the OAuth HTTP client: {error}"))
 }
 
+/// `Url::host_str` keeps the brackets on IPv6 literals; IP parsing
+/// and socket-address lookup want the bare address. (Windows
+/// tolerates the bracketed form in lookups, Linux does not — the
+/// bare form is correct everywhere.)
+fn bare_host(host: &str) -> &str {
+    host.strip_prefix('[')
+        .and_then(|stripped| stripped.strip_suffix(']'))
+        .unwrap_or(host)
+}
+
 pub(super) fn host_is_loopback_literal(host: Option<&str>) -> bool {
     match host {
         None => false,
         Some(host) => {
             host.eq_ignore_ascii_case("localhost")
-                || host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+                || bare_host(host)
+                    .parse::<IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback())
         }
     }
 }
@@ -64,7 +76,7 @@ pub(super) fn validate_fetch_url(raw: &str, server: &Url) -> Result<Url, String>
         return Err(format!("{raw} carries no host to fetch"));
     }
     let refusal = format!("{raw} resolves to a non-public address; refusing to fetch it");
-    if let Ok(ip) = host.parse::<IpAddr>() {
+    if let Ok(ip) = bare_host(&host).parse::<IpAddr>() {
         if server_loopback && ip.is_loopback() {
             return Ok(url);
         }
@@ -81,7 +93,7 @@ pub(super) fn validate_fetch_url(raw: &str, server: &Url) -> Result<Url, String>
     }
     use std::net::ToSocketAddrs as _;
     let port = url.port_or_known_default().unwrap_or(443);
-    let addresses: Vec<IpAddr> = match (host.as_str(), port).to_socket_addrs() {
+    let addresses: Vec<IpAddr> = match (bare_host(&host), port).to_socket_addrs() {
         Ok(socket) => socket.map(|address| address.ip()).collect(),
         Err(error) => return Err(format!("{raw} does not resolve: {error}")),
     };
