@@ -8,12 +8,23 @@ staged=$(git diff --cached --name-only --diff-filter=ACM -- '*.rs')
 [ -z "$staged" ] && exit 0
 
 for f in $staged; do
-    tmp=$(mktemp)
-    git show ":$f" > "$tmp"
-    if ! rustfmt --edition 2024 --check "$tmp" >/dev/null 2>&1; then
-        echo "pre-commit: $f (staged version) is not rustfmt-clean. Run: cargo fmt" >&2
-        rm -f "$tmp"
+    staged_tmp=$(mktemp)
+    formatted_tmp=$(mktemp)
+    git show ":$f" > "$staged_tmp"
+    # Format via stdin, not via a temp file: rustfmt resolves `mod`
+    # declarations relative to the input path, so a staged mod.rs
+    # copied to a temp dir fails on its missing submodules. Stdin
+    # has no path to resolve against; compare its output instead
+    # (--check prints a diff but still exits 0 in stdin mode).
+    if ! rustfmt --edition 2024 < "$staged_tmp" > "$formatted_tmp" 2>/dev/null; then
+        echo "pre-commit: $f (staged version) does not parse under rustfmt" >&2
+        rm -f "$staged_tmp" "$formatted_tmp"
         exit 1
     fi
-    rm -f "$tmp"
+    if ! cmp -s "$staged_tmp" "$formatted_tmp"; then
+        echo "pre-commit: $f (staged version) is not rustfmt-clean. Run: cargo fmt" >&2
+        rm -f "$staged_tmp" "$formatted_tmp"
+        exit 1
+    fi
+    rm -f "$staged_tmp" "$formatted_tmp"
 done
