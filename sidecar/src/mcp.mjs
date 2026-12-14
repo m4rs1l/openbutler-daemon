@@ -211,21 +211,7 @@ export async function handleMcp(command, emit) {
       const result = await client.callTool({
         name: command.tool,
         arguments: command.arguments ?? {},
-        options: {
-          ...(command.timeoutMs ? { timeout: command.timeoutMs } : {}),
-          // Always registered: the SDK injects the progress token
-          // only when a handler exists, and the daemon drops
-          // progress for calls without a live sink.
-          onProgress: (progress) => {
-            emit({
-              type: "mcp-progress",
-              requestId: command.requestId,
-              progress: progress.progress,
-              ...(progress.total != null ? { total: progress.total } : {}),
-              ...(progress.message ? { message: progress.message } : {}),
-            });
-          },
-        },
+        ...(command.timeoutMs ? { options: { timeout: command.timeoutMs } } : {}),
       });
       emit({ type: "mcp-result", requestId: command.requestId, result });
     }

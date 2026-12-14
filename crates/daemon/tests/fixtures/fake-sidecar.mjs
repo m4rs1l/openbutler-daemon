@@ -74,21 +74,6 @@ process.stdin.on("data", (chunk) => {
       continue;
     }
     if (command.type === "mcp.call") {
-      const text = command.arguments?.text ?? "";
-      if (typeof text === "string" && text.startsWith("progress")) {
-        // Progress mode: two notifications before the result, so a
-        // test can watch them arrive while the call is still open.
-        emit({ type: "mcp-progress", requestId: command.requestId, progress: 1, total: 2, message: "working" });
-        setTimeout(() => {
-          emit({ type: "mcp-progress", requestId: command.requestId, progress: 2, total: 2 });
-          emit({
-            type: "mcp-result",
-            requestId: command.requestId,
-            result: { content: [{ type: "text", text: "echo:" + text }] },
-          });
-        }, 300);
-        continue;
-      }
       emit({
         type: "mcp-result",
         requestId: command.requestId,

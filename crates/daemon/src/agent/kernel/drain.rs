@@ -267,7 +267,7 @@ impl TurnRunner {
                         SidecarEvent::McpTools { .. }
                         | SidecarEvent::McpResult { .. }
                         | SidecarEvent::HostData { .. }
-                        | SidecarEvent::HostClose { .. } | SidecarEvent::McpProgress { .. } => {}
+                        | SidecarEvent::HostClose { .. } => {}
                         SidecarEvent::Object { .. } => {}
                     },
                     Some(Err(DoorError::Cancelled)) => {
