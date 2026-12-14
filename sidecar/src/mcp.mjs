@@ -29,7 +29,7 @@ export function feedHostData(sessionId, dataBase64) {
 
 /// Ends one relay transport (its origin process is gone).
 export function closeHostSession(sessionId) {
-  relayTransports.get(sessionId)?.closed();
+  relayTransports.get(sessionId)?.markClosed();
 }
 
 class RelayTransport {
@@ -71,7 +71,7 @@ class RelayTransport {
     }
   }
 
-  closed() {
+  markClosed() {
     relayTransports.delete(this.sessionId);
     this.onclose?.();
   }
@@ -137,7 +137,10 @@ class RelayConn {
     this.flush();
   }
 
-  closed() {
+  // Not `closed()`: the boolean property below shadows any method
+  // of the same name, so a `closed()` call would throw "not a
+  // function" into the command handler and kill the sidecar.
+  markClosed() {
     this.closed = true;
     this.flush();
   }

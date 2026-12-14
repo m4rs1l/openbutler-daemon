@@ -3993,6 +3993,13 @@ async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
                                         }
                                     }
                                 }
+                                // Like the real executor: EOF ends the
+                                // session, and the sidecar hears about it
+                                // as host.closed — possibly while its
+                                // relay connection is still registered.
+                                openbutler_daemon::executor::relay::hub()
+                                    .forward_closed(&sid, None)
+                                    .await;
                             });
                         }
                         Err(error) => {
@@ -4029,7 +4036,18 @@ async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
     });
 
     let (addr, mock) = mock_server().await;
-    let door = spawn_door().await;
+    // A printing logger instead of the discarded one: if the sidecar
+    // child dies mid-discovery, its exit record lands in this test's
+    // output instead of vanishing with the discarded sink.
+    let (door, _ready) = openbutler_daemon::sidecar::SidecarDoor::spawn(
+        door_config(),
+        openbutler_daemon::logging::Logger::with_sink(
+            openbutler_daemon::logging::Level::Info,
+            |line| eprintln!("{line}"),
+        ),
+    )
+    .await
+    .expect("door boots");
     openbutler_daemon::executor::relay::register_door(&door);
     openbutler_daemon::executor::relay::register_registry(host.origin_registry());
     let runner = TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
