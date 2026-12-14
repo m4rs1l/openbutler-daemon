@@ -81,7 +81,7 @@ fn a_machine_get_shows_the_seeded_default_state() {
         &mut machine,
         json!({ "command": "get", "account": "alice" }),
     );
-    assert_eq!(result["network"], "off");
+    assert_eq!(result["network"], "restricted");
     assert!(
         result["allowlist"].as_array().expect("allowlist").len() >= 200,
         "the seeded allowlist is broad"
@@ -90,7 +90,7 @@ fn a_machine_get_shows_the_seeded_default_state() {
         result["sentence"]
             .as_str()
             .expect("sentence")
-            .contains("off"),
+            .contains("restricted"),
         "{result}"
     );
     let _ = std::fs::remove_dir_all(&dir);

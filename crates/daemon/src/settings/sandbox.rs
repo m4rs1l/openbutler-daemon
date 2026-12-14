@@ -59,8 +59,11 @@ pub struct SandboxState {
 
 impl Default for SandboxState {
     fn default() -> Self {
+        // Restricted by default: an agent that cannot reach apt,
+        // npm or PyPI in its sandbox is a sandbox that cannot work,
+        // and the allowlist bounds what restricted can reach.
         Self {
-            network: SandboxNetworkMode::Off,
+            network: SandboxNetworkMode::Restricted,
             allowlist: default_allowlist(),
         }
     }
@@ -182,11 +185,11 @@ fn load_unlocked(data_dir: &Path, account_id: &str) -> Result<SandboxState, Stri
             Err(error) => return Err(error.to_string()),
         };
         if text.as_deref().is_none_or(|text| text.trim().is_empty()) {
-            SandboxNetworkMode::Off
+            SandboxNetworkMode::Restricted
         } else {
             let parsed = parse_yaml(text.as_deref().unwrap_or_default())?;
             if parsed.is_null() {
-                SandboxNetworkMode::Off
+                SandboxNetworkMode::Restricted
             } else {
                 let Some(record) = parsed.as_object() else {
                     return Err(format!("{} must be a mapping", path.display()));
@@ -200,7 +203,7 @@ fn load_unlocked(data_dir: &Path, account_id: &str) -> Result<SandboxState, Stri
                     }
                 }
                 match record.get("network") {
-                    None | Some(Value::Null) => SandboxNetworkMode::Off,
+                    None | Some(Value::Null) => SandboxNetworkMode::Restricted,
                     Some(Value::String(text)) => {
                         SandboxNetworkMode::parse(text).ok_or_else(|| {
                             format!(
@@ -396,7 +399,7 @@ mod tests {
         ));
         std::fs::create_dir_all(&dir).expect("dir");
         let state = load_account_sandbox(&dir, "usr-1").expect("default load");
-        assert_eq!(state.network, SandboxNetworkMode::Off);
+        assert_eq!(state.network, SandboxNetworkMode::Restricted);
         assert_eq!(state.allowlist, default_allowlist());
         // First load materializes the account's own editable copy.
         let txt_path = dir.join("accounts").join("usr-1").join("allowlist.txt");
