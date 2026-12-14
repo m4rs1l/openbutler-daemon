@@ -25,7 +25,7 @@ pub async fn assess_routed(
     context: &ToolCallContext,
     daemon_origin: &str,
 ) -> Result<GateDecision, crate::tool_runtime::execution::BackendFailure> {
-    use crate::executor::{RouteDecision, registry, route_origin};
+    use crate::executor::{RouteDecision, route_origin};
     use crate::tool_runtime::execution::BackendFailure;
 
     // Full-access never consults scope, so it never pays for a
@@ -34,7 +34,7 @@ pub async fn assess_routed(
     if context.approval_mode == ApprovalMode::FullAccess || context.host != ExecutionHost::Client {
         return Ok(super::assess::assess(definition, context));
     }
-    match route_origin(&context.origin, daemon_origin, registry()) {
+    match route_origin(&context.origin, daemon_origin, &context.origin_registry) {
         // The origin string alone never earns local execution: only a
         // record stamped machine-locally (or grandfathered) may run
         // here; anything else is unreachable, fail-closed.
@@ -42,7 +42,11 @@ pub async fn assess_routed(
         RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         RouteDecision::Remote(handle) => {
-            if !crate::executor::binding_allows(&context.origin, &context.account_id, registry()) {
+            if !crate::executor::binding_allows(
+                &context.origin,
+                &context.account_id,
+                &context.origin_registry,
+            ) {
                 return Err(BackendFailure::OriginUnreachable);
             }
             if crate::tool_runtime::execution::remote::is_decomposable(&definition.name) {

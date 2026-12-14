@@ -14,6 +14,7 @@ pub(crate) fn list(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    origin_registry: &crate::executor::OriginRegistry,
 ) -> DaemonResponse {
     let store = crate::store::executor_origins::ExecutorOriginStore::new(data_dir);
     match store.list_for_account(state.user()) {
@@ -24,7 +25,7 @@ pub(crate) fn list(
                     origin_id: row.origin.clone(),
                     label: (!row.label.is_empty()).then(|| row.label.clone()),
                     platform: (!row.platform.is_empty()).then(|| row.platform.clone()),
-                    live: crate::executor::registry().get(&row.origin).is_some(),
+                    live: origin_registry.get(&row.origin).is_some(),
                 })
                 .collect();
             let payload = serde_json::to_value(ExecutorOriginsResponse { origins })

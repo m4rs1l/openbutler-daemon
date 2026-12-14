@@ -1,7 +1,7 @@
 //! The origin registry: one live slot per origin, bound to its claimer.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, OnceLock};
+use std::sync::{Arc, Mutex};
 
 use openbutler_protocol::job::{JobOutput, JobResult};
 use tokio::sync::{mpsc, oneshot};
@@ -166,11 +166,4 @@ pub fn drain_waiters(handle: &OriginHandle) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain();
-}
-
-/// The process-global registry the connection pump and the job router
-/// share — no reference threading through `Host`.
-pub fn registry() -> &'static OriginRegistry {
-    static REGISTRY: OnceLock<OriginRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(OriginRegistry::default)
 }

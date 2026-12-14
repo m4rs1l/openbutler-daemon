@@ -340,7 +340,9 @@ fn route(
         "device.revoke" => identity::revoke(data_dir, state, request),
         // This account's enrolled origin machines (packaging spec
         // section 6): durable rows plus live flags, computed here.
-        "executor.origins" => executor_origins::list(data_dir, state, request),
+        "executor.origins" => {
+            executor_origins::list(data_dir, state, request, host.origin_registry())
+        }
         "user.list" => match users::list(data_dir) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),

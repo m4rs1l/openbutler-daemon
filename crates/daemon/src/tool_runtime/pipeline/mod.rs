@@ -154,6 +154,12 @@ pub struct ToolCallContext {
     /// The MCP call state when this call named a registered MCP
     /// tool; `None` for every workspace tool.
     pub mcp: Option<Arc<McpCallContext>>,
+    /// The executor-origin registry the routed gate and backend
+    /// resolve origins against: the host's registry on a driven
+    /// turn (wired by the kernel), a fresh empty one otherwise —
+    /// an absent subscription then reads offline, never a stranger
+    /// host's pump.
+    pub origin_registry: Arc<crate::executor::OriginRegistry>,
 }
 
 impl ToolCallContext {
@@ -226,6 +232,7 @@ impl ToolCallContext {
             ask,
             mcp: None,
             stop: None,
+            origin_registry: Arc::new(crate::executor::OriginRegistry::default()),
         })
     }
 
@@ -278,6 +285,17 @@ impl ToolCallContext {
     /// grandfathered same-machine rows) carries true.
     pub fn with_local_ok(mut self, local_ok: bool) -> Self {
         self.local_ok = local_ok;
+        self
+    }
+
+    /// The host's executor-origin registry for routed calls (the
+    /// batch loop wires the host's in; the default empty registry
+    /// from `new`/`with_ask` answers every origin offline).
+    pub fn with_origin_registry(
+        mut self,
+        origin_registry: Arc<crate::executor::OriginRegistry>,
+    ) -> Self {
+        self.origin_registry = origin_registry;
         self
     }
 

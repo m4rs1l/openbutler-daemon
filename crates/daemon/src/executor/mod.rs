@@ -40,7 +40,5 @@ pub const PROTOCOL_MIN: u32 = openbutler_protocol::job::EXECUTOR_PROTOCOL_VERSIO
 /// See [`PROTOCOL_MIN`].
 pub const PROTOCOL_MAX: u32 = openbutler_protocol::job::EXECUTOR_PROTOCOL_VERSION;
 
-pub use registry::{
-    OriginBinding, OriginHandle, OriginRegistry, SubscribeOutcome, drain_waiters, registry,
-};
+pub use registry::{OriginBinding, OriginHandle, OriginRegistry, SubscribeOutcome, drain_waiters};
 pub use routing::{RouteDecision, binding_allows, route_origin};

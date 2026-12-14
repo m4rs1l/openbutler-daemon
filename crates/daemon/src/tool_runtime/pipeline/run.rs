@@ -169,7 +169,7 @@ fn resolve_backend(
         match crate::executor::route_origin(
             &context.origin,
             &crate::config::machine_id(&context.data_dir),
-            crate::executor::registry(),
+            &context.origin_registry,
         ) {
             // As at the gate: the local branch needs the record's
             // provenance, not just the origin string.
@@ -181,7 +181,7 @@ fn resolve_backend(
                 if !crate::executor::binding_allows(
                     &context.origin,
                     &context.account_id,
-                    crate::executor::registry(),
+                    &context.origin_registry,
                 ) {
                     Err(BackendFailure::OriginUnreachable)
                 } else {

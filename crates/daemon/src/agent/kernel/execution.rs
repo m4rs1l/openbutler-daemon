@@ -215,6 +215,15 @@ impl TurnRunner {
                                 // A stop pressed during the run reaches the tool:
                                 // a blocking command reads this flag and unwinds.
                                 let context = context.with_stop(Some(Arc::clone(&self.stop)));
+                                // Routed calls resolve origins against this
+                                // host's registry (a gone host keeps the
+                                // empty default: every origin reads offline).
+                                let context = match self.host.upgrade() {
+                                    Some(host) => {
+                                        context.with_origin_registry(host.origin_registry().clone())
+                                    }
+                                    None => context,
+                                };
                                 // The account the session belongs to: the
                                 // container backend names this account's
                                 // sandbox from it.

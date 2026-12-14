@@ -137,6 +137,7 @@ mod tests {
             ask: None,
             stop: None,
             mcp: None,
+            origin_registry: std::sync::Arc::new(crate::executor::OriginRegistry::default()),
         }
     }
 

@@ -489,7 +489,7 @@ where
                 drop_connection(outbound, writer_task).await;
                 return;
             };
-            let outcome = crate::executor::registry().subscribe(
+            let outcome = host.origin_registry().subscribe(
                 &origin,
                 OriginHandle {
                     to_origin: tx,
@@ -520,7 +520,8 @@ where
                 return;
             }
             if outbound.send_confirmed(ack).await.is_err() {
-                crate::executor::registry().drop_origin_if_current(&origin, &mine);
+                host.origin_registry()
+                    .drop_origin_if_current(&origin, &mine);
                 if enrolled_credential.is_some() {
                     let _ = origin_store.revoke(&origin, &claim_account);
                 }
@@ -601,7 +602,8 @@ where
             }
             // Ownership-checked: this exit must never remove a newer
             // connection's slot (re-subscribe during disconnect).
-            crate::executor::registry().drop_origin_if_current(&origin, &mine);
+            host.origin_registry()
+                .drop_origin_if_current(&origin, &mine);
             // The pump owed these waiters nothing more: close them so
             // every awaiting call fails now, not at its timeout (the
             // pinned sentence on the other side).

@@ -11,7 +11,9 @@ use std::sync::{Arc, Mutex};
 
 use common::temp_data_dir;
 use openbutler_daemon::dispatch::Host;
-use openbutler_daemon::executor::{MISSING_ORIGIN_SENTENCE, OriginBinding, OriginHandle, registry};
+use openbutler_daemon::executor::{
+    MISSING_ORIGIN_SENTENCE, OriginBinding, OriginHandle, OriginRegistry,
+};
 use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::server;
 use openbutler_daemon::settings::ApprovalMode;
@@ -55,7 +57,7 @@ fn echo_tool() -> ToolDefinition {
     }
 }
 
-fn context(dir: &Path, origin: &str) -> ToolCallContext {
+fn context(dir: &Path, origin: &str, registry: Arc<OriginRegistry>) -> ToolCallContext {
     // The workspace sits beside the data dir, never inside it: the
     // state set owns everything under the data dir.
     let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
@@ -72,6 +74,7 @@ fn context(dir: &Path, origin: &str) -> ToolCallContext {
     .expect("plain input carries no timeout field")
     .with_account("remote-test-account")
     .with_origin(origin)
+    .with_origin_registry(registry)
 }
 
 fn test_binding() -> OriginBinding {
@@ -108,7 +111,8 @@ async fn a_remote_job_classifies_offers_and_completes() {
     let dir = temp_data_dir("remote-happy");
     let (handle, mut rx) = remote_handle();
     let fake_handle = handle.clone();
-    registry().subscribe(origin, handle, test_binding());
+    let registry = Arc::new(OriginRegistry::default());
+    registry.subscribe(origin, handle, test_binding());
 
     let fake = tokio::spawn(async move {
         // The gate is daemon-side lexical now: no probe travels.
@@ -144,7 +148,7 @@ async fn a_remote_job_classifies_offers_and_completes() {
             .expect("the waiter lives");
     });
 
-    let ctx = context(&dir, origin);
+    let ctx = context(&dir, origin, registry.clone());
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
         .expect("a subscribed origin gates");
@@ -170,7 +174,7 @@ async fn a_remote_job_classifies_offers_and_completes() {
     );
     fake.await.expect("the fake ran");
 
-    registry().drop_origin(origin);
+    registry.drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -183,9 +187,10 @@ async fn an_unbounded_origin_shell_call_needs_approval() {
     let dir = temp_data_dir("remote-unbounded");
     let (mut handle, _rx) = remote_handle();
     handle.sandbox = "none".to_owned();
-    registry().subscribe(origin, handle, test_binding());
+    let registry = Arc::new(OriginRegistry::default());
+    registry.subscribe(origin, handle, test_binding());
 
-    let ctx = context(&dir, origin);
+    let ctx = context(&dir, origin, registry.clone());
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
         .expect("a subscribed origin gates");
@@ -194,7 +199,7 @@ async fn an_unbounded_origin_shell_call_needs_approval() {
         "unbounded origin shell needs approval: {decision:?}"
     );
 
-    registry().drop_origin(origin);
+    registry.drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -294,7 +299,8 @@ async fn a_file_read_decomposes_into_probe_and_read_commands() {
         None,
     )
     .expect("definition");
-    let mut ctx = context(&dir, origin);
+    let registry = Arc::new(OriginRegistry::default());
+    let mut ctx = context(&dir, origin, registry.clone());
     ctx.input = json!({ "path": "hello.txt" });
     let outcome = backend.execute(&definition, ctx).await;
     assert_eq!(outcome["status"], "completed", "{outcome}");
@@ -302,7 +308,7 @@ async fn a_file_read_decomposes_into_probe_and_read_commands() {
     assert_eq!(outcome["sizeBytes"], 5, "{outcome}");
 
     fake.await.expect("the fake ran");
-    registry().drop_origin(origin);
+    registry.drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 #[tokio::test]
@@ -310,11 +316,12 @@ async fn a_state_target_refuses_before_any_run() {
     let origin = "machine-state-1";
     let dir = temp_data_dir("remote-state");
     let (handle, _rx) = remote_handle();
-    registry().subscribe(origin, handle, test_binding());
+    let registry = Arc::new(OriginRegistry::default());
+    registry.subscribe(origin, handle, test_binding());
 
     // The call's cwd is the daemon data dir itself: lexical scope
     // answers State and the gate refuses with the pinned sentence.
-    let mut ctx = context(&dir, origin);
+    let mut ctx = context(&dir, origin, registry.clone());
     ctx.input = json!({ "command": "echo x", "cwd": dir.display().to_string() });
     let decision = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
@@ -324,7 +331,7 @@ async fn a_state_target_refuses_before_any_run() {
         "state refuses with the pinned sentence: {decision:?}"
     );
 
-    registry().drop_origin(origin);
+    registry.drop_origin(origin);
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -332,7 +339,8 @@ async fn a_state_target_refuses_before_any_run() {
 async fn an_offline_origin_fails_with_the_pinned_sentence() {
     let origin = "machine-never-1";
     let dir = temp_data_dir("remote-gone");
-    let ctx = context(&dir, origin);
+    let registry = Arc::new(OriginRegistry::default());
+    let ctx = context(&dir, origin, registry.clone());
     let error = assess_routed(&echo_tool(), &ctx, "machine-daemon-x")
         .await
         .expect_err("an unsubscribed origin fails the job");
@@ -438,7 +446,7 @@ async fn an_oversized_inbound_frame_closes_the_executor_connection() {
     .await;
     assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
     assert!(
-        registry().get(origin).is_some(),
+        host.origin_registry().get(origin).is_some(),
         "the pump registered the origin"
     );
 
@@ -460,7 +468,7 @@ async fn an_oversized_inbound_frame_closes_the_executor_connection() {
     let read = stream.read(&mut probe).await.unwrap_or(0);
     assert_eq!(read, 0, "the breached frame closes the connection");
     assert!(
-        registry().get(origin).is_none(),
+        host.origin_registry().get(origin).is_none(),
         "the pump dropped the slot on its way out"
     );
 
@@ -496,7 +504,10 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
     // The daemon side: the backend over the registered pump handle.
     // The wire subscribe rode the machine pipe (empty account), so
     // its records carry the empty owner the binding allows.
-    let handle = registry().get(origin).expect("the pump registered");
+    let handle = host
+        .origin_registry()
+        .get(origin)
+        .expect("the pump registered");
     assert_eq!(
         handle.shell, "powershell",
         "the hello shell rides the handle"
@@ -506,7 +517,7 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
         "the declared boundary rides the handle"
     );
     let dir = temp_data_dir("remote-pump-caller");
-    let ctx = context(&dir, origin).with_account("");
+    let ctx = context(&dir, origin, host.origin_registry().clone()).with_account("");
 
     // The origin side, over the socket: one run, then output + result.
     let origin_side = tokio::spawn(async move {
@@ -567,14 +578,17 @@ async fn the_pump_routes_a_full_job_over_the_wire() {
 
     let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
     let outcome = backend
-        .execute(&echo_tool(), context(&dir, origin).with_account(""))
+        .execute(
+            &echo_tool(),
+            context(&dir, origin, host.origin_registry().clone()).with_account(""),
+        )
         .await;
     assert_eq!(outcome["status"], "completed", "{outcome}");
     assert_eq!(outcome["stdout"], "over the wire\n", "{outcome}");
 
     origin_side.await.expect("the origin side ran");
     stop(&host, served).await;
-    registry().drop_origin(origin);
+    host.origin_registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -615,7 +629,7 @@ async fn a_revoked_accounts_pump_dies_and_its_origin_cannot_be_stolen() {
     .await;
     assert!(ack.contains("subscribed"), "the subscribe acks: {ack}");
     assert_eq!(
-        registry().binding(origin).map(|b| b.account_id),
+        host.origin_registry().binding(origin).map(|b| b.account_id),
         Some(member_id.clone()),
         "the claim binds to the admitting account"
     );
@@ -641,7 +655,7 @@ async fn a_revoked_accounts_pump_dies_and_its_origin_cannot_be_stolen() {
         "cross-account claim refuses: {refused}"
     );
     assert_eq!(
-        registry().binding(origin).map(|b| b.account_id),
+        host.origin_registry().binding(origin).map(|b| b.account_id),
         Some(member_id.clone()),
         "the original claim survives the steal attempt"
     );
@@ -656,22 +670,22 @@ async fn a_revoked_accounts_pump_dies_and_its_origin_cannot_be_stolen() {
     payload.push(b'\n');
     stream.write_all(&payload).await.unwrap();
     for _ in 0..100 {
-        if registry().get(origin).is_none() {
+        if host.origin_registry().get(origin).is_none() {
             break;
         }
         tokio::time::sleep(std::time::Duration::from_millis(20)).await;
     }
     assert!(
-        registry().get(origin).is_none(),
+        host.origin_registry().get(origin).is_none(),
         "the revoked pump unregistered"
     );
     assert!(
-        registry().binding(origin).is_none(),
+        host.origin_registry().binding(origin).is_none(),
         "the binding released with the pump"
     );
 
     stop(&host, served).await;
-    registry().drop_origin(origin);
+    host.origin_registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
@@ -721,7 +735,7 @@ async fn an_origin_claim_requires_the_enrolled_credential() {
         .expect("the minted credential travels in the ack")
         .to_owned();
     assert_eq!(
-        registry().binding(origin).map(|b| b.account_id),
+        host.origin_registry().binding(origin).map(|b| b.account_id),
         Some(member_id.clone())
     );
 
@@ -736,7 +750,7 @@ async fn an_origin_claim_requires_the_enrolled_credential() {
         "a credential-less re-claim refuses: {refused}"
     );
     assert_eq!(
-        registry().binding(origin).map(|b| b.account_id),
+        host.origin_registry().binding(origin).map(|b| b.account_id),
         Some(member_id.clone()),
         "the enrolled claim survives"
     );
@@ -749,7 +763,7 @@ async fn an_origin_claim_requires_the_enrolled_credential() {
     assert!(ack3.contains("subscribed"), "credential claim acks: {ack3}");
 
     stop(&host, served).await;
-    registry().drop_origin(origin);
+    host.origin_registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 
@@ -828,10 +842,13 @@ async fn hello_overlap_then_subscribe_at_the_chosen_version() {
         sub_ack.contains("subscribed"),
         "subscribe after hello acks: {sub_ack}"
     );
-    assert!(registry().get(origin).is_some(), "the pump registered");
+    assert!(
+        host.origin_registry().get(origin).is_some(),
+        "the pump registered"
+    );
 
     stop(&host, served).await;
-    registry().drop_origin(origin);
+    host.origin_registry().drop_origin(origin);
     let _ = std::fs::remove_dir_all(&data_dir);
 }
 

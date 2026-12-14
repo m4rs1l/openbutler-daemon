@@ -55,6 +55,11 @@ pub struct Host {
     /// The host-wide turn executor (door + runners). Set once at boot;
     /// `session.send` refuses without it.
     executor: RwLock<Option<Arc<dyn TurnExecutor>>>,
+    /// The executor origins this host's pumps subscribe into: one
+    /// registry per host, threaded to the job router through the
+    /// tool-call context instead of a process global, so two hosts
+    /// (production and a test's) never share subscriptions.
+    origin_registry: Arc<crate::executor::OriginRegistry>,
     /// Who receives a session's published events (c3): the roster lives
     /// with the host because a runner publishes across connections.
     fanout: Arc<Fanout>,
@@ -129,6 +134,7 @@ impl Host {
             sign_in: SignInGate::new(),
             settings: RwLock::new(None),
             executor: RwLock::new(None),
+            origin_registry: Arc::new(crate::executor::OriginRegistry::default()),
             fanout: Arc::new(Fanout::new()),
             runtime_views: RwLock::new(std::collections::HashMap::new()),
             model_picks: std::sync::Mutex::new(std::collections::HashMap::new()),
@@ -453,6 +459,13 @@ impl Host {
                 eprintln!("openbutlerd: schedule pump: {error}");
             }
         });
+    }
+
+    /// The executor-origin registry this host's pumps subscribe
+    /// into (and its job router reads): threaded through
+    /// `ToolCallContext` to routed calls, never a process global.
+    pub fn origin_registry(&self) -> &Arc<crate::executor::OriginRegistry> {
+        &self.origin_registry
     }
 
     /// The installed executor, if any.
