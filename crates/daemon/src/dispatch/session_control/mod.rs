@@ -7,10 +7,10 @@ use openbutler_protocol::entry::UserEntrySource;
 use serde_json::{Value, json};
 
 use super::{
-    CHAT_NOT_FOUND, DispatchState, Host, SESSION_NOT_YOURS, prepare_send, record_pick_in_settings,
-    schedule,
+    CHAT_NOT_FOUND, DispatchState, Host, NO_PENDING_APPROVAL, NO_PENDING_QUESTION, NO_RUNNING_TASK,
+    SESSION_NOT_YOURS, prepare_send, record_pick_in_settings, schedule,
 };
-use crate::agent::QueueAction;
+use crate::agent::{ControlOutcome, QueueAction};
 
 /// Ownership scope for every session-control action: sending into,
 /// stopping, compacting, steering or deciding inside another
@@ -66,9 +66,10 @@ pub fn send(
     Ok(json!({ "accepted": true }))
 }
 
-/// `session.approve`: resolve the pending approval (id-guarded; a
-/// stale id no-ops) and answer accepted either way. The session must
-/// belong to the acting account (see `owns_session`).
+/// `session.approve`: resolve the pending approval (id-guarded).
+/// Accepted only when a pending approval actually matched; a stale
+/// id or a finished turn is a refusal with its own sentence. The
+/// session must belong to the acting account (see `owns_session`).
 pub fn approve(
     host: &Host,
     data_dir: &std::path::Path,
@@ -76,8 +77,7 @@ pub fn approve(
     request: &openbutler_protocol::DaemonRequest,
 ) -> Result<Value, String> {
     // `parseApprovalDecision` + `requireString(approvalId, 64)`
-    // (daemon-host L3525-3531), then the legacy fire-and-forget
-    // acceptance — a stale approval id no-ops server side.
+    // (daemon-host L3525-3531), then the seam decides.
     let payload: openbutler_protocol::payloads::session::SessionApprovePayload =
         request.parse().map_err(|error| error.to_string())?;
     let approved = payload.decision;
@@ -91,8 +91,11 @@ pub fn approve(
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
-    let _ = executor.approve(&session_id, &approval_id, approved);
-    Ok(json!({ "accepted": true }))
+    match executor.approve(&session_id, &approval_id, approved) {
+        ControlOutcome::Applied => Ok(json!({ "accepted": true })),
+        ControlOutcome::StaleId => Err(NO_PENDING_APPROVAL.to_owned()),
+        ControlOutcome::NoRunner => Err(NO_RUNNING_TASK.to_owned()),
+    }
 }
 
 /// `session.stop`: stop the active turn; a schedule lane also moves
@@ -132,9 +135,13 @@ pub fn stop(
             // fails the request (never a silent skip).
             schedule::cancel_pending_schedule_events(data_dir, lane_key, keep_queue)?;
         }
-        let _ = executor.stop(&session_id, keep_queue);
+        // Accepted only when a runner was actually asked to stop.
+        return match executor.stop(&session_id, keep_queue) {
+            ControlOutcome::Applied => Ok(json!({ "accepted": true })),
+            ControlOutcome::NoRunner | ControlOutcome::StaleId => Err(NO_RUNNING_TASK.to_owned()),
+        };
     }
-    Ok(json!({ "accepted": true }))
+    Err(CHAT_NOT_FOUND.to_owned())
 }
 
 /// `session.compact`: run or defer the session's compaction — the
@@ -154,12 +161,16 @@ pub fn compact(
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
-    if let Some(session_id) = state.current_session.clone() {
-        if !owns_session(data_dir, state, &session_id) {
-            return Err(SESSION_NOT_YOURS.to_owned());
-        }
-        executor.compact(session_id, recovery);
+    let Some(session_id) = state.current_session.clone() else {
+        return Err(CHAT_NOT_FOUND.to_owned());
+    };
+    if !owns_session(data_dir, state, &session_id) {
+        return Err(SESSION_NOT_YOURS.to_owned());
     }
+    // Deferral is acceptance here: the controller queues the
+    // compaction behind a busy run, and a setup failure inside it
+    // surfaces as a session notice, never as this answer.
+    executor.compact(session_id, recovery);
     Ok(json!({ "accepted": true }))
 }
 
@@ -199,8 +210,9 @@ pub fn queue(
 }
 
 /// `session.answer`: resolve the waiting question (id-guarded,
-/// `None` dismisses) and answer accepted. The session must belong
-/// to the acting account (see `owns_session`).
+/// `None` dismisses). Accepted only when a pending question actually
+/// matched. The session must belong to the acting account (see
+/// `owns_session`).
 pub fn answer(
     host: &Host,
     data_dir: &std::path::Path,
@@ -216,13 +228,17 @@ pub fn answer(
     let Some(executor) = host.executor() else {
         return Err("The host has no turn executor.".to_owned());
     };
-    if let Some(session_id) = state.current_session.clone() {
-        if !owns_session(data_dir, state, &session_id) {
-            return Err(SESSION_NOT_YOURS.to_owned());
-        }
-        let _ = executor.answer(&session_id, &question_id, answer);
+    let Some(session_id) = state.current_session.clone() else {
+        return Err(CHAT_NOT_FOUND.to_owned());
+    };
+    if !owns_session(data_dir, state, &session_id) {
+        return Err(SESSION_NOT_YOURS.to_owned());
     }
-    Ok(json!({ "accepted": true }))
+    match executor.answer(&session_id, &question_id, answer) {
+        ControlOutcome::Applied => Ok(json!({ "accepted": true })),
+        ControlOutcome::StaleId => Err(NO_PENDING_QUESTION.to_owned()),
+        ControlOutcome::NoRunner => Err(NO_RUNNING_TASK.to_owned()),
+    }
 }
 
 /// `session.select-model`: the pick waits at the turn boundary;

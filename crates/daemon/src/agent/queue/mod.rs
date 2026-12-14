@@ -213,8 +213,22 @@ impl TurnRunner {
             // boundary itself arrives with the auto-trigger slice).
             if let Some(recovery) = self.take_pending_compaction() {
                 let runner = Arc::clone(&self);
+                let data_root = self.data_root.clone();
+                let session_id = self.session_id.clone();
+                let logger = self
+                    .host
+                    .upgrade()
+                    .map(|host| host.logger())
+                    .unwrap_or_else(crate::logging::Logger::discarded);
                 tokio::spawn(async move {
-                    let _ = runner.compact(recovery).await;
+                    if let Err(error) = runner.compact(recovery).await {
+                        crate::agent::door::report_compact_error(
+                            &data_root,
+                            &session_id,
+                            &error,
+                            &logger,
+                        );
+                    }
                 });
             }
         }

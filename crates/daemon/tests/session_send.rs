@@ -13,7 +13,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use common::{session_id, temp_data_dir, with_binding, write_session};
-use openbutler_daemon::agent::{TurnExecutor, TurnRequest};
+use openbutler_daemon::agent::{ControlOutcome, TurnExecutor, TurnRequest};
 use openbutler_daemon::dispatch::{self, DispatchState, Host};
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
@@ -29,6 +29,11 @@ struct RecordingExecutor {
     approvals: Arc<Mutex<Vec<(String, String, bool)>>>,
     stops: Arc<Mutex<Vec<String>>>,
     answers: Arc<Mutex<Vec<Answered>>>,
+    /// What each control call reports back; a test drives the
+    /// refused outcomes through these.
+    approve_outcome: Arc<Mutex<ControlOutcome>>,
+    stop_outcome: Arc<Mutex<ControlOutcome>>,
+    answer_outcome: Arc<Mutex<ControlOutcome>>,
 }
 
 impl TurnExecutor for RecordingExecutor {
@@ -36,18 +41,18 @@ impl TurnExecutor for RecordingExecutor {
         self.sent.lock().unwrap().push((session_id, request));
     }
 
-    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> bool {
+    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> ControlOutcome {
         self.approvals.lock().unwrap().push((
             session_id.to_owned(),
             approval_id.to_owned(),
             approved,
         ));
-        true
+        *self.approve_outcome.lock().unwrap()
     }
 
-    fn stop(&self, session_id: &str, _keep_queue: bool) -> bool {
+    fn stop(&self, session_id: &str, _keep_queue: bool) -> ControlOutcome {
         self.stops.lock().unwrap().push(session_id.to_owned());
-        true
+        *self.stop_outcome.lock().unwrap()
     }
 
     fn manage_queue(
@@ -79,12 +84,17 @@ impl TurnExecutor for RecordingExecutor {
         rx
     }
 
-    fn answer(&self, session_id: &str, question_id: &str, answer: Option<String>) -> bool {
+    fn answer(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answer: Option<String>,
+    ) -> ControlOutcome {
         self.answers
             .lock()
             .unwrap()
             .push((session_id.to_owned(), question_id.to_owned(), answer));
-        true
+        *self.answer_outcome.lock().unwrap()
     }
 }
 
@@ -528,7 +538,7 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
         "Chat not found."
     );
     assert_eq!(
-        success_result(call(
+        failure_text(call(
             &host,
             &dir,
             &mut b,
@@ -541,7 +551,7 @@ fn a_pipe_signed_in_member_cannot_decide_another_accounts_pending_calls() {
                 ],
             ),
         )),
-        json!({ "accepted": true })
+        "Chat not found."
     );
     assert!(recorder.approvals.lock().unwrap().is_empty());
     assert!(recorder.answers.lock().unwrap().is_empty());
@@ -672,11 +682,11 @@ fn the_stop_action_forwards_to_the_executor() {
         "the seam receives the chat's session id"
     );
 
-    // Without a chat the source has nothing to stop; the action still
-    // answers (the fire-and-forget shape).
+    // Without a chat there is nothing to stop: the action refuses
+    // instead of claiming an acceptance that never landed.
     let mut state = common::attached_state();
     let response = call(&host, &dir, &mut state, request("s2", "session.stop", &[]));
-    assert_eq!(success_result(response), json!({ "accepted": true }));
+    assert_eq!(failure_text(response), "Chat not found.");
 
     // keepQueue/holdQueue are `=== true` checks in the source — no
     // validation, any other value simply reads as false (L3552).
@@ -800,6 +810,97 @@ fn the_answer_action_validates_and_forwards_through_the_seam() {
             ),
         )),
         "answer must be at most 10000 characters."
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The control actions answer `accepted` only when the seam applied
+/// the work: a stale id and a missing runner are refusals with their
+/// own sentences (the 1B decision — no more accepted-for-nothing).
+#[test]
+fn a_stale_or_runnerless_control_action_is_refused_not_accepted() {
+    let dir = temp_data_dir("control-refused");
+    let session_id = seed_chat(&dir);
+    let (host, recorder) = host_with_executor();
+    host.reload_settings(&dir).expect("settings load");
+    let mut state = common::attached_state();
+    success_result(call(
+        &host,
+        &dir,
+        &mut state,
+        request("l1", "session.load", &[("sessionId", json!(session_id))]),
+    ));
+
+    *recorder.approve_outcome.lock().unwrap() = ControlOutcome::StaleId;
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            request(
+                "a1",
+                "session.approve",
+                &[("decision", json!("allow")), ("approvalId", json!("stale"))],
+            ),
+        )),
+        "No pending approval matches that id."
+    );
+
+    *recorder.answer_outcome.lock().unwrap() = ControlOutcome::StaleId;
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            request(
+                "q1",
+                "session.answer",
+                &[("questionId", json!("stale")), ("answer", json!("yes"))],
+            ),
+        )),
+        "No pending question matches that id."
+    );
+
+    *recorder.stop_outcome.lock().unwrap() = ControlOutcome::NoRunner;
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            request("s1", "session.stop", &[]),
+        )),
+        "There is no running task for this chat."
+    );
+
+    *recorder.approve_outcome.lock().unwrap() = ControlOutcome::NoRunner;
+    assert_eq!(
+        failure_text(call(
+            &host,
+            &dir,
+            &mut state,
+            request(
+                "a2",
+                "session.approve",
+                &[
+                    ("decision", json!("allow")),
+                    ("approvalId", json!("call_1"))
+                ],
+            ),
+        )),
+        "There is no running task for this chat."
+    );
+
+    // Applied still answers accepted, exactly as before.
+    *recorder.stop_outcome.lock().unwrap() = ControlOutcome::Applied;
+    assert_eq!(
+        success_result(call(
+            &host,
+            &dir,
+            &mut state,
+            request("s2", "session.stop", &[]),
+        )),
+        json!({ "accepted": true })
     );
 
     let _ = std::fs::remove_dir_all(&dir);

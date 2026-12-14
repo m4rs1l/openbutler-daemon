@@ -57,14 +57,28 @@ impl TurnExecutor for PumpExecutor {
         rx
     }
 
-    fn approve(&self, _session_id: &str, _approval_id: &str, _approved: bool) -> bool {
-        false
+    fn approve(
+        &self,
+        _session_id: &str,
+        _approval_id: &str,
+        _approved: bool,
+    ) -> openbutler_daemon::agent::ControlOutcome {
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
-    fn stop(&self, _session_id: &str, _keep_queue: bool) -> bool {
-        false
+    fn stop(
+        &self,
+        _session_id: &str,
+        _keep_queue: bool,
+    ) -> openbutler_daemon::agent::ControlOutcome {
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
-    fn answer(&self, _session_id: &str, _question_id: &str, _answer: Option<String>) -> bool {
-        false
+    fn answer(
+        &self,
+        _session_id: &str,
+        _question_id: &str,
+        _answer: Option<String>,
+    ) -> openbutler_daemon::agent::ControlOutcome {
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
     fn is_busy(&self, _session_id: &str) -> bool {
         false

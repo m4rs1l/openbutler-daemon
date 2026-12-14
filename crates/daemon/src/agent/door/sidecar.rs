@@ -135,10 +135,14 @@ impl TurnExecutor for DoorExecutor {
         });
     }
 
-    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> bool {
-        // No runner means no running turn — the source's controller
-        // would not exist either, and the id simply no-ops. An approve
-        // must never spawn the door.
+    fn approve(
+        &self,
+        session_id: &str,
+        approval_id: &str,
+        approved: bool,
+    ) -> super::ControlOutcome {
+        // No runner means no running turn. An approve must never
+        // spawn the door just to answer.
         let runner = self
             .runners
             .lock()
@@ -146,14 +150,20 @@ impl TurnExecutor for DoorExecutor {
             .get(session_id)
             .map(Arc::clone);
         match runner {
-            Some(runner) => runner.resolve_approval(approval_id, approved),
-            None => false,
+            Some(runner) => {
+                if runner.resolve_approval(approval_id, approved) {
+                    super::ControlOutcome::Applied
+                } else {
+                    super::ControlOutcome::StaleId
+                }
+            }
+            None => super::ControlOutcome::NoRunner,
         }
     }
 
-    fn stop(&self, session_id: &str, keep_queue: bool) -> bool {
-        // Like the source: no runner, no stop (and never spawn the door
-        // just to cancel something that is not running).
+    fn stop(&self, session_id: &str, keep_queue: bool) -> super::ControlOutcome {
+        // Never spawn the door just to cancel something that is not
+        // running.
         let runner = self
             .runners
             .lock()
@@ -163,9 +173,9 @@ impl TurnExecutor for DoorExecutor {
         match runner {
             Some(runner) => {
                 runner.stop(keep_queue);
-                true
+                super::ControlOutcome::Applied
             }
-            None => false,
+            None => super::ControlOutcome::NoRunner,
         }
     }
 
@@ -179,7 +189,12 @@ impl TurnExecutor for DoorExecutor {
             .is_some_and(|runner| runner.is_turn_active())
     }
 
-    fn answer(&self, session_id: &str, question_id: &str, answer: Option<String>) -> bool {
+    fn answer(
+        &self,
+        session_id: &str,
+        question_id: &str,
+        answer: Option<String>,
+    ) -> super::ControlOutcome {
         let runner = self
             .runners
             .lock()
@@ -187,8 +202,14 @@ impl TurnExecutor for DoorExecutor {
             .get(session_id)
             .map(Arc::clone);
         match runner {
-            Some(runner) => runner.answer_question(question_id, answer),
-            None => false,
+            Some(runner) => {
+                if runner.answer_question(question_id, answer) {
+                    super::ControlOutcome::Applied
+                } else {
+                    super::ControlOutcome::StaleId
+                }
+            }
+            None => super::ControlOutcome::NoRunner,
         }
     }
 

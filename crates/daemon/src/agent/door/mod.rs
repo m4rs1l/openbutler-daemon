@@ -11,7 +11,7 @@
 mod sidecar;
 
 pub use sidecar::DoorExecutor;
-pub(crate) use sidecar::report_turn_error;
+pub(crate) use sidecar::{report_compact_error, report_turn_error};
 
 use std::sync::Arc;
 
@@ -19,27 +19,41 @@ use futures_util::future::BoxFuture;
 
 use super::TurnRequest;
 
+/// What a session-control call (`approve`/`stop`/`answer`) actually
+/// did, so dispatch answers `accepted` only when the work landed.
+/// The source's silent no-ops are distinguished, never collapsed:
+/// a stale id and a missing runner are different facts with
+/// different refusal sentences at the dispatch surface.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ControlOutcome {
+    /// The pending call matched and was resolved (or, for `stop`, a
+    /// runner existed and was asked to end its turn).
+    #[default]
+    Applied,
+    /// A runner exists, but no pending call carries this id.
+    StaleId,
+    /// The session has no live runner.
+    NoRunner,
+}
+
 /// What dispatch does with an accepted turn. The receiver is `Arc<Self>`
 /// so the spawned task can own a share of the executor.
 pub trait TurnExecutor: Send + Sync {
     fn spawn_turn(self: Arc<Self>, session_id: String, request: TurnRequest);
     /// `session.approve`: resolves the pending approval of the session's
-    /// running turn (id-guarded) and reports whether one matched — a
-    /// stale id or an inactive session is the source's silent no-op.
-    /// Synchronous: the queue's locks are all short, never spanning an
-    /// await, so dispatch stays a sync surface.
-    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> bool;
-    /// `session.stop`: asks the session's runner to end its turn
-    /// (id-less fire-and-forget, like the source's `controller.stop`).
+    /// running turn (id-guarded). Synchronous: the queue's locks are
+    /// all short, never spanning an await, so dispatch stays a sync
+    /// surface. Must never spawn the door just to answer.
+    fn approve(&self, session_id: &str, approval_id: &str, approved: bool) -> ControlOutcome;
+    /// `session.stop`: asks the session's runner to end its turn.
     /// `keep_queue` is the source's `keepQueue === true`: the queued
-    /// sends survive the stop; without it they are cancelled. Returns
-    /// whether a runner existed; a chat with no live turn reports
-    /// false and the action still answers.
-    fn stop(&self, session_id: &str, keep_queue: bool) -> bool;
+    /// sends survive the stop; without it they are cancelled.
+    /// `Applied` means a runner existed to ask; `StaleId` is unused.
+    fn stop(&self, session_id: &str, keep_queue: bool) -> ControlOutcome;
     /// `session.answer`: resolves the session's waiting question
-    /// (id-guarded; a stale id no-ops like the source's
-    /// `answerQuestion`). `None` is the dismissal the source sends.
-    fn answer(&self, session_id: &str, question_id: &str, answer: Option<String>) -> bool;
+    /// (id-guarded). `None` is the dismissal the source sends.
+    fn answer(&self, session_id: &str, question_id: &str, answer: Option<String>)
+    -> ControlOutcome;
     /// Whether a session's run is still live (`session.new` refuses to
     /// open a chat while the current one runs).
     fn is_busy(&self, session_id: &str) -> bool;

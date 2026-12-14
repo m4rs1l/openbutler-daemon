@@ -34,16 +34,21 @@ impl TurnExecutor for RecordingExecutor {
         self.sent.lock().unwrap().push((session_id, request));
     }
 
-    fn approve(&self, _session_id: &str, _approval_id: &str, _approved: bool) -> bool {
-        false
+    fn approve(
+        &self,
+        _session_id: &str,
+        _approval_id: &str,
+        _approved: bool,
+    ) -> openbutler_daemon::agent::ControlOutcome {
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
 
-    fn stop(&self, session_id: &str, keep_queue: bool) -> bool {
+    fn stop(&self, session_id: &str, keep_queue: bool) -> openbutler_daemon::agent::ControlOutcome {
         self.stopped
             .lock()
             .unwrap()
             .push((session_id.to_owned(), keep_queue));
-        true
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
 
     fn is_busy(&self, _session_id: &str) -> bool {
@@ -66,8 +71,13 @@ impl TurnExecutor for RecordingExecutor {
         rx
     }
 
-    fn answer(&self, _session_id: &str, _question_id: &str, _answer: Option<String>) -> bool {
-        false
+    fn answer(
+        &self,
+        _session_id: &str,
+        _question_id: &str,
+        _answer: Option<String>,
+    ) -> openbutler_daemon::agent::ControlOutcome {
+        openbutler_daemon::agent::ControlOutcome::Applied
     }
 
     fn manage_queue(

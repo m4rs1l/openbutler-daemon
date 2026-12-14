@@ -42,7 +42,7 @@ mod retry;
 mod review;
 pub mod skills;
 
-pub use door::TurnExecutor;
+pub use door::{ControlOutcome, TurnExecutor};
 pub use kernel::{QueuedImage, TurnError, TurnReport, TurnRequest, TurnRunner};
 pub use queue::QueueAction;
 

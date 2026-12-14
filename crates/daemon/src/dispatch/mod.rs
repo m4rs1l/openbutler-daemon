@@ -53,7 +53,8 @@ pub use host::{DispatchState, Host, SessionScope, program_name};
 /// reason (see `sentences`).
 mod sentences;
 pub(crate) use sentences::{
-    CHAT_NOT_FOUND, CUSTODIAN_LOAD_ERROR, RATE_LIMITED, SESSION_NOT_YOURS, SIGN_IN_FIRST,
+    CHAT_NOT_FOUND, CUSTODIAN_LOAD_ERROR, NO_PENDING_APPROVAL, NO_PENDING_QUESTION,
+    NO_RUNNING_TASK, RATE_LIMITED, SESSION_NOT_YOURS, SIGN_IN_FIRST,
 };
 
 /// The pre-attach partition (daemon-host.ts L3179-3311): host-wide

@@ -19,6 +19,17 @@ pub const SESSION_NOT_YOURS: &str = "That session belongs to another account.";
 /// The chat does not exist or was never opened on this connection.
 pub const CHAT_NOT_FOUND: &str = "Chat not found.";
 
+/// The approval id matched nothing pending: it was already decided,
+/// or it never belonged to the running turn.
+pub const NO_PENDING_APPROVAL: &str = "No pending approval matches that id.";
+
+/// The question id matched nothing pending: it was already answered,
+/// dismissed, or never belonged to the running turn.
+pub const NO_PENDING_QUESTION: &str = "No pending question matches that id.";
+
+/// The chat has no live runner to act on: its turn already ended.
+pub const NO_RUNNING_TASK: &str = "There is no running task for this chat.";
+
 /// The custodian load failed: the machine's own conversation is not a
 /// chat to open.
 pub const CUSTODIAN_LOAD_ERROR: &str =
