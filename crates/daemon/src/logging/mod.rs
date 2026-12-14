@@ -343,6 +343,30 @@ mod tests {
     }
 
     #[test]
+    fn redaction_survives_multibyte_text() {
+        // The cookie value run is delimited by `;`/whitespace, so a
+        // multibyte value counts bytes, not chars, when it is cut out.
+        assert_eq!(
+            redact(&json!("openbutler_web=caf\u{e9}; path=/"), None),
+            json!("openbutler_web=[redacted]; path=/")
+        );
+        assert_eq!(
+            redact(&json!("\u{1f511} openbutler_web=abc\u{e9}def"), None),
+            json!("\u{1f511} openbutler_web=[redacted]")
+        );
+        // Length-changing lowercase (Kelvin sign, dotted capital I)
+        // must not shift the bearer search onto the original text.
+        assert_eq!(
+            redact(&json!("\u{212a} Bearer abcdefghijklmnop end"), None),
+            json!("\u{212a} [redacted] end")
+        );
+        assert_eq!(
+            redact(&json!("\u{130} bearer abcdefghijklmnop end"), None),
+            json!("\u{130} [redacted] end")
+        );
+    }
+
+    #[test]
     fn every_record_carries_the_twelve_field_schema() {
         let (logger, lines) = wrapped(Level::Debug);
         let mut fields = Map::new();
