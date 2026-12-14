@@ -15,10 +15,7 @@ pub const CUSTODIAN_SESSION_ID: &str = "ses-CSTDN0000";
 /// `sessions/<id>` for a validated id. Validation happens before any path is
 /// built, so a crafted id can never escape the root.
 pub fn session_directory(data_root: &Path, id: &str) -> Result<PathBuf, StateError> {
-    if !is_session_id(id) {
-        return Err(StateError::InvalidSessionId);
-    }
-    Ok(sessions_directory(data_root).join(id))
+    crate::records::paths::session_directory(data_root, id).ok_or(StateError::InvalidSessionId)
 }
 
 /// Path equality: two spellings of one directory are equal even when they

@@ -157,7 +157,9 @@ fn save_session_unlocked(
 
     // Rows replace rows inside one transaction: entries delete + insert
     // can never land half a transcript.
-    crate::store::sessions::replace(data_root, &recomputed)
+    let rows = crate::records::rows_for(&recomputed)
+        .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
+    crate::store::sessions::replace(data_root, &rows)
         .map_err(|error| StateError::Io(std::io::Error::other(error)))?;
     Ok(SaveOutcome::Written(recomputed.meta.id))
 }

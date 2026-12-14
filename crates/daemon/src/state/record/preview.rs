@@ -2,7 +2,7 @@
 
 use std::path::Path;
 
-use super::read::is_regular_file;
+use crate::records::is_regular_file;
 use crate::state::paths::session_directory;
 
 /// Whether a session exists behind this id: a row, or the legacy file the

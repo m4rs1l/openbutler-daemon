@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 use super::{CHUNK_CHARS, Counts, IndexError, MAX_OUTPUT_CHARS, SESSIONS_SPEC};
 use crate::ledger;
-use crate::state;
 
 /// Imports any legacy session document still beside the store before the
 /// plan reads rows. One-shot per document: rows win afterwards, the
@@ -26,7 +25,7 @@ pub(super) fn import_legacy_documents(data_dir: &Path) {
             continue;
         }
         if entry.path().join(format!("{id}.json")).is_file()
-            && state::load_session(data_dir, &id).is_none()
+            && crate::records::load_session(data_dir, &id).is_none()
         {
             eprintln!(
                 "openbutlerd: legacy session {id} could not be imported before indexing; it will not be indexed"
@@ -190,7 +189,7 @@ fn index_record(
     updated_ms: i64,
     size_bytes: i64,
 ) -> Result<(), IndexError> {
-    let Some(record) = state::load_session(data_dir, id) else {
+    let Some(record) = crate::records::load_session(data_dir, id) else {
         return record_unreadable(connection, id, updated_ms, size_bytes);
     };
     let transaction = connection.transaction()?;

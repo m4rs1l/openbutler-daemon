@@ -25,7 +25,7 @@ pub mod metrics;
 pub mod notifications;
 pub mod outside_whitelist;
 pub(crate) mod process_run;
-pub(crate) mod records;
+pub mod records;
 pub mod sandbox;
 pub mod schedule;
 pub mod self_protected;

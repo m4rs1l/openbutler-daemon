@@ -13,11 +13,12 @@ mod stream;
 
 pub use crate::records::{FULL_READ_LIMIT_BYTES, SessionRecord};
 
+pub use crate::records::load_session;
 pub(crate) use crate::records::preview::{entry_preview, first_user_text, last_assistant_text};
 pub use parse::parse_record;
 pub use preview::session_exists;
 pub(crate) use read::iso_ms;
-pub use read::{load_session, read_session_record, read_session_view, record_path};
+pub use read::{read_session_record, read_session_view, record_path};
 pub use stream::stream_session_record;
 
 #[cfg(test)]

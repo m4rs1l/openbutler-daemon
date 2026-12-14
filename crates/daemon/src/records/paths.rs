@@ -17,3 +17,10 @@ pub fn sessions_directory(data_root: &Path) -> PathBuf {
 pub fn is_session_id(value: &str) -> bool {
     crate::id::SESSION.matches(value)
 }
+
+/// `sessions/<id>` for a validated id, or `None` for an invalid one.
+/// Validation happens before any path is built, so a crafted id can
+/// never escape the root.
+pub fn session_directory(data_root: &Path, id: &str) -> Option<PathBuf> {
+    is_session_id(id).then(|| sessions_directory(data_root).join(id))
+}

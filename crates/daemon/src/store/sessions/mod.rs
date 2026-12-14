@@ -6,38 +6,36 @@ use std::path::Path;
 
 use rusqlite::{Connection, params};
 
-use crate::records::{FULL_READ_LIMIT_BYTES, SessionRecord, derive_meta};
+/// Bound on a whole-record read, measured across the transcript rows
+/// before any entry is materialised (the file-era bound; it lives here
+/// because the row read enforces it).
+pub const FULL_READ_LIMIT_BYTES: u64 = 64 * 1024 * 1024;
 
-/// RFC3339 stamp → epoch millis; `0` when absent or unparseable (an
-/// ordering value, not a claim about the moment).
-fn stamp_ms(iso: &str) -> i64 {
-    chrono::DateTime::parse_from_rfc3339(iso)
-        .map(|moment| moment.timestamp_millis())
-        .unwrap_or(0)
+/// One record, decomposed into the primitives its rows carry: picker
+/// columns, the round-trip JSON documents and the entry rows in order.
+/// The caller (the records door) derives and serialises; this module
+/// only writes rows, so it never names the domain record type.
+pub struct SessionWrite {
+    pub(crate) session_id: String,
+    pub(crate) workspace_root: Option<String>,
+    pub(crate) project_json: Option<String>,
+    pub(crate) title: String,
+    pub(crate) preview: String,
+    pub(crate) provider_id: String,
+    pub(crate) model_id: String,
+    pub(crate) has_user_message: bool,
+    pub(crate) created_at_ms: i64,
+    pub(crate) updated_at_ms: i64,
+    pub(crate) last_activity_at_ms: Option<i64>,
+    pub(crate) meta_json: String,
+    pub(crate) conversation_json: String,
+    pub(crate) conversation_archive_json: Option<String>,
+    pub(crate) entry_jsons: Vec<String>,
 }
 
-/// One record's rows: the meta columns the picker reads, the full meta as
-/// JSON (the round-trip carrier), the conversation arrays, and the entry
-/// rows in order. Used by the save path and the legacy import alike —
-/// the recompute contract lives in `derive_meta`, the one authority for
-/// header reads and rows.
-pub(crate) fn insert_rows(connection: &Connection, record: &SessionRecord) -> Result<(), String> {
-    let meta = &derive_meta(record.meta.clone(), &record.entries);
-    let has_user = meta.has_user_message.unwrap_or_default();
-    let preview = meta.preview.clone().unwrap_or_default();
-    let meta_json = serde_json::to_string(meta).map_err(|error| error.to_string())?;
-    let conversation =
-        serde_json::to_string(&record.conversation).map_err(|error| error.to_string())?;
-    let archive = record
-        .conversation_archive
-        .as_ref()
-        .map(|archive| serde_json::to_string(archive).map_err(|error| error.to_string()))
-        .transpose()?;
-    let project = meta
-        .project
-        .as_ref()
-        .map(|project| serde_json::to_string(project).map_err(|error| error.to_string()))
-        .transpose()?;
+/// Writes one decomposed record: the session row upserted, its entry
+/// rows replaced in order.
+pub(crate) fn insert_rows(connection: &Connection, write: &SessionWrite) -> Result<(), String> {
     connection
         .execute(
             "INSERT INTO openbutler_sessions
@@ -60,36 +58,35 @@ pub(crate) fn insert_rows(connection: &Connection, record: &SessionRecord) -> Re
                 conversation_json = excluded.conversation_json,
                 conversation_archive_json = excluded.conversation_archive_json",
             params![
-                meta.id,
-                meta.workspace_root,
-                project,
-                meta.title,
-                preview,
-                meta.provider_id,
-                meta.model_id,
-                has_user,
-                stamp_ms(&meta.created_at),
-                stamp_ms(&meta.updated_at),
-                meta.last_activity_at.as_deref().map(stamp_ms),
-                meta_json,
-                conversation,
-                archive,
+                write.session_id,
+                write.workspace_root,
+                write.project_json,
+                write.title,
+                write.preview,
+                write.provider_id,
+                write.model_id,
+                write.has_user_message,
+                write.created_at_ms,
+                write.updated_at_ms,
+                write.last_activity_at_ms,
+                write.meta_json,
+                write.conversation_json,
+                write.conversation_archive_json,
             ],
         )
         .map_err(|error| error.to_string())?;
     connection
         .execute(
             "DELETE FROM openbutler_session_entries WHERE session_id = ?1",
-            [&meta.id],
+            [&write.session_id],
         )
         .map_err(|error| error.to_string())?;
-    for (position, entry) in record.entries.iter().enumerate() {
-        let json = serde_json::to_string(entry).map_err(|error| error.to_string())?;
+    for (position, json) in write.entry_jsons.iter().enumerate() {
         connection
             .execute(
                 "INSERT INTO openbutler_session_entries (session_id, position, entry_json)
                  VALUES (?1, ?2, ?3)",
-                params![meta.id, position as i64, json],
+                params![write.session_id, position as i64, json],
             )
             .map_err(|error| error.to_string())?;
     }
@@ -189,14 +186,14 @@ pub(crate) fn count_rows(data_root: &Path, id: &str) -> i64 {
 /// The import's write half: rows land in one transaction and the store
 /// is created if this is what needs it. `false` means the document must
 /// stay where it is (nothing to retire).
-pub(crate) fn import_tx(data_root: &Path, record: &SessionRecord) -> bool {
+pub(crate) fn import_tx(data_root: &Path, write: &SessionWrite) -> bool {
     let Ok(connection) = crate::ledger::open_writable(data_root) else {
         return false;
     };
     let Ok(transaction) = connection.unchecked_transaction() else {
         return false;
     };
-    if insert_rows(&transaction, record).is_err() {
+    if insert_rows(&transaction, write).is_err() {
         return false;
     }
     transaction.commit().is_ok()
@@ -204,12 +201,12 @@ pub(crate) fn import_tx(data_root: &Path, record: &SessionRecord) -> bool {
 
 /// The save path's write: entries delete + insert inside one transaction,
 /// so a transcript can never land half a record.
-pub(crate) fn replace(data_root: &Path, record: &SessionRecord) -> Result<(), String> {
+pub(crate) fn replace(data_root: &Path, write: &SessionWrite) -> Result<(), String> {
     let connection = crate::ledger::open_writable(data_root).map_err(|error| error.to_string())?;
     let transaction = connection
         .unchecked_transaction()
         .map_err(|error| error.to_string())?;
-    insert_rows(&transaction, record)?;
+    insert_rows(&transaction, write)?;
     transaction.commit().map_err(|error| error.to_string())
 }
 
