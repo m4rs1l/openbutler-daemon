@@ -3,9 +3,8 @@
 use std::collections::VecDeque;
 use std::path::Path;
 
-use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
+use openbutler_protocol::auth::{self as auth_plane, FirstFrame};
 use openbutler_protocol::job::{EXECUTOR_HELLO, HelloRequest, select_common_version};
-use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{DaemonRequest, FrameDecoder};
 use serde_json::Value;
 use tokio::io::{AsyncRead, AsyncReadExt};
@@ -14,7 +13,6 @@ use super::MAX_FRAMES_PER_READ;
 use super::outbound::{Outbound, reply};
 use crate::auth::{AuthService, ClientSession};
 use crate::dispatch;
-use crate::store::device_sessions::expires_at_iso;
 
 pub(super) struct RemoteIdentity {
     pub(super) token: String,
@@ -168,165 +166,56 @@ pub(super) async fn admit(
     source: &str,
     expected_version: u32,
 ) -> Option<RemoteIdentity> {
-    if check_json_budget(frame).is_err() {
-        return None;
-    }
-    // The negotiated version (hello) or the legacy default: a frame
-    // stamped with anything else is refused before classification,
-    // with the same fixed wording as an unparseable opening frame.
-    let version_ok = serde_json::from_slice::<DaemonRequest>(frame)
-        .map(|request| request.version == expected_version)
-        .unwrap_or(false);
-    if !version_ok {
-        let _ = reply(
-            outbound,
-            dispatch::envelope_failure_at(
-                "",
-                expected_version,
-                auth_plane::REMOTE_FIRST_FRAME_REFUSED,
-            ),
-        )
-        .await;
-        return None;
-    }
-    let Some(frame) = auth_plane::parse_admission_frame(frame) else {
-        let _ = reply(
-            outbound,
-            dispatch::envelope_failure_at(
-                "",
-                expected_version,
-                auth_plane::REMOTE_FIRST_FRAME_REFUSED,
-            ),
-        )
-        .await;
-        return None;
-    };
-    match frame.classify_with_version(expected_version) {
-        FirstFrame::Login {
+    use crate::auth::admission::{AdmissionOutcome, evaluate_admission};
+
+    match evaluate_admission(auth, frame, data_dir, source, expected_version, true, None).await {
+        AdmissionOutcome::Admitted {
             id,
-            username,
-            password,
+            payload,
+            session,
+            token,
+            login_username,
+            device_label,
+            ..
         } => {
-            let device = frame.device_label();
-            match auth.login(username, password, &device).await {
-                Ok(issued) => {
-                    let token = issued.token.clone();
-                    let session = ClientSession {
-                        id: issued.id.clone(),
-                        user_id: issued.user_id.clone(),
-                        expires_at_ms: issued.expires_at_ms,
-                    };
-                    let expires_at = expires_at_iso(&issued);
-                    let result = serde_json::to_value(LoginSuccess {
-                        device_id: issued.id,
-                        token: token.clone(),
-                        expires_at,
-                    })
-                    .unwrap_or(Value::Null);
-                    reply(
-                        outbound,
-                        dispatch::envelope_success_at(id, expected_version, result),
-                    )
-                    .await
-                    .ok()?;
-                    crate::audit::note(
-                        data_dir,
-                        crate::audit::Evidence {
-                            event: "audit.login",
-                            actor: &session.id,
-                            user: &session.user_id,
-                            target: &device,
-                            result: "ok",
-                            code: "",
-                            source,
-                        },
-                    );
-                    Some(RemoteIdentity {
-                        token,
-                        session,
-                        username: username.to_owned(),
-                        device,
-                    })
-                }
-                Err(error) => {
-                    let _ = reply(
-                        outbound,
-                        dispatch::envelope_failure_at(id, expected_version, error.message()),
-                    )
-                    .await;
-                    crate::audit::note(
-                        data_dir,
-                        crate::audit::Evidence {
-                            event: "audit.login",
-                            actor: username,
-                            user: "",
-                            target: &device,
-                            result: "denied",
-                            code: error.message(),
-                            source,
-                        },
-                    );
-                    None
-                }
-            }
-        }
-        FirstFrame::Auth { id, token } => {
-            let Ok(Some(session)) = auth.verify(token).await else {
-                let _ = reply(
-                    outbound,
-                    dispatch::envelope_failure_at(
-                        id,
-                        expected_version,
-                        auth_plane::SESSION_REFUSED,
-                    ),
-                )
-                .await;
-                crate::audit::note(
-                    data_dir,
-                    crate::audit::Evidence {
-                        event: "audit.login",
-                        actor: "unknown",
-                        user: "",
-                        target: "",
-                        result: "denied",
-                        code: auth_plane::SESSION_REFUSED,
-                        source,
-                    },
-                );
-                return None;
-            };
-            let result = serde_json::to_value(AuthSuccess {
-                authenticated: true,
-            })
-            .unwrap_or(Value::Null);
             reply(
                 outbound,
-                dispatch::envelope_success_at(id, expected_version, result),
+                dispatch::envelope_success_at(&id, expected_version, payload),
             )
             .await
             .ok()?;
-            // A stored-session presentation is routine admission - a
-            // cookie, not evidence. The chain grows on the credential
-            // sign-in and on denials; one row per connection would bury
-            // both.
-            let username = crate::auth::UserStore::new(data_dir)
-                .username(&session.user_id)
-                .unwrap_or_else(|_| session.user_id.clone());
-            let device = crate::auth::SessionStore::new(data_dir)
-                .device(&session.id)
-                .unwrap_or_default();
+            // Login carries the presented username and device label;
+            // a stored-session auth resolves both from the stores.
+            // No audit row for the auth case: a routine admission is
+            // a cookie, not evidence (see `evaluate_admission`).
+            let username = match login_username {
+                Some(username) => username,
+                None => crate::auth::UserStore::new(data_dir)
+                    .username(&session.user_id)
+                    .unwrap_or_else(|_| session.user_id.clone()),
+            };
+            let device = if device_label.is_empty() {
+                crate::auth::SessionStore::new(data_dir)
+                    .device(&session.id)
+                    .unwrap_or_default()
+            } else {
+                device_label
+            };
             Some(RemoteIdentity {
-                token: token.to_owned(),
+                token,
                 session,
                 username,
                 device,
             })
         }
-        FirstFrame::Pair { id, .. } => {
+        // Over-budget closes silently on this door: no parse, no
+        // refusal frame (the control plane nacks instead).
+        AdmissionOutcome::OverBudget => None,
+        AdmissionOutcome::Pair { id } => {
             let _ = reply(
                 outbound,
                 dispatch::envelope_failure_at(
-                    id,
+                    &id,
                     expected_version,
                     "Pairing codes are not accepted. Sign in with: openbutler connect <host>:<port> <username>",
                 ),
@@ -334,14 +223,10 @@ pub(super) async fn admit(
             .await;
             None
         }
-        FirstFrame::Refused { id } => {
+        AdmissionOutcome::Refused { id, sentence } => {
             let _ = reply(
                 outbound,
-                dispatch::envelope_failure_at(
-                    id,
-                    expected_version,
-                    auth_plane::REMOTE_FIRST_FRAME_REFUSED,
-                ),
+                dispatch::envelope_failure_at(&id, expected_version, &sentence),
             )
             .await;
             None

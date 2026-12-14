@@ -4,9 +4,8 @@ use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use openbutler_protocol::auth::{self as auth_plane, AuthSuccess, FirstFrame, LoginSuccess};
+use openbutler_protocol::auth::{self as auth_plane};
 use openbutler_protocol::{DaemonRequest, DaemonResponse, FrameDecoder, MAX_DAEMON_FRAME_BYTES};
-use serde_json::Value;
 
 use super::frame_io::{read_ws_frame, send_frame};
 use crate::auth::{AuthService, ClientSession};
@@ -189,138 +188,49 @@ pub(super) async fn admit(
     loopback: bool,
     plane_token: Option<&str>,
 ) -> Admitted {
-    if openbutler_protocol::payload::check_json_budget(frame).is_err() {
-        return Admitted::Denied {
-            nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
-        };
-    }
-    let Some(parsed) = auth_plane::parse_admission_frame(frame) else {
-        return Admitted::Denied {
-            nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
-        };
+    use crate::auth::admission::{AdmissionOutcome, MachineAdmission, evaluate_admission};
+
+    // The machine credential may only be presented from loopback;
+    // any other token falls through to ordinary session verification.
+    let machine = if loopback {
+        plane_token.map(|expected_token| MachineAdmission { expected_token })
+    } else {
+        None
     };
-    match parsed.classify() {
-        FirstFrame::Login {
+    match evaluate_admission(
+        auth,
+        frame,
+        data_dir,
+        "tcp",
+        openbutler_protocol::DAEMON_PROTOCOL_VERSION,
+        false,
+        machine,
+    )
+    .await
+    {
+        AdmissionOutcome::Admitted {
             id,
-            username,
-            password,
-        } => {
-            let device = parsed.device_label();
-            match auth.login(username, password, &device).await {
-                Ok(issued) => {
-                    let payload = serde_json::to_value(LoginSuccess {
-                        device_id: issued.id.clone(),
-                        token: issued.token.clone(),
-                        expires_at: crate::store::device_sessions::expires_at_iso(&issued),
-                    })
-                    .unwrap_or(Value::Null);
-                    crate::audit::note(
-                        data_dir,
-                        crate::audit::Evidence {
-                            event: "audit.login",
-                            actor: &issued.id,
-                            user: &issued.user_id,
-                            target: &device,
-                            result: "ok",
-                            code: "",
-                            source: "tcp",
-                        },
-                    );
-                    Admitted::Ok {
-                        identity: Identity {
-                            token: issued.token,
-                            machine: false,
-                            session: ClientSession {
-                                id: issued.id,
-                                user_id: issued.user_id,
-                                expires_at_ms: issued.expires_at_ms,
-                            },
-                        },
-                        ack: dispatch::envelope_success(id, payload),
-                    }
-                }
-                Err(error) => {
-                    crate::audit::note(
-                        data_dir,
-                        crate::audit::Evidence {
-                            event: "audit.login",
-                            actor: username,
-                            user: "",
-                            target: &device,
-                            result: "denied",
-                            code: error.message(),
-                            source: "tcp",
-                        },
-                    );
-                    Admitted::Denied {
-                        nack: dispatch::envelope_failure(id, error.message()),
-                    }
-                }
-            }
-        }
-        FirstFrame::Auth { id, token }
-            if loopback
-                && plane_token.is_some_and(|expected| {
-                    crate::auth::ct_eq(token.as_bytes(), expected.as_bytes())
-                }) =>
-        {
-            // The machine credential proved itself: possession of the
-            // user-owned token file is the identity. Any other token
-            // on loopback falls through to ordinary session
-            // verification below — the peer address alone mints
-            // nothing.
-            Admitted::Ok {
-                identity: Identity {
-                    token: String::new(),
-                    machine: true,
-                    session: ClientSession {
-                        id: "local".to_owned(),
-                        user_id: String::new(),
-                        expires_at_ms: u64::MAX,
-                    },
-                },
-                ack: dispatch::envelope_success(
-                    id,
-                    serde_json::to_value(AuthSuccess {
-                        authenticated: true,
-                    })
-                    .unwrap_or(Value::Null),
-                ),
-            }
-        }
-        FirstFrame::Auth { id, token } => {
-            let Ok(Some(session)) = auth.verify(token).await else {
-                crate::audit::note(
-                    data_dir,
-                    crate::audit::Evidence {
-                        event: "audit.login",
-                        actor: "unknown",
-                        user: "",
-                        target: "",
-                        result: "denied",
-                        code: auth_plane::SESSION_REFUSED,
-                        source: "tcp",
-                    },
-                );
-                return Admitted::Denied {
-                    nack: dispatch::envelope_failure(id, auth_plane::SESSION_REFUSED),
-                };
-            };
-            let payload = serde_json::to_value(AuthSuccess {
-                authenticated: true,
-            })
-            .unwrap_or(Value::Null);
-            Admitted::Ok {
-                identity: Identity {
-                    token: token.to_owned(),
-                    machine: false,
-                    session,
-                },
-                ack: dispatch::envelope_success(id, payload),
-            }
-        }
-        FirstFrame::Pair { id, .. } | FirstFrame::Refused { id } => Admitted::Denied {
-            nack: dispatch::envelope_failure(id, auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+            payload,
+            session,
+            token,
+            machine,
+            ..
+        } => Admitted::Ok {
+            identity: Identity {
+                token,
+                machine,
+                session,
+            },
+            ack: dispatch::envelope_success(&id, payload),
+        },
+        AdmissionOutcome::OverBudget => Admitted::Denied {
+            nack: dispatch::envelope_failure("", auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+        },
+        AdmissionOutcome::Pair { id } => Admitted::Denied {
+            nack: dispatch::envelope_failure(&id, auth_plane::REMOTE_FIRST_FRAME_REFUSED),
+        },
+        AdmissionOutcome::Refused { id, sentence } => Admitted::Denied {
+            nack: dispatch::envelope_failure(&id, &sentence),
         },
     }
 }

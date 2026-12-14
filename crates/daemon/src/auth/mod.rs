@@ -5,6 +5,7 @@
 //! `openbutler_protocol::auth`; this module is the daemon side that actually
 //! says yes or no.
 
+pub(crate) mod admission;
 pub mod service;
 pub mod throttle;
 
