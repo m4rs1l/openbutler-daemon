@@ -23,6 +23,7 @@ pub mod logging;
 pub mod metrics;
 pub mod notifications;
 pub mod outside_whitelist;
+pub(crate) mod process_run;
 pub mod sandbox;
 pub mod schedule;
 pub mod self_protected;

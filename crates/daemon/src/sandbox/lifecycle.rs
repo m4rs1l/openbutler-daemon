@@ -14,10 +14,16 @@
 //! sees it — a silent half-created account is never allowed.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
+use crate::process_run::output_with_timeout;
 use crate::sandbox::{
     CreateRequest, Mount, NetworkPolicy, client::SandboxClient, container_name, labels,
 };
+
+/// How long `docker info` may take before the engine counts as not
+/// answering: a healthy daemon replies at once, a wedged one never.
+const ENGINE_INFO_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The host tree every account's container binds: a sibling of the
 /// state directory (`<state>-sandbox`), never a child of it - the
@@ -44,7 +50,9 @@ pub fn account_root(account_tree: &Path) -> PathBuf {
 /// missing binary or a dead daemon reads as "no". Probed live at
 /// feature-enable and preflight time only — never at install.
 pub(crate) fn engine_answers() -> bool {
-    let Ok(output) = std::process::Command::new("docker").arg("info").output() else {
+    let mut command = std::process::Command::new("docker");
+    command.arg("info");
+    let Ok(output) = output_with_timeout(&mut command, ENGINE_INFO_TIMEOUT) else {
         return false;
     };
     output.status.success()

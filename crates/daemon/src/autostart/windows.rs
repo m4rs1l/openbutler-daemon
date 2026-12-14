@@ -1,6 +1,12 @@
 //! Windows: the per-user Run key login entry.
 
 use super::{Entry, EntryKind};
+use crate::process_run::output_with_timeout;
+use std::time::Duration;
+
+/// How long one `reg.exe` call may take; registry reads and writes
+/// are local and immediate when the OS is answering.
+const REG_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// The key every per-user login entry lives under.
 pub const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
@@ -58,10 +64,9 @@ pub fn install(entry: &Entry) -> Result<(), String> {
 
 /// The value that is there now, if any.
 pub fn read(kind: EntryKind) -> Option<String> {
-    let output = std::process::Command::new("reg")
-        .args(["query", RUN_KEY, "/v", value_name(kind)])
-        .output()
-        .ok()?;
+    let mut command = std::process::Command::new("reg");
+    command.args(["query", RUN_KEY, "/v", value_name(kind)]);
+    let output = output_with_timeout(&mut command, REG_TIMEOUT).ok()?;
     if !output.status.success() {
         return None;
     }
@@ -107,10 +112,10 @@ pub fn missing_entry(stderr: &str) -> bool {
 }
 
 fn run(arguments: &[String]) -> Result<(), String> {
-    let output = std::process::Command::new("reg")
-        .args(arguments)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("reg");
+    command.args(arguments);
+    let output =
+        output_with_timeout(&mut command, REG_TIMEOUT).map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {

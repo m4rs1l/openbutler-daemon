@@ -3,7 +3,15 @@
 //! platform; only the call sites are macos-only.
 
 use super::{Entry, EntryKind};
+use crate::process_run::output_with_timeout;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long `id -u` may take: a local identity lookup that answers
+/// at once on a healthy system.
+const ID_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long one `launchctl` call may take to load or unload a job.
+const LAUNCHCTL_TIMEOUT: Duration = Duration::from_secs(10);
 
 /// The label launchd knows this product by; the plist file carries it
 /// too, so the file on disk is ours by name.
@@ -118,10 +126,10 @@ pub fn bootout_arguments(domain: &str, kind: EntryKind) -> Vec<String> {
 
 /// `gui/<uid>`: the domain a per-user LaunchAgent lives in.
 fn domain() -> Result<String, String> {
-    let output = std::process::Command::new("id")
-        .arg("-u")
-        .output()
-        .map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("id");
+    command.arg("-u");
+    let output =
+        output_with_timeout(&mut command, ID_TIMEOUT).map_err(|error| error.to_string())?;
     if !output.status.success() {
         return Err(format!(
             "id -u failed: {}",
@@ -136,10 +144,10 @@ fn domain() -> Result<String, String> {
 }
 
 fn launchctl(arguments: &[String]) -> Result<(), String> {
-    let output = std::process::Command::new("launchctl")
-        .args(arguments)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("launchctl");
+    command.args(arguments);
+    let output =
+        output_with_timeout(&mut command, LAUNCHCTL_TIMEOUT).map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {

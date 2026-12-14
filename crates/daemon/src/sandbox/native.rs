@@ -4,6 +4,17 @@
 //! build number or a failed probe answers [`NativeSandbox::ApprovalGated`]
 //! - only a real backend may claim protection in any label.
 use std::path::Path;
+use std::time::Duration;
+
+#[cfg(windows)]
+use crate::process_run::output_with_timeout;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+use crate::process_run::status_with_timeout;
+
+/// How long a platform probe run may take: one trivial command
+/// (`/bin/true`, `cmd /c ver`) that answers at once when healthy.
+#[cfg(any(target_os = "linux", target_os = "macos", windows))]
+const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// What the platform probes reported. Injected so the detection table is
 /// testable without the real binaries.
@@ -189,7 +200,8 @@ fn bwrap_operational() -> bool {
     let Some(temp) = temp.to_str() else {
         return false;
     };
-    std::process::Command::new("bwrap")
+    let mut command = std::process::Command::new("bwrap");
+    command
         .args([
             "--bind",
             temp,
@@ -201,8 +213,8 @@ fn bwrap_operational() -> bool {
             "/bin/true",
         ])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    status_with_timeout(&mut command, PROBE_TIMEOUT)
         .map(|status| status.success())
         .unwrap_or(false)
 }
@@ -217,11 +229,12 @@ fn detect_platform(probe: &Probe) -> Option<NativeSandbox> {
 /// [`NativeSandbox::detect`].
 #[cfg(target_os = "macos")]
 fn seatbelt_operational() -> bool {
-    std::process::Command::new("sandbox-exec")
+    let mut command = std::process::Command::new("sandbox-exec");
+    command
         .args(["-p", "(version 1)(allow default)", "/usr/bin/true"])
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .status()
+        .stderr(std::process::Stdio::null());
+    status_with_timeout(&mut command, PROBE_TIMEOUT)
         .map(|status| status.success())
         .unwrap_or(false)
 }
@@ -459,7 +472,7 @@ fn windows_build() -> Option<u32> {
     let mut command = std::process::Command::new("cmd");
     command.args(["/c", "ver"]);
     command.creation_flags(0x0800_0000);
-    let output = command.output().ok()?;
+    let output = output_with_timeout(&mut command, PROBE_TIMEOUT).ok()?;
     let text = String::from_utf8_lossy(&output.stdout);
     // `Microsoft Windows [Version 10.0.26300.x]`
     let start = text.find("10.0.")? + "10.0.".len();

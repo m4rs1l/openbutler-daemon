@@ -1,7 +1,14 @@
 //! Linux: a systemd user unit login entry.
 
 use super::{Entry, EntryKind};
+use crate::process_run::output_with_timeout;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+/// How long one `systemctl --user` call may take — `disable --now`
+/// stopping a unit legitimately takes seconds; a stalled bus never
+/// answers at all.
+const SYSTEMCTL_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The unit name this product owns.
 pub const UNIT: &str = "openbutler.service";
@@ -78,11 +85,10 @@ pub fn remove(config_dir: &Path, kind: EntryKind) -> Result<bool, String> {
 }
 
 fn systemctl(arguments: &[&str]) -> Result<(), String> {
-    let output = std::process::Command::new("systemctl")
-        .arg("--user")
-        .args(arguments)
-        .output()
-        .map_err(|error| error.to_string())?;
+    let mut command = std::process::Command::new("systemctl");
+    command.arg("--user").args(arguments);
+    let output =
+        output_with_timeout(&mut command, SYSTEMCTL_TIMEOUT).map_err(|error| error.to_string())?;
     if output.status.success() {
         Ok(())
     } else {
