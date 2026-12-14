@@ -31,6 +31,10 @@ pub(crate) struct DoorInner {
     /// The live child, when one is up. A killed or crashed child leaves
     /// `None`-worth of work behind: the next call spawns a replacement.
     pub(crate) writes: Mutex<Option<process::ChildWriter>>,
+    /// The live child's kill/wait handle, in its own slot: ending
+    /// the process must never queue behind the writer lock, which a
+    /// wedged stdin write holds until its own deadline fires.
+    pub(crate) child: Mutex<Option<process::ChildHandle>>,
     /// Bumped on every spawn. A task from an older generation must never
     /// touch the current one's state.
     pub(crate) generation: AtomicU64,
@@ -121,6 +125,7 @@ impl SidecarDoor {
             providers: Mutex::new(Vec::new()),
             state,
             writes: Mutex::new(None),
+            child: Mutex::new(None),
             generation: AtomicU64::new(0),
             spawn_lock: Mutex::new(()),
             stderr_tail: Arc::new(std::sync::Mutex::new(String::new())),
@@ -153,7 +158,7 @@ impl SidecarDoor {
         self.inner.exit_recorded.store(false, Ordering::Release);
         let config = self.inner.config.clone();
         let spawned = process::spawn(&config, Arc::clone(&self.inner.stderr_tail)).await;
-        let (mut writer, stdout) = match spawned {
+        let (writer, stdout) = match spawned {
             Ok(pair) => pair,
             Err(error) => {
                 self.emit_spawn_failed(&error, "SpawnFailed");
@@ -186,6 +191,9 @@ impl SidecarDoor {
 
         let generation = self.inner.generation.fetch_add(1, Ordering::AcqRel) + 1;
         *self.inner.providers.lock().await = ready.providers.clone();
+        // Child handle first: the door is not Ready yet, so no
+        // admission can write in between the two installs.
+        *self.inner.child.lock().await = Some(writer.child_handle());
         *self.inner.writes.lock().await = Some(writer);
         self.inner.last_used_ms.store(now_ms(), Ordering::Relaxed);
         self.inner.state.send_replace(DoorState::Ready);
@@ -602,25 +610,49 @@ impl SidecarDoor {
         }
     }
 
+    /// Clone the live child's kill/wait handle out of its slot. The
+    /// slot lock is held only for the clone, never across a kill.
+    async fn current_child_handle(&self) -> Option<process::ChildHandle> {
+        self.inner.child.lock().await.clone()
+    }
+
+    /// Kill the live child (when one is up) and reap it, without
+    /// touching the writer lock. Returns its exit status.
+    pub(crate) async fn kill_current_child(&self) -> Option<std::process::ExitStatus> {
+        let handle = self.current_child_handle().await?;
+        let mut child = handle.lock().await;
+        let _ = child.kill().await;
+        child.wait().await.ok()
+    }
+
+    /// Wait up to `timeout` for the live child to exit, without
+    /// touching the writer lock.
+    pub(crate) async fn wait_current_child(
+        &self,
+        timeout: Duration,
+    ) -> Option<std::process::ExitStatus> {
+        let handle = self.current_child_handle().await?;
+        tokio::time::timeout(timeout, async move { handle.lock().await.wait().await })
+            .await
+            .ok()
+            .and_then(|result| result.ok())
+    }
+
     /// Close stdin and wait for the child; the EOF rule is the portable
     /// orphan guard. A child that ignores EOF is killed after a grace.
     pub async fn shutdown(self) {
-        let closed = {
-            let mut guard = self.inner.writes.lock().await;
-            match guard.as_mut() {
-                Some(writes) => {
-                    writes.close_stdin();
-                    Some(tokio::time::timeout(Duration::from_millis(700), writes.wait()).await)
-                }
-                None => None,
-            }
-        };
-        if matches!(closed, Some(Err(_))) {
+        {
             let mut guard = self.inner.writes.lock().await;
             if let Some(writes) = guard.as_mut() {
-                let _ = writes.kill().await;
-                let _ = writes.wait().await;
+                writes.close_stdin();
             }
+        }
+        if self
+            .wait_current_child(Duration::from_millis(700))
+            .await
+            .is_none()
+        {
+            let _ = self.kill_current_child().await;
         }
         // The router's EOF marks the door dead; nothing else is needed.
     }

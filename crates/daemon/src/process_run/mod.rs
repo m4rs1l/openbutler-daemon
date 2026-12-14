@@ -126,6 +126,8 @@ fn kill_process_tree(pid: u32) {
 
 #[cfg(test)]
 mod tests {
+    #![allow(clippy::expect_used)]
+
     use super::*;
     use std::process::Stdio;
     use std::time::Instant;

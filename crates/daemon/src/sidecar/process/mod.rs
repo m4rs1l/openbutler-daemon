@@ -8,6 +8,7 @@
 
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt, BufWriter};
 use tokio::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
@@ -20,9 +21,23 @@ use super::{DoorConfig, DoorError};
 /// every death unexplained.
 const TAIL_BYTES: usize = 8 * 1024;
 
+/// How long one stdin write may take before it counts as wedged. A
+/// healthy sidecar drains its stdin continuously, so even a
+/// pipe-buffer-sized command lands at once; a child that stopped
+/// reading is detected (and killed by the caller) within this bound
+/// instead of holding the writer lock forever.
+const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// The shared kill/wait handle for the child. It lives apart from
+/// the stdin writer so a kill never queues behind a wedged write:
+/// the door clones this handle out of its own slot and locks only
+/// this mutex to kill or reap.
+pub(crate) type ChildHandle = Arc<tokio::sync::Mutex<Child>>;
+
 pub(crate) struct ChildWriter {
     stdin: Option<BufWriter<ChildStdin>>,
-    child: Child,
+    child: ChildHandle,
+    write_timeout: Duration,
 }
 
 impl ChildWriter {
@@ -33,21 +48,37 @@ impl ChildWriter {
                 "sidecar stdin is closed",
             ));
         };
-        stdin.write_all(line.as_bytes()).await?;
-        stdin.write_all(b"\n").await?;
-        stdin.flush().await
+        let timeout = self.write_timeout;
+        tokio::time::timeout(timeout, async {
+            stdin.write_all(line.as_bytes()).await?;
+            stdin.write_all(b"\n").await?;
+            stdin.flush().await
+        })
+        .await
+        .map_err(|_| {
+            std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "writing to the sidecar stdin timed out",
+            )
+        })?
     }
 
     pub(crate) fn close_stdin(&mut self) {
         self.stdin = None;
     }
 
-    pub(crate) async fn wait(&mut self) -> std::io::Result<std::process::ExitStatus> {
-        self.child.wait().await
+    /// A cloneable handle for killing/reaping the child without
+    /// holding the stdin writer.
+    pub(crate) fn child_handle(&self) -> ChildHandle {
+        Arc::clone(&self.child)
     }
 
-    pub(crate) async fn kill(&mut self) -> std::io::Result<()> {
-        self.child.kill().await
+    pub(crate) async fn wait(&self) -> std::io::Result<std::process::ExitStatus> {
+        self.child.lock().await.wait().await
+    }
+
+    pub(crate) async fn kill(&self) -> std::io::Result<()> {
+        self.child.lock().await.kill().await
     }
 }
 
@@ -113,7 +144,8 @@ pub(crate) async fn spawn(
     Ok((
         ChildWriter {
             stdin: Some(BufWriter::new(stdin)),
-            child,
+            child: Arc::new(tokio::sync::Mutex::new(child)),
+            write_timeout: WRITE_TIMEOUT,
         },
         stdout,
     ))
@@ -155,5 +187,58 @@ pub(crate) fn tail_text(tail: &Mutex<String>) -> Option<String> {
         None
     } else {
         Some(text.to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::expect_used)]
+
+    use super::*;
+
+    #[cfg(windows)]
+    fn sleeper() -> Command {
+        let mut command = Command::new("ping");
+        command.args(["-n", "31", "127.0.0.1"]);
+        command
+    }
+
+    #[cfg(not(windows))]
+    fn sleeper() -> Command {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        command
+    }
+
+    #[tokio::test]
+    async fn a_write_to_a_child_that_never_reads_times_out() {
+        let mut command = sleeper();
+        command
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .kill_on_drop(true);
+        let mut child = command.spawn().expect("the sleeper spawns");
+        let stdin = child.stdin.take().expect("stdin was piped");
+        let mut writer = ChildWriter {
+            stdin: Some(BufWriter::new(stdin)),
+            child: Arc::new(tokio::sync::Mutex::new(child)),
+            write_timeout: Duration::from_millis(100),
+        };
+        // Far larger than any pipe buffer: only a reading child
+        // could ever accept this line.
+        let line = "x".repeat(1 << 20);
+        let started = std::time::Instant::now();
+        let error = writer
+            .write_line(&line)
+            .await
+            .expect_err("a wedged stdin must time out, not hang");
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+        assert!(
+            started.elapsed() < Duration::from_secs(10),
+            "the write deadline was not enforced promptly: {:?}",
+            started.elapsed()
+        );
+        let _ = writer.kill().await;
     }
 }

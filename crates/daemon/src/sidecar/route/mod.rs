@@ -213,16 +213,7 @@ impl SidecarDoor {
     /// Best-effort exit status of the child that just ended, kept for the
     /// diagnosis of the next failure.
     async fn observe_exit(&self) {
-        let status = {
-            let mut guard = self.inner.writes.lock().await;
-            match guard.as_mut() {
-                Some(writes) => tokio::time::timeout(Duration::from_millis(250), writes.wait())
-                    .await
-                    .ok()
-                    .and_then(|result| result.ok()),
-                None => None,
-            }
-        };
+        let status = self.wait_current_child(Duration::from_millis(250)).await;
         self.record_exit(status);
     }
 
@@ -238,16 +229,7 @@ impl SidecarDoor {
         self.inner.state.send_replace(DoorState::Dead);
         self.fail_all(error).await;
         self.abandon_queue().await;
-        let status = {
-            let mut guard = self.inner.writes.lock().await;
-            match guard.as_mut() {
-                Some(writes) => {
-                    let _ = writes.kill().await;
-                    writes.wait().await.ok()
-                }
-                None => None,
-            }
-        };
+        let status = self.kill_current_child().await;
         self.record_exit(status);
     }
 
@@ -348,16 +330,7 @@ impl SidecarDoor {
     /// door stays usable: the next call spawns a replacement.
     pub(crate) async fn kill_child(&self) {
         self.abandon_queue().await;
-        let status = {
-            let mut guard = self.inner.writes.lock().await;
-            match guard.as_mut() {
-                Some(writes) => {
-                    let _ = writes.kill().await;
-                    writes.wait().await.ok()
-                }
-                None => None,
-            }
-        };
+        let status = self.kill_current_child().await;
         self.inner.state.send_replace(DoorState::Dead);
         self.record_exit(status);
     }
