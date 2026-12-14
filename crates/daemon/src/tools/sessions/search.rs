@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{read_only_scope, visible_session_ids};
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 
 pub fn create_session_search_tool() -> ToolDefinition {
     ToolDefinition {

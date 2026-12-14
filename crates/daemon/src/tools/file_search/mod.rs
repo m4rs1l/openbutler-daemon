@@ -12,7 +12,7 @@ use std::sync::atomic::Ordering;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{clip_path, resolve_file_path, search_scope};
 
 pub(crate) const MAX_FILE_BYTES: usize = 2 * 1024 * 1024;

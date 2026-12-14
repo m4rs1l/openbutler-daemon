@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 use super::{read_only_scope, visible_session_ids};
 use crate::state::{self, WorkspaceFilter};
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 
 const MAX_SESSION_LIST_LIMIT: i64 = 50;
 const DEFAULT_SESSION_LIST_LIMIT: i64 = 20;

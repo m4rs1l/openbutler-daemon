@@ -10,7 +10,7 @@ use sha2::{Digest, Sha256};
 
 use super::{read_only_scope, visible_session_ids};
 use crate::state;
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 
 const MAX_SESSION_READ_LIMIT: i64 = 100;
 const DEFAULT_SESSION_READ_LIMIT: i64 = 30;

@@ -9,7 +9,7 @@ use std::path::Path;
 
 use serde_json::{Value, json};
 
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{
     MAX_WRITE_BYTES, clip_path, diff_stat, inspect_integrity, resolve_file_path, split_lines,
     target_scope, validate_text_write, write_text_atomically,

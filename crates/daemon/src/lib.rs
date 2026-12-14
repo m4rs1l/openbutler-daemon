@@ -40,6 +40,7 @@ pub mod state;
 pub(crate) mod store;
 pub mod supervisor;
 pub mod tailnet;
+pub mod tool_call;
 pub mod tool_runtime;
 pub mod tools;
 pub mod update;

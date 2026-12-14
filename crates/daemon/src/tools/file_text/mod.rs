@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::state::home_dir;
-use crate::tool_runtime::pipeline::ToolCallContext;
+use crate::tool_call::ToolCallContext;
 use crate::tool_runtime::workspace_scope::{WorkspaceScope, classify_trusted_path};
 
 /// The largest file the write tools accept (source: 2 MiB).

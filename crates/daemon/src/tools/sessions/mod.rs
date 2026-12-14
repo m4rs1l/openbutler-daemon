@@ -13,7 +13,7 @@ mod search;
 
 use std::collections::HashSet;
 
-use crate::tool_runtime::pipeline::ToolCallContext;
+use crate::tool_call::ToolCallContext;
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 fn read_only_scope(_context: &ToolCallContext) -> WorkspaceScope {

@@ -14,7 +14,7 @@ use std::path::Path;
 use regex::Regex;
 use serde_json::{Value, json};
 
-use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
+use crate::tool_call::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{
     MAX_FILE_READ_LINES, MAX_OTHER_MEDIA_BYTES, MAX_TEXT_FILE_BYTES, integer_value_opt,
     read_text_file, resolve_file_path, slice_code_points, split_lines, target_scope,
