@@ -18,8 +18,8 @@ use std::path::Path;
 use crate::settings::transaction;
 use crate::shape::{as_record, is_id_token, js_len, json_size};
 
-pub use crate::records::ScheduleError;
-pub(crate) use crate::records::ScheduleRow;
+pub use crate::store::schedules::ScheduleError;
+pub(crate) use crate::store::schedules::ScheduleRow;
 
 /// One scheduled instruction (`{adapter, options}` trigger).
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
