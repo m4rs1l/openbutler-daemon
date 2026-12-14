@@ -399,7 +399,7 @@ async fn chat(
         "stream_tool" => {
             let has_result = body.contains("second-line");
             if !has_result {
-                let command = "node -e \"process.stdout.write('first-line\\n'); setTimeout(()=>process.stdout.write('second-line\\n'), 3000)\"";
+                let command = "node -e \"const fs=require('fs');process.stdout.write('first-line\\n');(function p(){if(fs.existsSync('release-second-line')){process.stdout.write('second-line\\n')}else{setTimeout(p,25)}})()\"";
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     tool_call_chunk(
@@ -4097,8 +4097,10 @@ async fn a_long_command_streams_its_output_to_attached_clients() {
     let root = temp_root("live-stream");
     // A real workspace directory: the local backend runs the command
     // there, and a fictional root would classify the call as touching
-    // the state set instead of the workspace.
-    let workspace_dir = workspace_of(&root);
+    // the state set instead of the workspace. Canonicalized so the
+    // seeded root is the resolved path the sandbox rules match
+    // (macOS temp dirs sit behind the /var -> /private/var symlink).
+    let workspace_dir = std::fs::canonicalize(workspace_of(&root)).expect("canonical workspace");
     let workspace_root_text = workspace_dir.display().to_string().replace('\\', "/");
     let workspace = openbutler_daemon::WorkspaceStore::new(&root)
         .upsert(
@@ -4167,56 +4169,82 @@ async fn a_long_command_streams_its_output_to_attached_clients() {
 
     let mut stream_request = request("stream_tool", addr, UserEntrySource::Terminal);
     stream_request.workspace_root = Some(workspace_root_text.clone());
-    let turn = runner.send(stream_request).await.expect("turn");
-    assert_eq!(turn.outcome, TurnOutcome::Completed);
-
-    // Apply every frame in order and watch the tool entry grow:
-    // some intermediate view must show it running with only the
-    // first line, before the settled entry carries both.
+    // The command holds its second line until the signal file
+    // appears, so the live frame is awaited as an event — never
+    // raced against a wall-clock sleep (a loaded CI runner can
+    // starve the publish task past any fixed window; that is how
+    // this test kept failing on macOS while the command itself
+    // completed correctly).
+    let turn_task = tokio::spawn({
+        let runner = Arc::clone(&runner);
+        async move { runner.send(stream_request).await }
+    });
     let mut view: Vec<SessionEntry> = record.entries.clone();
+    let mut applied = 0usize;
     let mut saw_live_first_line = false;
-    for frame in sink.frames.lock().unwrap().iter() {
-        let event: openbutler_protocol::DaemonEvent =
-            serde_json::from_slice(frame.strip_suffix(b"\n").unwrap_or(frame)).expect("event");
-        let openbutler_protocol::DaemonEvent::Patch { patch, .. } = event else {
-            continue;
-        };
-        let Some(patch_entries) = patch.entries_patch else {
-            continue;
-        };
-        match patch_entries {
-            openbutler_protocol::session::SessionEntriesPatch::ReplaceAll { entries } => {
-                view = entries;
-            }
-            openbutler_protocol::session::SessionEntriesPatch::Delta {
-                append,
-                replace,
-                append_text,
-            } => {
-                view.extend(append);
-                for rewritten in replace {
-                    view[rewritten.index as usize] = rewritten.entry;
+    let apply_new_frames = |view: &mut Vec<SessionEntry>,
+                            sink: &Arc<RecordingSink>,
+                            applied: &mut usize| {
+        let frames = sink.frames.lock().unwrap().clone();
+        while *applied < frames.len() {
+            let frame = &frames[*applied];
+            *applied += 1;
+            let event: openbutler_protocol::DaemonEvent =
+                serde_json::from_slice(frame.strip_suffix(b"\n").unwrap_or(frame)).expect("event");
+            let openbutler_protocol::DaemonEvent::Patch { patch, .. } = event else {
+                continue;
+            };
+            let Some(patch_entries) = patch.entries_patch else {
+                continue;
+            };
+            match patch_entries {
+                openbutler_protocol::session::SessionEntriesPatch::ReplaceAll { entries } => {
+                    *view = entries;
                 }
-                for delta in append_text {
-                    match &mut view[delta.index as usize] {
-                        SessionEntry::Assistant { text, .. }
-                        | SessionEntry::Reasoning { text, .. }
-                        | SessionEntry::Notice { text, .. }
-                        | SessionEntry::User { text, .. } => text.push_str(&delta.delta),
-                        other => panic!("a text continuation grew {other:?}"),
+                openbutler_protocol::session::SessionEntriesPatch::Delta {
+                    append,
+                    replace,
+                    append_text,
+                } => {
+                    view.extend(append);
+                    for rewritten in replace {
+                        view[rewritten.index as usize] = rewritten.entry;
+                    }
+                    for delta in append_text {
+                        match &mut view[delta.index as usize] {
+                            SessionEntry::Assistant { text, .. }
+                            | SessionEntry::Reasoning { text, .. }
+                            | SessionEntry::Notice { text, .. }
+                            | SessionEntry::User { text, .. } => text.push_str(&delta.delta),
+                            other => panic!("a text continuation grew {other:?}"),
+                        }
                     }
                 }
             }
         }
-        if view.iter().any(|entry| {
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
+    while !saw_live_first_line && std::time::Instant::now() < deadline {
+        apply_new_frames(&mut view, &sink, &mut applied);
+        saw_live_first_line = view.iter().any(|entry| {
             matches!(entry, SessionEntry::Tool { result, running, .. }
                 if *running == Some(true)
                     && result.contains("first-line")
                     && !result.contains("second-line"))
-        }) {
-            saw_live_first_line = true;
+        });
+        if !saw_live_first_line {
+            tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
+    // Release the second line only after the live frame was seen.
+    std::fs::write(workspace_dir.join("release-second-line"), "").expect("signal file");
+    let turn = tokio::time::timeout(Duration::from_secs(30), turn_task)
+        .await
+        .expect("turn finished")
+        .expect("turn task")
+        .expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+    apply_new_frames(&mut view, &sink, &mut applied);
     let persisted = saved(&root);
     assert!(
         saw_live_first_line,

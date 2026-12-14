@@ -374,7 +374,13 @@ pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
     // injected trailing allow would open the filesystem). Escape
     // in that order — backslash first so later escapes stay intact.
     let quote = |path: &Path| {
-        path.display()
+        // Seatbelt matches rules against resolved vnode paths: a
+        // symlinked spelling (/var/..., /tmp/...) in the rule would
+        // miss the granted tree it names. Canonicalize first; a
+        // path that does not exist keeps its spelling.
+        let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
+        resolved
+            .display()
             .to_string()
             .replace('\\', "\\\\")
             .replace('"', "\\\"")
