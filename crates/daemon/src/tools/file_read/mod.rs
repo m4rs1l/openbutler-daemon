@@ -16,12 +16,10 @@ use serde_json::{Value, json};
 
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{
-    MAX_OTHER_MEDIA_BYTES, MAX_TEXT_FILE_BYTES, read_text_file, resolve_file_path,
-    slice_code_points, split_lines, target_scope,
+    MAX_FILE_READ_LINES, MAX_OTHER_MEDIA_BYTES, MAX_TEXT_FILE_BYTES, integer_value_opt,
+    read_text_file, resolve_file_path, slice_code_points, split_lines, target_scope,
+    validate_read_paging,
 };
-
-/// The source's per-call line/entry ceiling.
-const MAX_FILE_READ_LINES: usize = 5_000;
 /// One page never carries more than this many code points.
 const MAX_CONTENT_CODE_POINTS: usize = 30_000;
 /// A directory listing page defaults to (and never exceeds) this many entries.
@@ -135,27 +133,10 @@ fn read_directory_or_file(context: &ToolCallContext) -> Value {
         return json!({ "status": "invalid", "error": "path must be a non-empty string." });
     }
     let offset = context.input.get("offset");
-    if offset.is_some_and(|value| !is_positive_integer(value)) {
-        return json!({
-            "status": "invalid",
-            "error": "offset must be a positive 1-based line or entry number.",
-        });
-    }
     let limit = context.input.get("limit");
-    if limit.is_some_and(|value| {
-        !is_positive_integer(value) || integer_value(value) > MAX_FILE_READ_LINES as i64
-    }) {
-        return json!({
-            "status": "invalid",
-            "error": format!("limit must be between 1 and {MAX_FILE_READ_LINES}."),
-        });
-    }
     let character_offset = context.input.get("characterOffset");
-    if character_offset.is_some_and(|value| !is_non_negative_integer(value)) {
-        return json!({
-            "status": "invalid",
-            "error": "characterOffset must be a non-negative Unicode code-point offset.",
-        });
+    if let Some(refusal) = validate_read_paging(&context.input) {
+        return refusal;
     }
 
     let path = resolve_file_path(&source, &context.workspace_root);
@@ -594,25 +575,4 @@ pub(crate) fn search_content(
         ));
     }
     result
-}
-
-fn integer_value(value: &Value) -> i64 {
-    integer_value_opt(value).unwrap_or_default()
-}
-
-fn integer_value_opt(value: &Value) -> Option<i64> {
-    value.as_i64().or_else(|| {
-        value
-            .as_f64()
-            .filter(|number| number.fract() == 0.0)
-            .map(|number| number as i64)
-    })
-}
-
-fn is_positive_integer(value: &Value) -> bool {
-    integer_value_opt(value).is_some_and(|number| number >= 1)
-}
-
-fn is_non_negative_integer(value: &Value) -> bool {
-    integer_value_opt(value).is_some_and(|number| number >= 0)
 }

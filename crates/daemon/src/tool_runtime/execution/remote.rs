@@ -24,7 +24,8 @@ use crate::tool_runtime::execution::BackendFailure;
 use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture};
 use crate::tools::file_text::{
     MAX_OTHER_MEDIA_BYTES, MAX_TEXT_FILE_BYTES, MAX_WRITE_BYTES, clip_path, diff_stat,
-    has_binary_controls, inspect_integrity, split_lines, validate_text_write,
+    has_binary_controls, inspect_integrity, integer_value_opt, split_lines, validate_read_paging,
+    validate_text_write,
 };
 
 /// Tools whose workspace effects decompose into origin commands.
@@ -973,19 +974,13 @@ impl RemoteExecutorBackend {
         if source.is_empty() {
             return json!({ "status": "invalid", "error": "path must be a non-empty string." });
         }
-        // The local reader's input validation, replicated.
+        // The local reader's input validation, shared — one statement
+        // of the paging rules for both backends.
         let offset = ctx.input.get("offset");
-        let positive = |v: &Value| v.as_i64().is_some_and(|n| n >= 1);
-        if offset.is_some_and(|value| !positive(value)) {
-            return json!({ "status": "invalid", "error": "offset must be a positive 1-based line or entry number." });
-        }
         let limit = ctx.input.get("limit");
-        if limit.is_some_and(|value| !positive(value) || value.as_i64().unwrap_or(0) > 5000) {
-            return json!({ "status": "invalid", "error": "limit must be between 1 and 5000." });
-        }
         let character_offset = ctx.input.get("characterOffset");
-        if character_offset.is_some_and(|value| value.as_i64().is_none_or(|n| n < 0)) {
-            return json!({ "status": "invalid", "error": "characterOffset must be a non-negative Unicode code-point offset." });
+        if let Some(refusal) = validate_read_paging(&ctx.input) {
+            return refusal;
         }
 
         let abs = resolve_abs(&root, &source);
@@ -1030,9 +1025,9 @@ impl RemoteExecutorBackend {
                 let mut names: Vec<String> = collected.stdout.lines().map(str::to_owned).collect();
                 names.sort();
                 let total = names.len();
-                let offset_num = offset.and_then(Value::as_i64).unwrap_or(1).max(1) as usize;
+                let offset_num = offset.and_then(integer_value_opt).unwrap_or(1).max(1) as usize;
                 let limit_num = limit
-                    .and_then(Value::as_i64)
+                    .and_then(integer_value_opt)
                     .map(|v| v.clamp(1, 500) as usize)
                     .unwrap_or(500)
                     .min(500);
@@ -1130,13 +1125,13 @@ impl RemoteExecutorBackend {
                 let context_lines = ctx
                     .input
                     .get("context")
-                    .and_then(Value::as_i64)
+                    .and_then(integer_value_opt)
                     .unwrap_or(3)
                     .clamp(0, 200);
                 let requested_limit = ctx
                     .input
                     .get("limit")
-                    .and_then(Value::as_i64)
+                    .and_then(integer_value_opt)
                     .map(|v| v.clamp(1, 100) as usize)
                     .unwrap_or(100);
                 crate::tools::file_read::search_content(
