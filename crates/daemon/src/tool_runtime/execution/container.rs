@@ -17,6 +17,9 @@ use crate::tool_runtime::pipeline::{ToolCallContext, ToolDefinition, ToolFuture}
 pub struct ContainerBackend {
     account_id: String,
     transport: std::sync::Arc<dyn SandboxTransport>,
+    /// Environment additions for every exec (the restricted-mode
+    /// proxy variables; empty in every other mode).
+    proxy_env: Vec<String>,
 }
 
 impl ContainerBackend {
@@ -28,16 +31,30 @@ impl ContainerBackend {
         Self {
             account_id: account_id.into(),
             transport,
+            proxy_env: Vec::new(),
         }
     }
 
     /// The docker-backed constructor; the client is lazy, so a host
     /// without an engine answers the unavailable sentence on first use.
-    pub fn with_docker(account_id: impl Into<String>) -> Result<Self, String> {
-        Ok(Self::new(
+    pub fn with_docker(
+        account_id: impl Into<String>,
+        data_dir: &std::path::Path,
+    ) -> Result<Self, String> {
+        let account_id = account_id.into();
+        let state = crate::settings::sandbox::load_account_sandbox(data_dir, &account_id)
+            .unwrap_or_default();
+        let proxy_env = if state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted
+        {
+            crate::settings::sandbox::proxy_env(&account_id)
+        } else {
+            Vec::new()
+        };
+        Ok(Self {
             account_id,
-            std::sync::Arc::new(DockerTransport::connect()?),
-        ))
+            transport: std::sync::Arc::new(DockerTransport::connect()?),
+            proxy_env,
+        })
     }
 }
 
@@ -55,6 +72,7 @@ impl ToolBackend for ContainerBackend {
         }
         let account_id = self.account_id.clone();
         let transport = std::sync::Arc::clone(&self.transport);
+        let proxy_env = self.proxy_env.clone();
         Box::pin(async move {
             let Some(command) = ctx.input.get("command").and_then(|value| value.as_str()) else {
                 return serde_json::json!({ "status": "invalid", "error": "command must be a string." });
@@ -109,6 +127,7 @@ impl ToolBackend for ContainerBackend {
                     &name,
                     &argv.map(str::to_owned),
                     working_dir.as_deref(),
+                    &proxy_env,
                     ctx.output_sink.clone(),
                 )
                 .await

@@ -32,6 +32,7 @@ mod notifications;
 pub mod oauth;
 mod permissions;
 pub mod rate;
+pub mod sandbox_network;
 pub(crate) mod schedule;
 mod session_control;
 pub mod session_send;
@@ -267,6 +268,10 @@ fn route(
                 Err(error) => failure(request, error),
             }
         }
+        "sandbox.network" => match sandbox_network::handle(data_dir, state, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "oauth.begin" => oauth::begin(data_dir, state, request),
         "oauth.complete" => oauth::complete(data_dir, state, request),
         "settings.setup.review" => settings::setup_review(request),

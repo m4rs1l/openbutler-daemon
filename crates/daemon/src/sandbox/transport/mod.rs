@@ -38,7 +38,7 @@ mod identity_tests {
     // Test fixtures speak with expect, the convention this crate carries.
     #![allow(clippy::unwrap_used, clippy::expect_used)]
     use super::*;
-    use crate::sandbox::{CreateRequest, Mount, NetworkPolicy, container_name, labels};
+    use crate::sandbox::{CreateNetwork, CreateRequest, Mount, container_name, labels};
 
     fn request() -> CreateRequest {
         CreateRequest {
@@ -50,7 +50,9 @@ mod identity_tests {
                 readonly: false,
             }],
             privileged: false,
-            network: NetworkPolicy::Disabled,
+            network: CreateNetwork::Disabled,
+            image: None,
+            proxy: false,
         }
     }
 
@@ -78,6 +80,7 @@ mod identity_tests {
         let config = DockerTransport::exec_body(
             &["echo".to_owned(), "hi".to_owned()],
             Some("/home/openbutler"),
+            &[],
         );
         assert_eq!(config.user.as_deref(), Some("openbutler"));
         assert_eq!(config.working_dir.as_deref(), Some("/home/openbutler"));

@@ -178,7 +178,7 @@ pub fn resolve_for_in(
                 return Err(ExecutionError::BackendUnavailable(host));
             }
             Ok(Box::new(
-                ContainerBackend::with_docker(account_id)
+                ContainerBackend::with_docker(account_id, data_dir)
                     .map_err(|_| ExecutionError::BackendUnavailable(host))?,
             ))
         }
@@ -299,6 +299,7 @@ mod tests {
             name: &'a str,
             command: &'a [String],
             working_dir: Option<&'a str>,
+            _env: &'a [String],
         ) -> std::pin::Pin<
             Box<
                 dyn std::future::Future<Output = Result<crate::sandbox::ExecOutput, String>>

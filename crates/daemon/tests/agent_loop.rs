@@ -3653,6 +3653,10 @@ static ORIGIN_RELAY_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
 /// tool registers as `client__echo__echo` and the call rides the
 /// byte relay executor -> daemon hub -> sidecar transport -> back.
 #[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the origin tests share the process-global relay hub; the lock is the test's whole point"
+)]
 async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
     let _origin_guard = ORIGIN_RELAY_LOCK.lock().await;
     use base64::Engine as _;
@@ -3873,6 +3877,10 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
 /// opens sessions through the hub per HTTP connection and speaks
 /// Streamable HTTP over them.
 #[tokio::test]
+#[allow(
+    clippy::await_holding_lock,
+    reason = "the origin tests share the process-global relay hub; the lock is the test's whole point"
+)]
 async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
     let _origin_guard = ORIGIN_RELAY_LOCK.lock().await;
     use base64::Engine as _;

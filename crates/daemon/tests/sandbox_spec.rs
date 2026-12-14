@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use openbutler_daemon::sandbox::{
-    CreateRequest, Mount, NetworkPolicy, container_name, labels, mount_for, validate_create,
+    CreateNetwork, CreateRequest, Mount, container_name, labels, mount_for, validate_create,
 };
 
 fn sandbox_root() -> std::path::PathBuf {
@@ -28,7 +28,9 @@ fn valid_request() -> CreateRequest {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     }
 }
 
@@ -131,23 +133,26 @@ fn the_state_directory_never_mounts() {
 }
 
 #[test]
-fn network_is_off_unless_an_allowlist_is_configured() {
+fn network_modes_are_off_bridge_or_the_accounts_own_internal() {
     let mut request = valid_request();
     assert_eq!(validate_create(&request, &state_dir()), Ok(()));
-    // Regression (security hunt): an allowlist policy was validated
-    // but never enforced — the container got unrestricted network
-    // while the spec claimed a domain restriction. Until egress
-    // enforcement exists, allowlist creates refuse fail-closed.
-    request.network = NetworkPolicy::Allowlist(vec!["example.com".to_owned()]);
+    request.network = CreateNetwork::Bridge;
+    assert_eq!(
+        validate_create(&request, &state_dir()),
+        Ok(()),
+        "bridge is the open mode"
+    );
+    request.network = CreateNetwork::Internal("openbutler-net-alice".to_owned());
+    assert_eq!(
+        validate_create(&request, &state_dir()),
+        Ok(()),
+        "the account's own internal network is the restricted mode"
+    );
+    request.network = CreateNetwork::Internal("openbutler-net-bob".to_owned());
     let error = validate_create(&request, &state_dir()).unwrap_err();
     assert!(
-        error.contains("allowlist"),
-        "the refusal names the unenforceable policy: {error}"
-    );
-    request.network = NetworkPolicy::Allowlist(Vec::new());
-    assert!(
-        validate_create(&request, &state_dir()).is_err(),
-        "an enabled network needs at least one domain"
+        error.contains("internal network"),
+        "the refusal names the network rule: {error}"
     );
 }
 

@@ -117,8 +117,37 @@ async fn handle_sandbox_inner(
                     return Err("Sandbox exec refused: cwd must be a string.".to_owned());
                 }
             };
+            // Optional environment additions (KEY=value strings,
+            // bounded): the restricted-mode proxy variables an
+            // agent command inherits. Names stay caller-chosen;
+            // values are the caller's own, never credentials.
+            let env: Vec<String> = match payload.get("env") {
+                None | Some(Value::Null) => Vec::new(),
+                Some(Value::Array(items)) if items.len() <= 16 => {
+                    let mut out = Vec::new();
+                    for item in items {
+                        let Some(text) = item
+                            .as_str()
+                            .filter(|text| text.contains('=') && text.len() <= 512)
+                        else {
+                            return Err(
+                                "Sandbox exec refused: env entries must be KEY=value strings under 512 bytes."
+                                    .to_owned(),
+                            );
+                        };
+                        out.push(text.to_owned());
+                    }
+                    out
+                }
+                Some(_) => {
+                    return Err(
+                        "Sandbox exec refused: env must be at most 16 KEY=value strings."
+                            .to_owned(),
+                    );
+                }
+            };
             let output = transport
-                .exec(&name, &command, working_dir.as_deref())
+                .exec(&name, &command, working_dir.as_deref(), &env)
                 .await?;
             let value = json!({
                 "op": "exec",
@@ -129,6 +158,51 @@ async fn handle_sandbox_inner(
             });
             sandbox_audit(data_dir, state, &op, &name, "ok", "");
             return Ok(value);
+        }
+        "connect-network" | "disconnect-network" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            validate_container_name(&name)?;
+            let network = payload
+                .get("network")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            let account = crate::sandbox::account_from_name(&name)
+                .ok_or("Sandbox request refused: name is not a sandbox container.")?;
+            if network != "bridge" && network != crate::sandbox::internal_network_name(account) {
+                return Err(
+                    "Sandbox request refused: network must be bridge or this account's internal network."
+                        .to_owned(),
+                );
+            }
+            if op == "connect-network" {
+                transport.connect_network(&name, &network).await?;
+            } else {
+                transport.disconnect_network(&name, &network).await?;
+            }
+            (json!({ "op": op.clone(), "name": name.clone() }), name)
+        }
+        "ensure-network" | "remove-network" => {
+            let name = payload
+                .get("name")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_owned();
+            if !crate::sandbox::is_internal_network_name(&name) {
+                return Err(
+                    "Sandbox request refused: name is not an internal sandbox network.".to_owned(),
+                );
+            }
+            if op == "ensure-network" {
+                transport.ensure_network(&name).await?;
+            } else {
+                transport.remove_network(&name).await?;
+            }
+            (json!({ "op": op.clone(), "name": name.clone() }), name)
         }
         "start" | "stop" | "remove" | "inspect" => {
             let name = payload

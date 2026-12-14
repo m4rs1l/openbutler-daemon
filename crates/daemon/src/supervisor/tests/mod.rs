@@ -426,6 +426,7 @@ impl crate::sandbox::SandboxTransport for RecordingTransport {
         name: &'a str,
         command: &'a [String],
         working_dir: Option<&'a str>,
+        _env: &'a [String],
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<crate::sandbox::ExecOutput, String>>

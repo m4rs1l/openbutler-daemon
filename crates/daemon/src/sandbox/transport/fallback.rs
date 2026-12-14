@@ -16,13 +16,18 @@ impl SandboxTransport for DockerTransport {
                 .name(request.name.as_str())
                 .build();
 
+            let image = config
+                .image
+                .clone()
+                .unwrap_or_else(|| Self::IMAGE.to_owned());
             self.first_answer(|docker| {
                 let options = options.clone();
                 let config = config.clone();
+                let image = image.clone();
                 async move {
                     // A fresh install has no images: the create carries
                     // its own pull (the engine caches it afterwards).
-                    Self::pull_image(docker).await?;
+                    Self::pull_image(docker, &image).await?;
                     // Image drift: a box built from an older image is
                     // recreated from this same request (the account
                     // mount survives; only its running processes end),
@@ -38,7 +43,7 @@ impl SandboxTransport for DockerTransport {
                     if let Some(existing) = existing {
                         let desired = docker
                             .inspect_image(
-                                Self::IMAGE,
+                                &image,
                                 None::<bollard::query_parameters::InspectImageOptions>,
                             )
                             .await
@@ -91,6 +96,25 @@ impl SandboxTransport for DockerTransport {
                     .await
             })
             .await?;
+            // The proxy container runs its image's own entrypoint;
+            // the agent identity setup belongs to agent boxes only.
+            let inspected = self
+                .first_answer(|docker| async move {
+                    docker
+                        .inspect_container(
+                            name,
+                            None::<bollard::query_parameters::InspectContainerOptions>,
+                        )
+                        .await
+                })
+                .await?;
+            let is_proxy = inspected
+                .config
+                .and_then(|config| config.labels)
+                .is_some_and(|labels| labels.contains_key("openbutler.proxy"));
+            if is_proxy {
+                return Ok(());
+            }
             // The identity setup rides every start (idempotent): the
             // `openbutler` user must exist before the first agent exec,
             // and the mounted home must be theirs to write. It runs as
@@ -220,9 +244,10 @@ impl SandboxTransport for DockerTransport {
         name: &'a str,
         command: &'a [String],
         working_dir: Option<&'a str>,
+        env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
-        self.exec_stream(name, command, working_dir, None)
+        self.exec_stream(name, command, working_dir, env, None)
     }
 
     fn exec_stream<'a>(
@@ -230,11 +255,12 @@ impl SandboxTransport for DockerTransport {
         name: &'a str,
         command: &'a [String],
         working_dir: Option<&'a str>,
+        env: &'a [String],
         sink: Option<std::sync::Arc<dyn crate::tool_call::OutputSink>>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(async move {
-            let config = Self::exec_body(command, working_dir);
+            let config = Self::exec_body(command, working_dir, env);
             let created = self
                 .first_answer(|docker| {
                     let config = config.clone();
@@ -293,6 +319,126 @@ impl SandboxTransport for DockerTransport {
                 stderr,
                 exit_code,
             })
+        })
+    }
+
+    fn connect_network<'a>(
+        &'a self,
+        name: &'a str,
+        network: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let connected = self
+                .first_answer(|docker| async move {
+                    docker
+                        .connect_network(
+                            network,
+                            bollard::models::NetworkConnectRequest {
+                                container: name.to_owned(),
+                                endpoint_config: None,
+                            },
+                        )
+                        .await
+                })
+                .await;
+            match connected {
+                // Already attached is the goal state.
+                Ok(()) => Ok(()),
+                Err(error)
+                    if error.contains("already is connected")
+                        || error.contains("already exists") =>
+                {
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn disconnect_network<'a>(
+        &'a self,
+        name: &'a str,
+        network: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let disconnected = self
+                .first_answer(|docker| async move {
+                    docker
+                        .disconnect_network(
+                            network,
+                            bollard::models::NetworkDisconnectRequest {
+                                container: name.to_owned(),
+                                force: Some(true),
+                            },
+                        )
+                        .await
+                })
+                .await;
+            match disconnected {
+                Ok(()) => Ok(()),
+                // Not attached (or the network is gone) is the goal state.
+                Err(error) if error.contains("not connected") || error.contains("not found") => {
+                    Ok(())
+                }
+                Err(error) => Err(error),
+            }
+        })
+    }
+
+    fn ensure_network<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let existing = self
+                .first_answer(|docker| async move {
+                    docker
+                        .inspect_network(
+                            name,
+                            None::<bollard::query_parameters::InspectNetworkOptions>,
+                        )
+                        .await
+                })
+                .await;
+            if existing.is_ok() {
+                return Ok(());
+            }
+            self.first_answer(|docker| async move {
+                docker
+                    .create_network(bollard::models::NetworkCreateRequest {
+                        name: name.to_owned(),
+                        driver: Some("bridge".to_owned()),
+                        internal: Some(true),
+                        ..Default::default()
+                    })
+                    .await
+            })
+            .await
+            .map(|_| ())
+            .or_else(|error| {
+                // A concurrent ensure won the create race.
+                if error.contains("already exists") {
+                    Ok(())
+                } else {
+                    Err(error)
+                }
+            })
+        })
+    }
+
+    fn remove_network<'a>(
+        &'a self,
+        name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(async move {
+            let removed = self
+                .first_answer(|docker| async move { docker.remove_network(name).await })
+                .await;
+            match removed {
+                Ok(()) => Ok(()),
+                Err(error) if error.contains("not found") => Ok(()),
+                Err(error) => Err(error),
+            }
         })
     }
 }

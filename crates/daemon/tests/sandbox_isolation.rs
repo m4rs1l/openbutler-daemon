@@ -5,7 +5,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use openbutler_daemon::sandbox::{
-    CreateRequest, DockerTransport, Mount, NetworkPolicy, SandboxTransport, container_name, labels,
+    CreateNetwork, CreateRequest, DockerTransport, Mount, SandboxTransport, container_name, labels,
     mount_for, validate_create,
 };
 
@@ -34,7 +34,9 @@ fn two_accounts_map_to_two_names_and_two_mounts() {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     };
     validate_create(&alice, &state()).expect("alice validates");
 
@@ -65,14 +67,16 @@ fn the_state_tree_never_mounts_even_under_the_sandbox_root() {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     };
     let error = validate_create(&request, &state()).expect_err("state never mounts");
     assert!(error.contains("state directory never mounts"), "{error}");
 }
 
 #[test]
-fn network_is_off_by_default_and_an_allowlist_needs_a_domain() {
+fn network_modes_validate_by_shape() {
     let base = CreateRequest {
         name: container_name("alice"),
         labels: labels("alice"),
@@ -82,15 +86,32 @@ fn network_is_off_by_default_and_an_allowlist_needs_a_domain() {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     };
     validate_create(&base, &state()).expect("off by default");
 
-    let empty_allowlist = CreateRequest {
-        network: NetworkPolicy::Allowlist(Vec::new()),
+    let bridge = CreateRequest {
+        network: CreateNetwork::Bridge,
         ..base.clone()
     };
-    assert!(validate_create(&empty_allowlist, &state()).is_err());
+    validate_create(&bridge, &state()).expect("bridge is a validated mode");
+
+    let internal = CreateRequest {
+        network: CreateNetwork::Internal("openbutler-net-alice".to_owned()),
+        ..base.clone()
+    };
+    validate_create(&internal, &state()).expect("the account's own internal network validates");
+
+    let foreign = CreateRequest {
+        network: CreateNetwork::Internal("openbutler-net-bob".to_owned()),
+        ..base.clone()
+    };
+    assert!(
+        validate_create(&foreign, &state()).is_err(),
+        "another account's internal network refuses"
+    );
 }
 
 /// The engine build carries the disabled-network flag straight from
@@ -120,7 +141,9 @@ async fn the_built_container_carries_the_isolation_flags_when_the_engine_runs() 
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     };
     if let Err(error) = transport.create(&request).await {
         assert_eq!(

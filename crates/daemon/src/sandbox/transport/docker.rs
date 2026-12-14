@@ -1,6 +1,6 @@
 //! The inherent connection logic: endpoint walk and negotiation.
 
-use super::super::{CreateRequest, NetworkPolicy, UNAVAILABLE_TEXT};
+use super::super::{CreateNetwork, CreateRequest, UNAVAILABLE_TEXT};
 use super::DockerTransport;
 
 /// A refused connection (endpoint missing, access denied, dead port)
@@ -217,12 +217,36 @@ impl DockerTransport {
             privileged: Some(false),
             ..Default::default()
         };
+        let (network_disabled, networking_config) = match &request.network {
+            CreateNetwork::Disabled => (Some(true), None),
+            CreateNetwork::Bridge => (Some(false), None),
+            CreateNetwork::Internal(name) => (
+                Some(false),
+                Some(bollard::models::NetworkingConfig {
+                    endpoints_config: Some(
+                        [(name.clone(), bollard::models::EndpointSettings::default())]
+                            .into_iter()
+                            .collect(),
+                    ),
+                }),
+            ),
+        };
         bollard::models::ContainerCreateBody {
-            image: Some(Self::IMAGE.to_owned()),
+            image: Some(
+                request
+                    .image
+                    .clone()
+                    .unwrap_or_else(|| Self::IMAGE.to_owned()),
+            ),
             // The box exists to be exec'd into: PID1 must simply
             // stay (the image's own shell would exit at once with
-            // no terminal, and the container with it).
-            cmd: Some(vec!["sleep".to_owned(), "infinity".to_owned()]),
+            // no terminal, and the container with it). The proxy
+            // container instead runs its image's own entrypoint.
+            cmd: if request.proxy {
+                None
+            } else {
+                Some(vec!["sleep".to_owned(), "infinity".to_owned()])
+            },
             hostname: Some(Self::SANDBOX_HOSTNAME.to_owned()),
             labels: Some(
                 request
@@ -231,7 +255,8 @@ impl DockerTransport {
                     .map(|(key, value)| (key.clone(), value.clone()))
                     .collect(),
             ),
-            network_disabled: Some(matches!(request.network, NetworkPolicy::Disabled)),
+            network_disabled,
+            networking_config,
             host_config: Some(host_config),
             tty: Some(false),
             ..Default::default()
@@ -244,11 +269,17 @@ impl DockerTransport {
     pub(super) fn exec_body(
         command: &[String],
         working_dir: Option<&str>,
+        env: &[String],
     ) -> bollard::models::ExecConfig {
         bollard::models::ExecConfig {
             attach_stdout: Some(true),
             attach_stderr: Some(true),
             cmd: Some(command.to_vec()),
+            env: if env.is_empty() {
+                None
+            } else {
+                Some(env.to_vec())
+            },
             working_dir: working_dir.map(str::to_owned),
             user: Some(Self::AGENT_USER.to_owned()),
             ..Default::default()
@@ -256,9 +287,12 @@ impl DockerTransport {
     }
 
     /// Asks the engine for [`Self::IMAGE`] and waits out the pull.
-    pub(super) async fn pull_image(docker: &bollard::Docker) -> Result<(), bollard::errors::Error> {
+    pub(super) async fn pull_image(
+        docker: &bollard::Docker,
+        image: &str,
+    ) -> Result<(), bollard::errors::Error> {
         let options = bollard::query_parameters::CreateImageOptionsBuilder::new()
-            .from_image(Self::IMAGE)
+            .from_image(image)
             .build();
         let mut stream = docker.create_image(Some(options), None, None);
         while let Some(progress) = futures_util::StreamExt::next(&mut stream).await {

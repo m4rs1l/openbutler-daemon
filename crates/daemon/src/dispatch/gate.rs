@@ -49,6 +49,7 @@ const PRE_ATTACH: &[&str] = &[
     "mcp.manage",
     "oauth.begin",
     "oauth.complete",
+    "sandbox.network",
     "settings.set-agent-computer",
     "settings.set-backup-schedule",
     "settings.set-listen",

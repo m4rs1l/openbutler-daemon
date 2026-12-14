@@ -18,7 +18,8 @@ use std::time::Duration;
 
 use crate::process_run::output_with_timeout;
 use crate::sandbox::{
-    CreateRequest, Mount, NetworkPolicy, client::SandboxClient, container_name, labels,
+    CreateNetwork, CreateRequest, Mount, client::SandboxClient, container_name,
+    internal_network_name, labels, proxy_name,
 };
 
 /// How long `docker info` may take before the engine counts as not
@@ -183,7 +184,11 @@ fn ensure_tree(data_dir: &Path, account_id: &str) -> Result<PathBuf, String> {
     Ok(tree)
 }
 
-fn request_for(account_id: &str, tree: &Path) -> CreateRequest {
+fn request_for(
+    account_id: &str,
+    tree: &Path,
+    state: &crate::settings::sandbox::SandboxState,
+) -> CreateRequest {
     let sandbox_root = tree
         .parent()
         .map(Path::to_path_buf)
@@ -198,8 +203,267 @@ fn request_for(account_id: &str, tree: &Path) -> CreateRequest {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: match state.network {
+            crate::settings::sandbox::SandboxNetworkMode::Off => CreateNetwork::Disabled,
+            crate::settings::sandbox::SandboxNetworkMode::Open => CreateNetwork::Bridge,
+            crate::settings::sandbox::SandboxNetworkMode::Restricted => {
+                CreateNetwork::Internal(internal_network_name(account_id))
+            }
+        },
+        image: None,
+        proxy: false,
     }
+}
+
+/// The proxy container's create request: pinned image, one
+/// read-only configuration mount, internal network only (the
+/// bridge attachment is a lifecycle connect, like the agent
+/// box's mode changes).
+fn proxy_request_for(account_id: &str, tree: &Path) -> CreateRequest {
+    let mut proxy_labels = labels(account_id);
+    proxy_labels.push(("openbutler.proxy".to_owned(), "true".to_owned()));
+    CreateRequest {
+        name: proxy_name(account_id),
+        labels: proxy_labels,
+        mounts: vec![Mount {
+            source: tree.join("proxy").join("3proxy.cfg"),
+            target: crate::sandbox::PROXY_CONFIG_TARGET.to_owned(),
+            readonly: true,
+        }],
+        privileged: false,
+        network: CreateNetwork::Internal(internal_network_name(account_id)),
+        image: Some(crate::sandbox::PROXY_IMAGE.to_owned()),
+        proxy: true,
+    }
+}
+
+/// The `sandbox create` payload for one validated request.
+fn create_payload(request: &CreateRequest) -> serde_json::Map<String, serde_json::Value> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!("create"));
+    payload.insert("name".to_owned(), serde_json::json!(request.name));
+    payload.insert("labels".to_owned(), serde_json::json!(request.labels));
+    payload.insert("mounts".to_owned(), serde_json::json!(request.mounts));
+    payload.insert("privileged".to_owned(), serde_json::json!(false));
+    payload.insert(
+        "network".to_owned(),
+        match &request.network {
+            CreateNetwork::Disabled => serde_json::json!({ "Disabled": null }),
+            CreateNetwork::Bridge => serde_json::json!("Bridge"),
+            CreateNetwork::Internal(name) => serde_json::json!({ "Internal": name }),
+        },
+    );
+    if let Some(image) = &request.image {
+        payload.insert("image".to_owned(), serde_json::json!(image));
+    }
+    if request.proxy {
+        payload.insert("proxy".to_owned(), serde_json::json!(true));
+    }
+    payload
+}
+
+fn op_payload_named(op: &str, name: &str) -> serde_json::Map<String, serde_json::Value> {
+    let mut payload = serde_json::Map::new();
+    payload.insert("op".to_owned(), serde_json::json!(op));
+    payload.insert("name".to_owned(), serde_json::json!(name));
+    payload
+}
+
+/// The networks one container is attached to, read back through
+/// the inspect op (the reconcile decisions read this, never a
+/// cached guess).
+fn attached_networks(client: &SandboxClient, name: &str) -> Result<Vec<String>, String> {
+    let value = client.sandbox_op_sync(op_payload_named("inspect", name))?;
+    let info_text = value
+        .get("info")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("{}");
+    let info: serde_json::Value =
+        serde_json::from_str(info_text).unwrap_or(serde_json::Value::Null);
+    let networks = info
+        .pointer("/NetworkSettings/Networks")
+        .and_then(serde_json::Value::as_object);
+    Ok(networks
+        .map(|map| map.keys().cloned().collect())
+        .unwrap_or_default())
+}
+
+fn network_op(
+    client: &SandboxClient,
+    op: &str,
+    name: &str,
+    network: Option<&str>,
+    account_id: &str,
+) -> Result<(), String> {
+    let mut payload = op_payload_named(op, name);
+    if let Some(network) = network {
+        payload.insert("network".to_owned(), serde_json::json!(network));
+    }
+    client
+        .sandbox_op_sync(payload)
+        .map(|_| ())
+        .map_err(|error| lifecycle_error(op, account_id, error))
+}
+
+/// Writes the proxy configuration the daemon generated from the
+/// account allowlist, atomically (staging + rename), into the
+/// proxy tree the agent container cannot see.
+fn write_proxy_config(tree: &Path, allowlist: &[String]) -> Result<(), String> {
+    let dir = tree.join("proxy");
+    std::fs::create_dir_all(&dir).map_err(|error| {
+        format!("the proxy configuration directory could not be created: {error}")
+    })?;
+    let staging = dir.join("3proxy.cfg.tmp");
+    std::fs::write(&staging, crate::settings::sandbox::proxy_config(allowlist))
+        .map_err(|error| format!("the proxy configuration could not be written: {error}"))?;
+    std::fs::rename(&staging, dir.join("3proxy.cfg"))
+        .map_err(|error| format!("the proxy configuration could not be installed: {error}"))
+}
+
+/// Stops the account's proxy container when it exists; absence is
+/// the goal state, so every error is swallowed here.
+fn stop_proxy(client: &SandboxClient, account_id: &str) {
+    let _ = client.sandbox_op_sync(op_payload_named("stop", &proxy_name(account_id)));
+}
+
+/// Ensures the account's egress proxy: configuration written,
+/// container created when absent (attached to the internal
+/// network plus the bridge), restarted when present so a
+/// rewritten configuration takes effect.
+fn ensure_proxy(
+    client: &SandboxClient,
+    data_dir: &Path,
+    account_id: &str,
+    allowlist: &[String],
+) -> Result<(), String> {
+    let tree = account_tree(data_dir).join(account_id);
+    write_proxy_config(&tree, allowlist)?;
+    let net = internal_network_name(account_id);
+    let proxy = proxy_name(account_id);
+    client
+        .sandbox_op_sync(op_payload_named("ensure-network", &net))
+        .map(|_| ())
+        .map_err(|error| lifecycle_error("ensure-network", account_id, error))?;
+    let exists = client
+        .sandbox_op_sync(op_payload_named("inspect", &proxy))
+        .is_ok();
+    if !exists {
+        let request = proxy_request_for(account_id, &tree);
+        client
+            .sandbox_op_sync(create_payload(&request))
+            .map_err(|error| lifecycle_error("create", account_id, error))?;
+        network_op(
+            client,
+            "connect-network",
+            &proxy,
+            Some("bridge"),
+            account_id,
+        )?;
+        client
+            .sandbox_op_sync(op_payload_named("start", &proxy))
+            .map(|_| ())
+            .map_err(|error| lifecycle_error("start", account_id, error))?;
+    } else {
+        let _ = client.sandbox_op_sync(op_payload_named("stop", &proxy));
+        let attached = attached_networks(client, &proxy).unwrap_or_default();
+        if !attached.iter().any(|name| name == "bridge") {
+            network_op(
+                client,
+                "connect-network",
+                &proxy,
+                Some("bridge"),
+                account_id,
+            )?;
+        }
+        client
+            .sandbox_op_sync(op_payload_named("start", &proxy))
+            .map(|_| ())
+            .map_err(|error| lifecycle_error("start", account_id, error))?;
+    }
+    Ok(())
+}
+
+/// Brings one running account container's attachments in line
+/// with its persisted network mode. The create path already
+/// encodes the mode for fresh boxes; this covers flips on live
+/// ones and heal-time drift.
+fn reconcile_network(
+    client: &SandboxClient,
+    data_dir: &Path,
+    account_id: &str,
+    state: &crate::settings::sandbox::SandboxState,
+) -> Result<(), String> {
+    use crate::settings::sandbox::SandboxNetworkMode;
+
+    let agent = container_name(account_id);
+    let net = internal_network_name(account_id);
+    let attached = attached_networks(client, &agent)?;
+    let on_bridge = attached.iter().any(|name| name == "bridge");
+    let on_internal = attached.iter().any(|name| name == &net);
+    match state.network {
+        SandboxNetworkMode::Off => {
+            if on_internal {
+                network_op(client, "disconnect-network", &agent, Some(&net), account_id)?;
+            }
+            if on_bridge {
+                network_op(
+                    client,
+                    "disconnect-network",
+                    &agent,
+                    Some("bridge"),
+                    account_id,
+                )?;
+            }
+            stop_proxy(client, account_id);
+            Ok(())
+        }
+        SandboxNetworkMode::Open => {
+            if on_internal {
+                network_op(client, "disconnect-network", &agent, Some(&net), account_id)?;
+            }
+            if !on_bridge {
+                network_op(
+                    client,
+                    "connect-network",
+                    &agent,
+                    Some("bridge"),
+                    account_id,
+                )?;
+            }
+            stop_proxy(client, account_id);
+            Ok(())
+        }
+        SandboxNetworkMode::Restricted => {
+            ensure_proxy(client, data_dir, account_id, &state.allowlist)?;
+            if on_bridge {
+                network_op(
+                    client,
+                    "disconnect-network",
+                    &agent,
+                    Some("bridge"),
+                    account_id,
+                )?;
+            }
+            if !on_internal {
+                network_op(client, "connect-network", &agent, Some(&net), account_id)?;
+            }
+            Ok(())
+        }
+    }
+}
+
+/// Applies the account's persisted sandbox network state to its
+/// running container (the dispatch door for mode changes; with
+/// the feature off it is a no-op and the boot heal applies the
+/// state when the feature comes on).
+pub fn apply_account_network(data_dir: &Path, account_id: &str) -> Result<(), String> {
+    if !agent_computer_on(data_dir) {
+        return Ok(());
+    }
+    let state =
+        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
+    let client = SandboxClient::new();
+    reconcile_network(&client, data_dir, account_id, &state)
 }
 
 fn lifecycle_error(action: &str, account_id: &str, error: String) -> String {
@@ -226,28 +490,20 @@ pub fn ensure_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(),
     }
     let tree = ensure_tree(data_dir, account_id)?;
     let client = SandboxClient::new();
-    let request = request_for(account_id, &tree);
-    let mut payload = serde_json::Map::new();
-    payload.insert("op".to_owned(), serde_json::json!("create"));
-    payload.insert("name".to_owned(), serde_json::json!(request.name));
-    payload.insert("labels".to_owned(), serde_json::json!(request.labels));
-    payload.insert("mounts".to_owned(), serde_json::json!(request.mounts));
-    payload.insert("privileged".to_owned(), serde_json::json!(false));
-    payload.insert(
-        "network".to_owned(),
-        serde_json::json!({ "Disabled": null }),
-    );
+    let state =
+        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
+    let request = request_for(account_id, &tree, &state);
     // Idempotent on the plane's side too (409 is the reuse path), so a
     // retried create is never a failure. The container exists AND runs
     // from this moment (owner hard rule: never on first use) - a
     // created-but-stopped box is not a sandbox the agent can use.
     client
-        .sandbox_op_sync(payload)
+        .sandbox_op_sync(create_payload(&request))
         .map_err(|error| lifecycle_error("create", account_id, error))?;
     client
         .sandbox_op_sync(op_payload("start", account_id))
-        .map(|_| ())
-        .map_err(|error| lifecycle_error("start", account_id, error))
+        .map_err(|error| lifecycle_error("start", account_id, error))?;
+    reconcile_network(&client, data_dir, account_id, &state)
 }
 
 /// The account was removed: its container and tree go with it. The
@@ -261,10 +517,24 @@ pub fn remove_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(),
     // The container may exist even with the feature off (disabled stops
     // containers, it does not delete them): attempt the removal when
     // the feature is on or a tree proves provisioning happened.
-    if (on || tree.exists())
-        && let Err(error) = SandboxClient::new().sandbox_op_sync(op_payload("remove", account_id))
-    {
-        failures.push(format!("the container could not be removed: {error}"));
+    if on || tree.exists() {
+        let client = SandboxClient::new();
+        if let Err(error) = client.sandbox_op_sync(op_payload("remove", account_id)) {
+            failures.push(format!("the container could not be removed: {error}"));
+        }
+        let proxy = proxy_name(account_id);
+        if let Err(error) = client.sandbox_op_sync(op_payload_named("remove", &proxy)) {
+            failures.push(format!("the proxy container could not be removed: {error}"));
+        }
+        let mut payload = serde_json::Map::new();
+        payload.insert("op".to_owned(), serde_json::json!("remove-network"));
+        payload.insert(
+            "name".to_owned(),
+            serde_json::json!(internal_network_name(account_id)),
+        );
+        if let Err(error) = client.sandbox_op_sync(payload) {
+            failures.push(format!("the sandbox network could not be removed: {error}"));
+        }
     }
     if tree.exists()
         && let Err(error) = std::fs::remove_dir_all(&tree)

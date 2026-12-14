@@ -4,7 +4,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use openbutler_daemon::sandbox::{
-    CreateRequest, DockerTransport, Mount, NetworkPolicy, SandboxTransport, UNAVAILABLE,
+    CreateNetwork, CreateRequest, DockerTransport, Mount, SandboxTransport, UNAVAILABLE,
     container_name, labels,
 };
 
@@ -18,7 +18,9 @@ fn request(account: &str, root: &std::path::Path) -> CreateRequest {
             readonly: false,
         }],
         privileged: false,
-        network: NetworkPolicy::Disabled,
+        network: CreateNetwork::Disabled,
+        image: None,
+        proxy: false,
     }
 }
 

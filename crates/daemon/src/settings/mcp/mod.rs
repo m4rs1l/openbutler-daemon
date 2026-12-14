@@ -352,6 +352,8 @@ pub fn resolved_definitions(
 ) -> Result<Vec<openbutler_protocol::sidecar::McpServerDef>, String> {
     let servers = load_account_mcp(data_dir, account_id)?;
     let container_home = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+    let sandbox_state =
+        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
     let mut out = Vec::new();
     for (id, server) in servers {
         match server {
@@ -369,6 +371,18 @@ pub fn resolved_definitions(
                 }
                 let mut resolved_env: Vec<(String, String)> =
                     resolve_refs(&env).into_iter().collect();
+                // Restricted egress: the proxy variables ride the
+                // same -e channel as every other resolved env.
+                if sandbox_state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted
+                {
+                    for pair in crate::settings::sandbox::proxy_env(account_id) {
+                        if let Some((name, value)) = pair.split_once('=')
+                            && !resolved_env.iter().any(|(n, _)| n == name)
+                        {
+                            resolved_env.push((name.to_owned(), value.to_owned()));
+                        }
+                    }
+                }
                 if !resolved_env
                     .iter()
                     .any(|(name, _)| name == "npm_config_cache")

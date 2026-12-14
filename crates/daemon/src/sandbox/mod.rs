@@ -60,12 +60,18 @@ pub struct Mount {
     pub readonly: bool,
 }
 
-/// Network policy for a create: off unless an allowlist is configured.
+/// Network attachment for one create. `Disabled` is today's
+/// default (no interfaces at all); `Bridge` is the default Docker
+/// bridge (unrestricted egress); `Internal` attaches only to the
+/// account's internal network, whose sole egress is its proxy
+/// container — the restricted mode's boundary is that topology,
+/// not proxy cooperation.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
-pub enum NetworkPolicy {
+pub enum CreateNetwork {
     Disabled,
-    Allowlist(Vec<String>),
+    Bridge,
+    Internal(String),
 }
 
 /// The exact shape the control plane accepts for `sandbox create`.
@@ -77,8 +83,27 @@ pub struct CreateRequest {
     pub labels: Vec<(String, String)>,
     pub mounts: Vec<Mount>,
     pub privileged: bool,
-    pub network: NetworkPolicy,
+    pub network: CreateNetwork,
+    /// The image to run; `None` is the agent image. A proxy
+    /// container names the pinned proxy image and nothing else
+    /// (validated in [`validate_create`]).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub image: Option<String>,
+    /// True for the account's egress proxy container: its name,
+    /// mount, image and network are pinned by validation.
+    #[serde(default)]
+    pub proxy: bool,
 }
+
+/// The pinned egress-proxy image (3proxy, multi-arch): the only
+/// image a proxy container may run. Digest-pinned so an update is
+/// a deliberate change here, never a floating tag drift.
+pub const PROXY_IMAGE: &str =
+    "3proxy/3proxy@sha256:25e5f85dc5b5bb8ad2dea1d657ff8310071fec46e47dc43a59b60f3b1ca2143b";
+
+/// Where the proxy configuration appears inside the proxy
+/// container (the one mount a proxy container may carry).
+pub const PROXY_CONFIG_TARGET: &str = "/etc/3proxy/3proxy.cfg";
 
 /// The account id alphabet: letters, digits, underscore and dash, 1-64.
 /// Anything else (path separators, dots, spaces, shell metacharacters)
@@ -106,6 +131,47 @@ pub fn container_name(account_id: &str) -> String {
         "account id `{account_id}` is outside the sandbox alphabet"
     );
     format!("openbutler-sandbox-{account_id}")
+}
+
+/// The proxy container name for one account (same alphabet rule
+/// and panic contract as [`container_name`]).
+pub fn proxy_name(account_id: &str) -> String {
+    assert!(
+        is_account_id(account_id),
+        "account id `{account_id}` is outside the sandbox alphabet"
+    );
+    format!("openbutler-proxy-{account_id}")
+}
+
+/// The internal network one account's box and proxy share: no
+/// egress of its own, the proxy container bridges it out.
+pub fn internal_network_name(account_id: &str) -> String {
+    assert!(
+        is_account_id(account_id),
+        "account id `{account_id}` is outside the sandbox alphabet"
+    );
+    format!("openbutler-net-{account_id}")
+}
+
+/// True when `name` is an internal network name for some account.
+pub fn is_internal_network_name(name: &str) -> bool {
+    name.strip_prefix("openbutler-net-")
+        .is_some_and(is_account_id)
+}
+
+/// The account a container or network name belongs to: the suffix
+/// after either owned prefix, alphabet-checked.
+pub fn account_from_name(name: &str) -> Option<&str> {
+    for prefix in [
+        "openbutler-sandbox-",
+        "openbutler-proxy-",
+        "openbutler-net-",
+    ] {
+        if let Some(account) = name.strip_prefix(prefix) {
+            return is_account_id(account).then_some(account);
+        }
+    }
+    None
 }
 
 /// The ownership labels a container carries (create filters and inspect
@@ -191,6 +257,7 @@ pub trait SandboxTransport: Send + Sync {
         name: &'a str,
         command: &'a [String],
         working_dir: Option<&'a str>,
+        env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>;
     /// Runs one argv like `exec`, forwarding each output chunk to
     /// the sink as it arrives so attached clients watch long runs
@@ -198,16 +265,52 @@ pub trait SandboxTransport: Send + Sync {
     /// collected text at the end — the honest fallback for a
     /// transport with no streaming seam; streaming transports
     /// override it.
+    /// Connects a running container to a named network.
+    /// Already-attached is success (idempotent).
+    fn connect_network<'a>(
+        &'a self,
+        _name: &'a str,
+        _network: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    /// Disconnects a running container from a named network.
+    /// Not-attached is success (idempotent).
+    fn disconnect_network<'a>(
+        &'a self,
+        _name: &'a str,
+        _network: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    /// Creates the named internal network when absent (no egress:
+    /// only containers attached to it can reach each other; the
+    /// proxy container bridges out).
+    fn ensure_network<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
+    /// Removes a named network (account removal). A missing
+    /// network is success.
+    fn remove_network<'a>(
+        &'a self,
+        _name: &'a str,
+    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
+        Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
+    }
     fn exec_stream<'a>(
         &'a self,
         name: &'a str,
         command: &'a [String],
         working_dir: Option<&'a str>,
+        env: &'a [String],
         sink: Option<std::sync::Arc<dyn crate::tool_call::OutputSink>>,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(async move {
-            let output = self.exec(name, command, working_dir).await?;
+            let output = self.exec(name, command, working_dir, env).await?;
             if let Some(sink) = sink {
                 if !output.stdout.is_empty() {
                     sink.on_output(&output.stdout);
@@ -271,6 +374,7 @@ impl SandboxTransport for UnavailableTransport {
         _name: &'a str,
         _command: &'a [String],
         _working_dir: Option<&'a str>,
+        _env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ExecOutput, String>> + Send + 'a>>
     {
         Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
@@ -284,11 +388,8 @@ const UNAVAILABLE_TEXT: &str = "The container execution backend is not available
 /// `container_name` produces, so an op can never address a foreign
 /// container.
 pub fn validate_container_name(name: &str) -> Result<(), String> {
-    let Some(account) = name.strip_prefix("openbutler-sandbox-") else {
+    if account_from_name(name).is_none() {
         return refuse("name is not a sandbox container");
-    };
-    if !is_account_id(account) {
-        return refuse("account id outside the sandbox alphabet");
     }
     Ok(())
 }
@@ -321,8 +422,23 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     if !is_account_id(account) {
         return refuse("the account label is outside the sandbox alphabet");
     }
-    if request.name != format!("openbutler-sandbox-{account}") {
+    let expected_name = if request.proxy {
+        proxy_name(account)
+    } else {
+        container_name(account)
+    };
+    if request.name != expected_name {
         return refuse("name does not match the account label");
+    }
+    match (request.proxy, request.image.as_deref()) {
+        (true, Some(PROXY_IMAGE)) => {}
+        (true, _) => {
+            return refuse("the proxy container runs only the pinned proxy image");
+        }
+        (false, None) => {}
+        (false, Some(_)) => {
+            return refuse("an agent container must not name an image");
+        }
     }
     for (key, _) in &request.labels {
         if !key.starts_with("openbutler.") {
@@ -337,9 +453,23 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
     // never derived from the request's own first mount — a
     // self-derived prefix would bless any `<x>/<account>/root`.
     let sandbox_root = crate::sandbox::lifecycle::account_tree(state_dir);
+    let (expected_target, expected_source) = if request.proxy {
+        (
+            PROXY_CONFIG_TARGET,
+            sandbox_root.join(account).join("proxy").join("3proxy.cfg"),
+        )
+    } else {
+        (WORKSPACE_TARGET, sandbox_root.join(account).join("root"))
+    };
+    if request.proxy && request.mounts.len() != 1 {
+        return refuse("the proxy container mounts only its configuration");
+    }
     for mount in &request.mounts {
-        if mount.target != WORKSPACE_TARGET {
-            return refuse("only the workspace target may be mounted");
+        if mount.target != expected_target {
+            return refuse("only the expected target may be mounted");
+        }
+        if request.proxy && !mount.readonly {
+            return refuse("the proxy configuration mounts read-only");
         }
         // The state check reads the resolved path when it exists:
         // a symlink/junction component in the source must not
@@ -358,21 +488,21 @@ pub fn validate_create(request: &CreateRequest, state_dir: &Path) -> Result<(), 
         if !lexical_inside(&mount.source, &sandbox_root) {
             return refuse("a mount source lies outside the sandbox prefix");
         }
-        let expected = sandbox_root.join(account).join("root");
-        if mount.source != expected {
+        if mount.source != expected_source {
             return refuse("a mount source is not this account's sandbox tree");
         }
     }
     match &request.network {
-        NetworkPolicy::Disabled => {}
-        // Fail closed until egress enforcement exists: an allowlist
-        // that validation accepts but the transport cannot enforce
-        // would silently run with unrestricted network while the
-        // spec claims a domain restriction.
-        NetworkPolicy::Allowlist(_) => {
-            return refuse(
-                "an allowlist network policy is not enforceable yet; network stays disabled",
-            );
+        CreateNetwork::Disabled => {
+            if request.proxy {
+                return refuse("the proxy container needs a network to proxy through");
+            }
+        }
+        CreateNetwork::Bridge => {}
+        CreateNetwork::Internal(network) => {
+            if *network != internal_network_name(account) {
+                return refuse("an internal network must be this account's own");
+            }
         }
     }
     Ok(())

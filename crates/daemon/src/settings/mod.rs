@@ -14,6 +14,7 @@ mod load;
 pub mod mcp;
 pub mod models;
 mod remember;
+pub mod sandbox;
 mod save;
 pub mod schema;
 pub mod setup;
