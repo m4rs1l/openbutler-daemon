@@ -335,34 +335,80 @@ fn remove(
 /// The account's definitions with env/header values resolved from
 /// the host's environment (definitions store names only; a missing
 /// variable is omitted with a log line, never an empty secret).
+///
+/// Stdio servers execute inside the account's agent-computer
+/// container — the sandbox is their boundary, so with the feature
+/// off they are skipped (logged), never spawned on the host. The
+/// wrap is argv-shaped here: the sidecar spawns `docker exec`
+/// instead of the server command, with resolved env baked into
+/// `-e` pairs (visible to the daemon's own user in the host process
+/// list — the same trust boundary as the daemon's environment) and
+/// the npm cache rooted on the account mount so downloads persist
+/// container recreations. HTTP-family servers are remote processes
+/// and pass through untouched.
 pub fn resolved_definitions(
     data_dir: &Path,
     account_id: &str,
 ) -> Result<Vec<openbutler_protocol::sidecar::McpServerDef>, String> {
     let servers = load_account_mcp(data_dir, account_id)?;
-    Ok(servers
-        .into_iter()
-        .map(|(id, server)| match server {
+    let container_home = crate::sandbox::lifecycle::agent_computer_on(data_dir);
+    let mut out = Vec::new();
+    for (id, server) in servers {
+        match server {
             McpServerState::Stdio {
                 command,
                 args,
                 env,
                 cwd,
-            } => openbutler_protocol::sidecar::McpServerDef {
-                id,
-                transport: "stdio".to_owned(),
-                command: Some(command),
-                args,
-                env: resolve_refs(&env),
-                cwd,
-                url: None,
-                headers: BTreeMap::new(),
-            },
+            } => {
+                if !container_home {
+                    eprintln!(
+                        "openbutlerd: MCP server {id} skipped: the agent computer is off (stdio servers run inside it)"
+                    );
+                    continue;
+                }
+                let mut resolved_env: Vec<(String, String)> =
+                    resolve_refs(&env).into_iter().collect();
+                if !resolved_env
+                    .iter()
+                    .any(|(name, _)| name == "npm_config_cache")
+                {
+                    resolved_env.push((
+                        "npm_config_cache".to_owned(),
+                        format!("{}/.npm", crate::sandbox::WORKSPACE_TARGET),
+                    ));
+                }
+                let mut wrapped: Vec<String> = vec![
+                    "exec".to_owned(),
+                    "-i".to_owned(),
+                    "-u".to_owned(),
+                    "openbutler".to_owned(),
+                ];
+                for (name, value) in &resolved_env {
+                    wrapped.push("-e".to_owned());
+                    wrapped.push(format!("{name}={value}"));
+                }
+                wrapped.push("-w".to_owned());
+                wrapped.push(translate_cwd(data_dir, account_id, cwd.as_deref()));
+                wrapped.push(crate::sandbox::container_name(account_id));
+                wrapped.push(command);
+                wrapped.extend(args);
+                out.push(openbutler_protocol::sidecar::McpServerDef {
+                    id,
+                    transport: "stdio".to_owned(),
+                    command: Some("docker".to_owned()),
+                    args: wrapped,
+                    env: BTreeMap::new(),
+                    cwd: None,
+                    url: None,
+                    headers: BTreeMap::new(),
+                });
+            }
             McpServerState::Http {
                 transport,
                 url,
                 headers,
-            } => openbutler_protocol::sidecar::McpServerDef {
+            } => out.push(openbutler_protocol::sidecar::McpServerDef {
                 id,
                 transport: transport.to_owned(),
                 command: None,
@@ -371,9 +417,31 @@ pub fn resolved_definitions(
                 cwd: None,
                 url: Some(url),
                 headers: resolve_refs(&headers),
-            },
-        })
-        .collect())
+            }),
+        }
+    }
+    Ok(out)
+}
+
+/// A definition's host working directory, translated onto the
+/// container mount: paths under the account tree keep their
+/// relative shape below the workspace target; anything else (or
+/// none) starts at the mount root.
+fn translate_cwd(data_dir: &Path, account_id: &str, cwd: Option<&str>) -> String {
+    let target = crate::sandbox::WORKSPACE_TARGET;
+    let Some(cwd) = cwd else {
+        return target.to_owned();
+    };
+    let tree = crate::sandbox::lifecycle::account_tree(data_dir).join(account_id);
+    let root = crate::sandbox::lifecycle::account_root(&tree);
+    match Path::new(cwd).strip_prefix(&root) {
+        Ok(relative) if relative.as_os_str().is_empty() => target.to_owned(),
+        Ok(relative) => format!(
+            "{target}/{}",
+            relative.display().to_string().replace('\\', "/")
+        ),
+        Err(_) => target.to_owned(),
+    }
 }
 
 fn resolve_refs(refs: &BTreeMap<String, String>) -> BTreeMap<String, String> {

@@ -307,8 +307,9 @@ async fn chat(
              data: [DONE]\n\n",
         ),
         "mcp_echo" => {
-            let requests = mock.bodies.lock().unwrap().len();
-            if requests == 1 {
+            let offered = body.contains("echo__echo");
+            let has_result = body.contains("echo:hello-mcp");
+            if offered && !has_result {
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     tool_call_chunk("echo__echo", "{\"text\":\"hello-mcp\"}"),
@@ -3321,7 +3322,7 @@ async fn a_turn_with_a_workspace_carries_the_tool_catalog() {
 /// beside the static catalog, and its result pairs into the next
 /// request like any other tool.
 #[tokio::test]
-async fn a_turn_discovers_and_calls_an_mcp_tool() {
+async fn a_turn_without_the_sandbox_offers_no_stdio_mcp_tools() {
     let root = temp_root("mcp-turn");
     let owner = "usr-MCP00001";
     let workspace = openbutler_daemon::WorkspaceStore::new(&root)
@@ -3379,26 +3380,15 @@ async fn a_turn_discovers_and_calls_an_mcp_tool() {
         .expect("turn");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
 
+    // No agentSandbox setting in this root: stdio definitions are
+    // skipped (their home is the account container), so the model
+    // never sees the tool and the turn completes without it.
     let bodies = mock.bodies.lock().unwrap();
-    assert!(bodies.len() >= 2, "the tool result rode a second request");
+    assert_eq!(bodies.len(), 1, "one plain final answer, no tool step");
     assert!(
-        bodies[0].contains("echo__echo"),
-        "the discovered tool was offered to the model: {}",
+        !bodies[0].contains("echo__echo"),
+        "no stdio MCP tool was offered: {}",
         bodies[0]
-    );
-    assert!(
-        bodies[1].contains("echo:hello-mcp"),
-        "the MCP result paired into the next request: {}",
-        bodies[1]
-    );
-
-    let record = saved(&root);
-    assert!(
-        record.entries.iter().any(|entry| matches!(
-            entry,
-            SessionEntry::Tool { tool: Some(name), .. } if name == "echo__echo"
-        )),
-        "the settled tool row names the MCP tool"
     );
     let _ = std::fs::remove_dir_all(&root);
 }

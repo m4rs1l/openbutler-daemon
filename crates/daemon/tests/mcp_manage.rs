@@ -482,3 +482,77 @@ fn a_capability_holder_manages_its_own_set_remotely() {
     assert_eq!(texts(result), vec!["Removed MCP server acme.".to_owned()]);
     assert!(load_account_mcp(&dir, &alice).expect("load").is_empty());
 }
+
+fn write_sandbox_setting(dir: &Path, on: bool) {
+    std::fs::write(
+        dir.join("settings.yaml"),
+        format!("daemon:\n  agentSandbox: {}\n", on),
+    )
+    .expect("settings");
+}
+
+#[test]
+fn stdio_definitions_wrap_docker_exec_when_the_sandbox_is_on() {
+    let dir = temp_data_dir("mcp-wrap");
+    let alice = seed_admin(&dir, "alice");
+    ok(
+        &dir,
+        "w1",
+        json!({ "command": "add", "account": "alice", "serverId": "acme", "server": { "transport": "stdio", "command": "npx", "args": ["-y", "server"], "env": { "MY_PATH": "PATH" } } }),
+    );
+    write_sandbox_setting(&dir, true);
+
+    let defs =
+        openbutler_daemon::settings::mcp::resolved_definitions(&dir, &alice).expect("resolved");
+    assert_eq!(defs.len(), 1);
+    let def = &defs[0];
+    assert_eq!(def.command.as_deref(), Some("docker"));
+    assert_eq!(def.args[0], "exec");
+    assert!(def.args.contains(&"-i".to_owned()));
+    assert!(
+        def.args.contains(&"openbutler".to_owned()),
+        "{:?}",
+        def.args
+    );
+    assert!(
+        def.args.iter().any(|arg| arg.starts_with("MY_PATH=")),
+        "resolved env rides -e pairs: {:?}",
+        def.args
+    );
+    assert!(
+        def.args
+            .iter()
+            .any(|arg| arg.starts_with("npm_config_cache=/home/openbutler/.npm")),
+        "the npm cache sits on the mount: {:?}",
+        def.args
+    );
+    assert!(
+        def.args
+            .iter()
+            .any(|arg| arg.contains("openbutler-sandbox")),
+        "the account container is named: {:?}",
+        def.args
+    );
+    assert_eq!(
+        def.args.last().expect("server"),
+        "server",
+        "original args tail"
+    );
+    assert!(def.env.is_empty(), "values never also ride the env map");
+}
+
+#[test]
+fn stdio_definitions_drop_when_the_sandbox_is_off() {
+    let dir = temp_data_dir("mcp-nosandbox");
+    let alice = seed_admin(&dir, "alice");
+    ok(
+        &dir,
+        "w2",
+        json!({ "command": "add", "account": "alice", "serverId": "acme", "server": stdio_server() }),
+    );
+    // No agentSandbox setting: the feature is off, so the stdio
+    // definition resolves to nothing instead of a host spawn.
+    let defs =
+        openbutler_daemon::settings::mcp::resolved_definitions(&dir, &alice).expect("resolved");
+    assert!(defs.is_empty(), "no host fallback: {defs:?}");
+}
