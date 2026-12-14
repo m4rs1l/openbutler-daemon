@@ -15,6 +15,7 @@ pub mod config;
 pub mod default_model;
 pub mod dispatch;
 pub mod executor;
+pub(crate) mod http_fetch;
 pub mod id;
 pub mod keys;
 pub mod ledger;

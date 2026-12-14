@@ -24,28 +24,18 @@ impl Transport for HttpTransport {
                 .timeout(Duration::from_millis(FETCH_TIMEOUT_MS))
                 .build()
                 .map_err(|error| format!("cannot build the HTTP client: {error}"))?;
-            let mut response = client
-                .get(url)
-                .send()
+            crate::http_fetch::get_bounded(&client, url, MAX_CATALOG_BYTES, None)
                 .await
-                .map_err(|error| error.to_string())?;
-            let status = response.status();
-            if !status.is_success() {
-                return Err(format!("models.dev returned HTTP {}", status.as_u16()));
-            }
-            if let Some(length) = response.content_length()
-                && length > MAX_CATALOG_BYTES
-            {
-                return Err(exceeded_limit_sentence());
-            }
-            let mut body: Vec<u8> = Vec::new();
-            while let Some(chunk) = response.chunk().await.map_err(|error| error.to_string())? {
-                if body.len() as u64 + chunk.len() as u64 > MAX_CATALOG_BYTES {
-                    return Err(exceeded_limit_sentence());
-                }
-                body.extend_from_slice(&chunk);
-            }
-            Ok(body)
+                .map_err(|error| match error {
+                    crate::http_fetch::FetchError::HttpStatus(status) => {
+                        format!("models.dev returned HTTP {status}")
+                    }
+                    crate::http_fetch::FetchError::DeclaredTooLarge { .. }
+                    | crate::http_fetch::FetchError::BodyTooLarge { .. } => {
+                        exceeded_limit_sentence()
+                    }
+                    crate::http_fetch::FetchError::Transport(message) => message,
+                })
         })
     }
 }
