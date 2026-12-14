@@ -1,4 +1,56 @@
+use std::sync::Mutex;
+
 use super::*;
+
+/// How many framed connections the doors admit at once; beyond it a
+/// new socket is refused without a permit.
+const MAX_CONNECTIONS: usize = 256;
+/// How many HTTP actions run at once; beyond it the door answers busy.
+const MAX_HTTP_ACTIONS: usize = 64;
+
+/// The connection supervision set: the tracked connection tasks, the
+/// admission permits for both doors, and the HTTP listener task.
+/// Grouped so `Host` carries one field for connection lifecycle
+/// instead of four loose ones.
+pub(super) struct ConnectionSet {
+    pub(super) tasks: Mutex<JoinSet<()>>,
+    pub(super) slots: Arc<Semaphore>,
+    pub(super) http_slots: Arc<Semaphore>,
+    pub(super) http_task: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl ConnectionSet {
+    pub(super) fn new() -> Self {
+        Self {
+            tasks: Mutex::new(JoinSet::new()),
+            slots: Arc::new(Semaphore::new(MAX_CONNECTIONS)),
+            http_slots: Arc::new(Semaphore::new(MAX_HTTP_ACTIONS)),
+            http_task: Mutex::new(None),
+        }
+    }
+}
+
+/// The host's pace state: schedule stop generations (the source's
+/// `stopGenerations` — `session.stop` bumps, the pump captures before
+/// each firing and refuses a turn whose generation moved) and the
+/// per-account session rate buckets (one shared bucket per account
+/// across every connection and login it opens, so neither
+/// reconnecting nor re-signing-in resets a per-connection limit).
+/// Map touches only, never an await.
+pub(super) struct PaceState {
+    pub(super) stop_generations: Mutex<std::collections::HashMap<String, u32>>,
+    pub(super) session_rate:
+        Mutex<std::collections::HashMap<String, crate::dispatch::rate::RateGate>>,
+}
+
+impl PaceState {
+    pub(super) fn new() -> Self {
+        Self {
+            stop_generations: Mutex::new(std::collections::HashMap::new()),
+            session_rate: Mutex::new(std::collections::HashMap::new()),
+        }
+    }
+}
 
 impl Host {
     /// Auto-review's verdict cache (one per process).
@@ -16,6 +68,7 @@ impl Host {
             format!("user:{}", state.user())
         };
         let mut map = self
+            .paces
             .session_rate
             .lock()
             .unwrap_or_else(|error| error.into_inner());
@@ -26,18 +79,21 @@ impl Host {
     }
 
     pub(crate) fn try_acquire_connection(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.connection_slots).try_acquire_owned().ok()
+        Arc::clone(&self.connections.slots).try_acquire_owned().ok()
     }
 
     pub(crate) fn try_acquire_http_action(&self) -> Option<OwnedSemaphorePermit> {
-        Arc::clone(&self.http_slots).try_acquire_owned().ok()
+        Arc::clone(&self.connections.http_slots)
+            .try_acquire_owned()
+            .ok()
     }
 
     pub(crate) fn spawn_connection<F>(&self, future: F)
     where
         F: std::future::Future<Output = ()> + Send + 'static,
     {
-        self.connection_tasks
+        self.connections
+            .tasks
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .spawn(future);
@@ -45,6 +101,7 @@ impl Host {
 
     pub(crate) fn track_http_task(&self, task: JoinHandle<()>) {
         *self
+            .connections
             .http_task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(task);
@@ -53,7 +110,8 @@ impl Host {
     pub async fn drain_connections(&self, timeout: Duration) {
         let mut tasks = std::mem::take(
             &mut *self
-                .connection_tasks
+                .connections
+                .tasks
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner()),
         );
@@ -69,6 +127,7 @@ impl Host {
 
     pub async fn drain_http(&self, timeout: Duration) {
         let task = self
+            .connections
             .http_task
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

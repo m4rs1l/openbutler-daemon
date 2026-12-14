@@ -83,10 +83,9 @@ pub struct Host {
     /// spawn the schedule pump with an owned `Arc<Host>` — spawned
     /// tasks need `'static`, and dispatch only ever holds `&Host`.
     self_ref: std::sync::OnceLock<std::sync::Weak<Host>>,
-    /// Stop counters per lane key (the source's `stopGenerations`):
-    /// `session.stop` bumps, the pump captures before each firing and
-    /// refuses a turn whose generation moved. Map touch, never an await.
-    stop_generations: std::sync::Mutex<std::collections::HashMap<String, u32>>,
+    /// The pace state: schedule stop generations and the per-account
+    /// session rate buckets (`lifecycle::PaceState`).
+    paces: lifecycle::PaceState,
     /// The models.dev catalog, set once at boot: usage pricing reads it
     /// (`catalog-estimate`) and later slices serve the pickers from it.
     /// Optional so tests that do not exercise catalog behavior stay
@@ -100,10 +99,9 @@ pub struct Host {
     /// restart/stop broadcast). Registered by the server per connection;
     /// the requester is always skipped by pointer identity.
     clients: crate::dispatch::clients::Clients,
-    connection_tasks: std::sync::Mutex<JoinSet<()>>,
-    connection_slots: Arc<Semaphore>,
-    http_slots: Arc<Semaphore>,
-    http_task: std::sync::Mutex<Option<JoinHandle<()>>>,
+    /// The connection supervision set (tasks, permits, HTTP task):
+    /// one grouped field instead of four loose ones (`lifecycle`).
+    connections: lifecycle::ConnectionSet,
     /// Auto-review's short memory: an identical call is reviewed once.
     review_cache: std::sync::Arc<crate::auto_review::cache::Cache>,
     /// The action counters every dispatcher answer is recorded in, and
@@ -113,11 +111,6 @@ pub struct Host {
     /// The host-wide logger, set once at boot. Before that the host
     /// answers with a discarding logger, so no caller ever branches.
     logger: std::sync::OnceLock<crate::logging::Logger>,
-    /// The session-wide pace: one shared bucket per account across
-    /// every connection and login it opens (rate.rs), so neither
-    /// reconnecting nor re-signing-in resets a per-connection limit.
-    session_rate:
-        std::sync::Mutex<std::collections::HashMap<String, crate::dispatch::rate::RateGate>>,
 }
 
 impl Host {
@@ -141,18 +134,14 @@ impl Host {
             model_picks: std::sync::Mutex::new(std::collections::HashMap::new()),
             scheduler: RwLock::new(None),
             self_ref: std::sync::OnceLock::new(),
-            stop_generations: std::sync::Mutex::new(std::collections::HashMap::new()),
+            paces: lifecycle::PaceState::new(),
             catalog: std::sync::OnceLock::new(),
             catalog_warm: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             clients: crate::dispatch::clients::Clients::new(),
-            connection_tasks: std::sync::Mutex::new(JoinSet::new()),
-            connection_slots: Arc::new(Semaphore::new(256)),
-            http_slots: Arc::new(Semaphore::new(64)),
-            http_task: std::sync::Mutex::new(None),
+            connections: lifecycle::ConnectionSet::new(),
             review_cache: std::sync::Arc::new(crate::auto_review::cache::Cache::new()),
             metrics: crate::metrics::Registry::default(),
             logger: std::sync::OnceLock::new(),
-            session_rate: std::sync::Mutex::new(std::collections::HashMap::new()),
         }
     }
 
@@ -300,6 +289,7 @@ impl Host {
     /// captured before it refuses to run.
     pub fn bump_stop_generation(&self, lane_key: &str) {
         let mut map = self
+            .paces
             .stop_generations
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -308,7 +298,8 @@ impl Host {
 
     /// The current generation counter for a lane (missing = 0).
     pub fn stop_generation(&self, lane_key: &str) -> u32 {
-        self.stop_generations
+        self.paces
+            .stop_generations
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(lane_key)
