@@ -91,7 +91,9 @@ pub(crate) fn event_id(event: &SidecarEvent) -> Option<&str> {
         }
         // Relay traffic carries no call id: route_event handles it
         // before request-id matching.
-        SidecarEvent::HostData { .. } | SidecarEvent::HostClose { .. } => None,
+        SidecarEvent::HostData { .. }
+        | SidecarEvent::HostClose { .. }
+        | SidecarEvent::McpProgress { .. } => None,
     }
 }
 
@@ -117,6 +119,39 @@ impl SidecarDoor {
             }
             SidecarEvent::HostClose { session_id } => {
                 crate::executor::relay::hub().route_from_sidecar_close(session_id);
+                return;
+            }
+            // MCP progress is call-scoped chatter: it goes to the
+            // sink registered for that call (if any) as a live line
+            // and never touches the waiter — only mcp-result ends
+            // the call.
+            SidecarEvent::McpProgress {
+                request_id,
+                progress,
+                total,
+                message,
+            } => {
+                let sink = self
+                    .inner
+                    .mcp_progress_sinks
+                    .lock()
+                    .await
+                    .get(request_id)
+                    .cloned();
+                if let Some(sink) = sink {
+                    let line = match message
+                        .as_deref()
+                        .map(str::trim)
+                        .filter(|text| !text.is_empty())
+                    {
+                        Some(text) => text.to_owned(),
+                        None => match total.filter(|value| *value > 0.0) {
+                            Some(total) => format!("{progress}/{total}"),
+                            None => format!("{progress}"),
+                        },
+                    };
+                    sink.on_output(&format!("{line}\n"));
+                }
                 return;
             }
             _ => {}

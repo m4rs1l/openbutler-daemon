@@ -144,6 +144,7 @@ pub fn execute_mcp(context: &ToolCallContext) -> ToolFuture {
     };
     let arguments = context.input.clone();
     let timeout = std::time::Duration::from_secs(context.timeout_seconds.max(1));
+    let progress_sink = context.output_sink.clone();
     Box::pin(async move {
         match mcp
             .door
@@ -154,6 +155,7 @@ pub fn execute_mcp(context: &ToolCallContext) -> ToolFuture {
                 &mcp.tool_name,
                 arguments,
                 timeout,
+                progress_sink,
             )
             .await
         {

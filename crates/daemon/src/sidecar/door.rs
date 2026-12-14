@@ -57,6 +57,10 @@ pub(crate) struct DoorInner {
     /// admission lane.
     pub(crate) mcp_pending:
         Mutex<HashMap<String, tokio::sync::oneshot::Sender<Result<SidecarEvent, DoorError>>>>,
+    /// MCP request id -> the live-output sink that call's progress
+    /// lines go to. Registered only while the call runs; progress
+    /// for an unregistered id is dropped by the router.
+    pub(crate) mcp_progress_sinks: Mutex<HashMap<String, Arc<dyn crate::tool_call::OutputSink>>>,
     pub(crate) mcp_seq: AtomicU64,
     pub(crate) inflight: AtomicUsize,
     pub(crate) background_inflight: AtomicUsize,
@@ -133,6 +137,7 @@ impl SidecarDoor {
             exit_recorded: AtomicBool::new(false),
             routes: Mutex::new(HashMap::new()),
             mcp_pending: Mutex::new(HashMap::new()),
+            mcp_progress_sinks: Mutex::new(HashMap::new()),
             mcp_seq: AtomicU64::new(0),
             inflight: AtomicUsize::new(0),
             background_inflight: AtomicUsize::new(0),
@@ -505,6 +510,10 @@ impl SidecarDoor {
 
     /// Invoke one MCP tool through the sidecar pool. The caller has
     /// already gated the call; this is transport only.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "one transport call: account, definitions, target, arguments, timeout and the progress sink"
+    )]
     pub async fn mcp_call(
         &self,
         account_key: &str,
@@ -513,6 +522,7 @@ impl SidecarDoor {
         tool: &str,
         arguments: serde_json::Value,
         timeout: Duration,
+        progress_sink: Option<Arc<dyn crate::tool_call::OutputSink>>,
     ) -> Result<serde_json::Value, DoorError> {
         let request_id = self.next_mcp_request_id();
         let command = SidecarCommand::McpCall {
@@ -524,10 +534,24 @@ impl SidecarDoor {
             arguments,
             timeout_ms: Some(timeout.as_millis() as u64),
         };
-        match self
+        if let Some(sink) = &progress_sink {
+            self.inner
+                .mcp_progress_sinks
+                .lock()
+                .await
+                .insert(request_id.clone(), Arc::clone(sink));
+        }
+        let answer = self
             .mcp_request(command, &request_id, timeout + Duration::from_secs(5))
-            .await?
-        {
+            .await;
+        if progress_sink.is_some() {
+            self.inner
+                .mcp_progress_sinks
+                .lock()
+                .await
+                .remove(&request_id);
+        }
+        match answer? {
             SidecarEvent::McpResult { result, .. } => Ok(result),
             _ => Err(DoorError::ProtocolViolation(
                 "unexpected sidecar answer to mcp.call".to_owned(),

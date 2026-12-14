@@ -567,6 +567,7 @@ async fn mcp_list_and_call_round_trip_through_the_door() {
             "echo",
             serde_json::json!({ "text": "hi" }),
             Duration::from_secs(5),
+            None,
         )
         .await
         .expect("mcp call");
@@ -574,6 +575,90 @@ async fn mcp_list_and_call_round_trip_through_the_door() {
         result.to_string().contains("echo:hi"),
         "the fixture echo came back: {result}"
     );
+
+    door.shutdown().await;
+}
+
+/// A recording sink for progress assertions.
+#[derive(Debug, Default)]
+struct RecordingSink {
+    lines: std::sync::Mutex<Vec<String>>,
+}
+
+impl openbutler_daemon::tool_call::OutputSink for RecordingSink {
+    fn on_output(&self, text: &str) {
+        self.lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push(text.to_owned());
+    }
+}
+
+/// MCP progress notifications land in the call's live-output sink
+/// *while the call is still running*, formatted as lines, and never
+/// complete the waiter early: the result still arrives afterwards.
+#[tokio::test]
+async fn mcp_progress_reaches_the_sink_before_the_result() {
+    let (door, _) = spawn("ok").await.expect("healthy handshake");
+    let servers = vec![openbutler_protocol::sidecar::McpServerDef {
+        id: "echo".to_owned(),
+        transport: "stdio".to_owned(),
+        command: Some("node".to_owned()),
+        args: Vec::new(),
+        env: Default::default(),
+        cwd: None,
+        url: None,
+        headers: Default::default(),
+        oauth: false,
+        relay_session_id: None,
+    }];
+    let sink = std::sync::Arc::new(RecordingSink::default());
+    let call_door = door.clone();
+    let call_servers = servers.clone();
+    let call_sink: std::sync::Arc<dyn openbutler_daemon::tool_call::OutputSink> = sink.clone();
+    let pending = tokio::spawn(async move {
+        call_door
+            .mcp_call(
+                "usr-1",
+                call_servers,
+                "echo",
+                "echo",
+                serde_json::json!({ "text": "progress please" }),
+                Duration::from_secs(5),
+                Some(call_sink),
+            )
+            .await
+    });
+    // Halfway through the fake's 300 ms delay the first progress line
+    // must already be in the sink even though no result exists yet.
+    tokio::time::sleep(Duration::from_millis(150)).await;
+    {
+        let lines = sink
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            *lines,
+            vec!["working\n".to_owned()],
+            "first progress line arrived while the call was still running: {lines:?}"
+        );
+    }
+    let result = pending.await.expect("call task").expect("mcp call");
+    assert!(
+        result.to_string().contains("echo:progress please"),
+        "the result still completes the call: {result}"
+    );
+    {
+        let lines = sink
+            .lines
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(
+            *lines,
+            vec!["working\n".to_owned(), "2/2\n".to_owned()],
+            "the message-less notification formatted as progress/total"
+        );
+    }
 
     door.shutdown().await;
 }
