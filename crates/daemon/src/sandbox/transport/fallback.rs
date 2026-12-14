@@ -23,6 +23,42 @@ impl SandboxTransport for DockerTransport {
                     // A fresh install has no images: the create carries
                     // its own pull (the engine caches it afterwards).
                     Self::pull_image(docker).await?;
+                    // Image drift: a box built from an older image is
+                    // recreated from this same request (the account
+                    // mount survives; only its running processes end),
+                    // instead of being reused forever. Unknown ids on
+                    // either side keep the reuse path below.
+                    let existing = docker
+                        .inspect_container(
+                            request.name.as_str(),
+                            None::<bollard::query_parameters::InspectContainerOptions>,
+                        )
+                        .await
+                        .ok();
+                    if let Some(existing) = existing {
+                        let desired = docker
+                            .inspect_image(
+                                Self::IMAGE,
+                                None::<bollard::query_parameters::InspectImageOptions>,
+                            )
+                            .await
+                            .ok()
+                            .and_then(|image| image.id);
+                        if Self::image_drift(existing.image.as_deref(), desired.as_deref()) {
+                            docker
+                                .remove_container(
+                                    request.name.as_str(),
+                                    Some(
+                                        bollard::query_parameters::RemoveContainerOptionsBuilder::default()
+                                            .force(true)
+                                            .build(),
+                                    ),
+                                )
+                                .await?;
+                        } else {
+                            return Ok(());
+                        }
+                    }
                     match docker.create_container(Some(options), config).await {
                         Ok(_) => Ok(()),
                         // Idempotent create: the account's container

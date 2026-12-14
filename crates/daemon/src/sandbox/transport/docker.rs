@@ -174,10 +174,21 @@ impl DockerTransport {
             .collect()
     }
 
-    /// The image every account's container runs: pulled on the first
-    /// create (a fresh install has no images) and cached by the
-    /// engine afterwards.
-    const IMAGE: &str = "debian:stable-slim";
+    /// The image every account's container runs: the official Node
+    /// slim image pinned by digest (MCP stdio servers run npx/node
+    /// inside the box; the digest freezes the exact image until a
+    /// deliberate bump). Pulled on the first create (a fresh install
+    /// has no images) and cached by the engine afterwards.
+    pub(super) const IMAGE: &str = "node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8";
+
+    /// Whether an existing container's image drifted from the wanted
+    /// one: both ids known and different means recreate (the account
+    /// mount survives; only the running processes end). Unknown on
+    /// either side keeps the reuse path — a failed inspect must not
+    /// churn a working box.
+    pub(super) fn image_drift(existing: Option<&str>, desired: Option<&str>) -> bool {
+        matches!((existing, desired), (Some(have), Some(want)) if have != want)
+    }
 
     /// The account's identity inside its own computer: the user every
     /// agent command runs as, and the hostname the agent reports
@@ -296,5 +307,25 @@ impl DockerTransport {
                 .clone()
                 .unwrap_or_else(|| UNAVAILABLE_TEXT.to_owned())),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::DockerTransport;
+
+    #[test]
+    fn image_drift_only_when_both_ids_are_known_and_different() {
+        assert!(DockerTransport::image_drift(
+            Some("sha256:old"),
+            Some("sha256:new")
+        ));
+        assert!(!DockerTransport::image_drift(
+            Some("sha256:same"),
+            Some("sha256:same")
+        ));
+        assert!(!DockerTransport::image_drift(None, Some("sha256:new")));
+        assert!(!DockerTransport::image_drift(Some("sha256:old"), None));
+        assert!(!DockerTransport::image_drift(None, None));
     }
 }
