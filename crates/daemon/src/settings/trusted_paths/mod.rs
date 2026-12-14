@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use openbutler_protocol::DaemonRequest;
 
-use crate::dispatch::Host;
+use crate::settings::SettingsReloader;
 use openbutler_protocol::payloads::Payload;
 
 /// The payload half: `paths` must be a list of non-empty absolute
@@ -22,13 +22,18 @@ pub fn parse_paths(payload: &serde_json::Map<String, Value>) -> Result<Vec<Strin
 
 /// Writes the list (`paths: [...]` or `paths: null` to clear). Entries
 /// must be non-empty strings; the shape refusal names the field.
-pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+pub fn handle(
+    host: &dyn SettingsReloader,
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<Value, String> {
     let paths = parse_paths(&request.payload)?;
 
-    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    loaded.store.trusted_paths = if paths.is_empty() { None } else { Some(paths) };
-    crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())?;
-    Ok(json!({ "trustedPaths": loaded.store.trusted_paths }))
+    crate::settings::transact_settings(data_dir, host, |loaded| {
+        loaded.store.trusted_paths = if paths.is_empty() { None } else { Some(paths) };
+        Ok((
+            json!({ "trustedPaths": loaded.store.trusted_paths.clone() }),
+            true,
+        ))
+    })
 }

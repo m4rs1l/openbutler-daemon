@@ -13,17 +13,19 @@ use std::path::Path;
 use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
 
-use crate::dispatch::Host;
+use crate::settings::SettingsReloader;
 
 /// Saves `updateEnabled` and answers the stored value.
-pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+pub fn handle(
+    host: &dyn SettingsReloader,
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<Value, String> {
     let payload: openbutler_protocol::payloads::identity::SetUpdatePayload =
         request.parse().map_err(|error| error.to_string())?;
     let enabled = payload.enabled;
-    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    loaded.store.update_enabled = Some(enabled);
-    crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())?;
-    Ok(json!({ "enabled": enabled }))
+    crate::settings::transact_settings(data_dir, host, |loaded| {
+        loaded.store.update_enabled = Some(enabled);
+        Ok((json!({ "enabled": enabled }), true))
+    })
 }

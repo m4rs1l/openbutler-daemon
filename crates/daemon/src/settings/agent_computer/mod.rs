@@ -15,17 +15,16 @@ use openbutler_protocol::DaemonRequest;
 use openbutler_protocol::payloads::identity::{AgentComputerOp, SetAgentComputerPayload};
 use serde_json::{Value, json};
 
-use crate::dispatch::Host;
 use crate::sandbox::lifecycle;
+use crate::settings::SettingsReloader;
 
-fn persist(host: &Host, data_dir: &Path, value: bool) -> Result<(), String> {
-    let mut loaded = crate::settings::load_settings(data_dir).map_err(|error| error.to_string())?;
-    let mut daemon = loaded.store.daemon.clone().unwrap_or_default();
-    daemon.agent_sandbox = Some(value);
-    loaded.store.daemon = Some(daemon);
-    crate::settings::save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())
+fn persist(host: &dyn SettingsReloader, data_dir: &Path, value: bool) -> Result<(), String> {
+    crate::settings::transact_settings(data_dir, host, |loaded| {
+        let mut daemon = loaded.store.daemon.clone().unwrap_or_default();
+        daemon.agent_sandbox = Some(value);
+        loaded.store.daemon = Some(daemon);
+        Ok(((), true))
+    })
 }
 
 fn run_all<F>(data_dir: &Path, operation: F) -> Result<Vec<Value>, String>
@@ -63,7 +62,11 @@ fn answer(state: &str, done: &str, results: Vec<Value>) -> Value {
 
 /// Applies one feature operation and answers the resulting state with
 /// the per-account outcomes.
-pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+pub fn handle(
+    host: &dyn SettingsReloader,
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<Value, String> {
     let payload: SetAgentComputerPayload = request.parse().map_err(|error| error.to_string())?;
     match payload.op {
         AgentComputerOp::Enable => {

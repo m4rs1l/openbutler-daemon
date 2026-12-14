@@ -36,7 +36,7 @@ pub fn program_name() -> String {
 }
 use crate::agent::TurnExecutor;
 use crate::auth::SignInGate;
-use crate::settings::{LoadedSettings, SettingsError, load_settings};
+use crate::settings::{LoadedSettings, SettingsError, SettingsReloader, load_settings};
 
 /// The test seam's shape: a replacement spawner takes the path of the
 /// program to relaunch.
@@ -845,6 +845,14 @@ impl Host {
 impl Default for Host {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// The settings layer's reload seam: the composition root is the one
+/// place that knows how a saved pair refreshes the live copy.
+impl SettingsReloader for Host {
+    fn reload_settings(&self, data_dir: &Path) -> Result<(), String> {
+        Host::reload_settings(self, data_dir).map_err(|error| error.to_string())
     }
 }
 

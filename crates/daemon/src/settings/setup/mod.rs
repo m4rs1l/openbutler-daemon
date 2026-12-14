@@ -14,8 +14,7 @@ use openbutler_protocol::DaemonRequest;
 use serde_json::{Value, json};
 
 use super::schema::ProviderState;
-use super::{ProviderSecrets, load_secrets, load_settings, save_settings_with_secrets};
-use crate::dispatch::Host;
+use super::{ProviderSecrets, SettingsReloader};
 
 /// One setup payload parsed into what the caller sent. `review` and
 /// `handle` share this parse, so the screen can never show a set the save
@@ -64,7 +63,11 @@ fn review_lines(entries: &[SetupEntry]) -> Vec<Value> {
 }
 
 /// Applies a setup payload and saves both documents atomically.
-pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<Value, String> {
+pub fn handle(
+    host: &dyn SettingsReloader,
+    data_dir: &Path,
+    request: &DaemonRequest,
+) -> Result<Value, String> {
     let SetupPayload {
         entries,
         remove_providers,
@@ -75,103 +78,100 @@ pub fn handle(host: &Host, data_dir: &Path, request: &DaemonRequest) -> Result<V
         return Err("settings.setup providers must be an array of at most 32 entries.".to_owned());
     }
 
-    let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
-    let mut secrets = load_secrets(data_dir).map_err(|error| error.to_string())?;
+    crate::settings::transact_settings_with_secrets(data_dir, host, |loaded, secrets| {
+        // Removals land first: a provider named in both lists ends the
+        // call present (the upsert below re-creates it), never silently
+        // half-deleted. Store slots die descending, like `keys.remove`:
+        // the file-backend Vec shifts under a forward delete.
+        for id in &remove_providers {
+            if let Some(state) = loaded.store.providers.remove(id) {
+                let mut backend = crate::keys::backend(data_dir);
+                for slot in state.key_slots.iter().rev() {
+                    backend
+                        .delete(&crate::keys::account::provider_key(id, *slot))
+                        .map_err(|error| error.to_string())?;
+                }
+            }
+            secrets.providers.remove(id);
+            loaded.store.provider_order.retain(|held| held != id);
+        }
 
-    // Removals land first: a provider named in both lists ends the
-    // call present (the upsert below re-creates it), never silently
-    // half-deleted. Store slots die descending, like `keys.remove`:
-    // the file-backend Vec shifts under a forward delete.
-    for id in &remove_providers {
-        if let Some(state) = loaded.store.providers.remove(id) {
-            let mut backend = crate::keys::backend(data_dir);
-            for slot in state.key_slots.iter().rev() {
-                backend
-                    .delete(&crate::keys::account::provider_key(id, *slot))
-                    .map_err(|error| error.to_string())?;
+        for entry in &entries {
+            // `withProviderFields` (settings.ts L298): enabled defaults true
+            // and survives, keys are replaced, every other field comes from
+            // the incoming patch when present and from the previous provider
+            // otherwise.
+            let mut provider =
+                loaded
+                    .store
+                    .providers
+                    .get(&entry.id)
+                    .cloned()
+                    .unwrap_or(ProviderState {
+                        enabled: true,
+                        keys: Vec::new(),
+                        key_slots: Vec::new(),
+                        models: None,
+                        url: None,
+                        npm: None,
+                        options: None,
+                        routing: None,
+                        model_routing: None,
+                        payload: None,
+                        model_specs: None,
+                    });
+            // An empty key list leaves credentials untouched: a
+            // keyless upsert (endpoint-only entry) must never wipe the
+            // keys an existing provider already holds.
+            if !entry.keys.is_empty() {
+                provider.keys.clone_from(&entry.keys);
+            }
+            if let Some(url) = &entry.url {
+                provider.url = Some(url.clone());
+            }
+            if let Some(npm) = &entry.npm {
+                provider.npm = Some(npm.clone());
+            }
+            if !entry.keys.is_empty() {
+                secrets.providers.insert(
+                    entry.id.clone(),
+                    ProviderSecrets {
+                        keys: entry.keys.clone(),
+                    },
+                );
+            }
+            loaded.store.providers.insert(entry.id.clone(), provider);
+            if !loaded.store.provider_order.contains(&entry.id) {
+                loaded.store.provider_order.push(entry.id.clone());
             }
         }
-        secrets.providers.remove(id);
-        loaded.store.provider_order.retain(|held| held != id);
-    }
-
-    for entry in &entries {
-        // `withProviderFields` (settings.ts L298): enabled defaults true
-        // and survives, keys are replaced, every other field comes from
-        // the incoming patch when present and from the previous provider
-        // otherwise.
-        let mut provider =
-            loaded
-                .store
-                .providers
-                .get(&entry.id)
-                .cloned()
-                .unwrap_or(ProviderState {
-                    enabled: true,
-                    keys: Vec::new(),
-                    key_slots: Vec::new(),
-                    models: None,
-                    url: None,
-                    npm: None,
-                    options: None,
-                    routing: None,
-                    model_routing: None,
-                    payload: None,
-                    model_specs: None,
-                });
-        // An empty key list leaves credentials untouched: a
-        // keyless upsert (endpoint-only entry) must never wipe the
-        // keys an existing provider already holds.
-        if !entry.keys.is_empty() {
-            provider.keys.clone_from(&entry.keys);
+        // The sentence is composed here: clients render the host's own
+        // words for what the save did, never recompose them.
+        let mut sentences: Vec<String> = Vec::new();
+        if !remove_providers.is_empty() {
+            sentences.push(format!(
+                "Removed provider{} {}.",
+                if remove_providers.len() > 1 { "s" } else { "" },
+                remove_providers.join(", ")
+            ));
         }
-        if let Some(url) = &entry.url {
-            provider.url = Some(url.clone());
+        if !entries.is_empty() {
+            let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
+            sentences.push(format!(
+                "Configured provider{} {}.",
+                if ids.len() > 1 { "s" } else { "" },
+                ids.join(", ")
+            ));
         }
-        if let Some(npm) = &entry.npm {
-            provider.npm = Some(npm.clone());
-        }
-        if !entry.keys.is_empty() {
-            secrets.providers.insert(
-                entry.id.clone(),
-                ProviderSecrets {
-                    keys: entry.keys.clone(),
-                },
-            );
-        }
-        loaded.store.providers.insert(entry.id.clone(), provider);
-        if !loaded.store.provider_order.contains(&entry.id) {
-            loaded.store.provider_order.push(entry.id.clone());
-        }
-    }
-    save_settings_with_secrets(data_dir, &mut loaded, &secrets)
-        .map_err(|error| error.to_string())?;
-    host.reload_settings(data_dir)
-        .map_err(|error| error.to_string())?;
-
-    // The sentence is composed here: clients render the host's own
-    // words for what the save did, never recompose them.
-    let mut sentences: Vec<String> = Vec::new();
-    if !remove_providers.is_empty() {
-        sentences.push(format!(
-            "Removed provider{} {}.",
-            if remove_providers.len() > 1 { "s" } else { "" },
-            remove_providers.join(", ")
-        ));
-    }
-    if !entries.is_empty() {
-        let ids: Vec<&str> = entries.iter().map(|entry| entry.id.as_str()).collect();
-        sentences.push(format!(
-            "Configured provider{} {}.",
-            if ids.len() > 1 { "s" } else { "" },
-            ids.join(", ")
-        ));
-    }
-    Ok(json!({
-        "sentence": sentences.join(" "),
-        "settingsFile": data_dir.join("settings.yaml").display().to_string(),
-        "configFile": super::config_path(data_dir).display().to_string(),
-    }))
+        Ok((
+            json!({
+                "sentence": sentences.join(" "),
+                "settingsFile": data_dir.join("settings.yaml").display().to_string(),
+                "configFile": super::config_path(data_dir).display().to_string(),
+            }),
+            true,
+        ))
+    })
 }
 
 /// The payload shape both `review` and `handle` accept: at most 32

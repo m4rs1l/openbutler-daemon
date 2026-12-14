@@ -5,6 +5,8 @@
 //! owns what a document may say, `load` is the only reader of the two
 //! files, `save` is the only writer.
 
+use std::path::Path;
+
 pub mod agent_computer;
 pub mod backup_schedule;
 pub mod listen;
@@ -84,4 +86,50 @@ impl From<transaction::TransactionError> for SettingsError {
     fn from(error: transaction::TransactionError) -> Self {
         Self(error.to_string())
     }
+}
+
+/// The live-copy reload a settings save owes the host. Settings
+/// handlers depend on this seam instead of naming `dispatch::Host`:
+/// the host is the composition root that implements it, so the
+/// settings layer never points upward at dispatch to refresh itself.
+pub trait SettingsReloader {
+    fn reload_settings(&self, data_dir: &Path) -> Result<(), String>;
+}
+
+/// The one load → mutate → save → reload sequence every settings
+/// write door runs. `mutate` applies the handler's own change to the
+/// loaded copy and reports whether anything changed; only a changed
+/// copy is saved and reloaded. The sentence mapping stays the
+/// handler's: errors flatten to their message here, at the wire seam.
+pub fn transact_settings<T>(
+    data_dir: &Path,
+    reloader: &dyn SettingsReloader,
+    mutate: impl FnOnce(&mut LoadedSettings) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
+    let (value, changed) = mutate(&mut loaded)?;
+    if changed {
+        save_settings(data_dir, &mut loaded).map_err(|error| error.to_string())?;
+        reloader.reload_settings(data_dir)?;
+    }
+    Ok(value)
+}
+
+/// [`transact_settings`] for doors that rewrite the secrets document
+/// in the same decision: both copies load first, `mutate` edits store
+/// and secrets together, and one journaled pair save lands both.
+pub fn transact_settings_with_secrets<T>(
+    data_dir: &Path,
+    reloader: &dyn SettingsReloader,
+    mutate: impl FnOnce(&mut LoadedSettings, &mut SecretsStore) -> Result<(T, bool), String>,
+) -> Result<T, String> {
+    let mut loaded = load_settings(data_dir).map_err(|error| error.to_string())?;
+    let mut secrets = load_secrets(data_dir).map_err(|error| error.to_string())?;
+    let (value, changed) = mutate(&mut loaded, &mut secrets)?;
+    if changed {
+        save_settings_with_secrets(data_dir, &mut loaded, &secrets)
+            .map_err(|error| error.to_string())?;
+        reloader.reload_settings(data_dir)?;
+    }
+    Ok(value)
 }
