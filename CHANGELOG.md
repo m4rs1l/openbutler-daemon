@@ -5,6 +5,73 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.3.0] - 2026-12-14
+
+### Added
+
+- Per-account MCP servers: definitions live per account, tools are
+  discovered and called through the sidecar pool under
+  `daemon__` / `client__` names, stdio servers run inside the
+  account's agent computer, and a new `mcp.manage` capability
+  governs who may manage a set.
+- HTTP MCP OAuth: protected-resource and authorization-server
+  discovery, dynamic client registration or pre-registered
+  credentials from env references, PKCE, refresh rotation; tokens
+  live in the credential store, never in definitions.
+- Origin-scope MCP: a client machine's executor reports its local
+  servers at subscribe and serves them over a byte relay; sessions
+  are reused across turns while the definition hash is unchanged,
+  and HTTP origin servers are dialed by the executor itself (TLS
+  terminated there, header values never leave that machine).
+- Live tool output: every backend streams into one sink, so
+  attached clients watch a running entry grow while the agent
+  still receives only the final result.
+- Sandbox network modes per account (off / restricted / open)
+  with a per-account egress proxy in restricted mode and a seeded
+  386-domain allowlist kept in each account's editable
+  `allowlist.txt`. Restricted is the default mode.
+- Basic tools (python3, pip, git, curl, uv) install at sandbox
+  start when a network route answers.
+
+### Changed
+
+- The setup wizard and the default provider/model concept are
+  gone: sessions carry an explicit provider/model pair, providers
+  and models are managed by one-shot commands, and `settings.setup`
+  upserts and removes providers atomically.
+- The executor door negotiates its version at subscribe; job
+  frames are typed (including cancel) and stamped at the
+  negotiated version. The daemon translates workspace tools into
+  origin shell commands in the origin's declared dialect.
+- Stream clocks: first-event and inter-event windows are 15
+  minutes, reset by every routed event; the sidecar idle-kills
+  only with zero in-flight calls, and spawn cold starts are
+  measured into the log.
+- Credential-store failures surface at startup and in status
+  instead of being swallowed until the first key read.
+
+### Removed
+
+- The Telegram surface (actions, payload type, settings schema);
+  a legacy `telegram:` settings block still loads and drops on
+  the next save.
+- `openbutlerd executor`: the standalone executor binary owns
+  the role; the daemon mode answers with the migration sentence.
+
+### Fixed
+
+- `connectedClients` in the status answer counts only the
+  caller's visible connections.
+- Session save failures reach the publish path (`session_save_error`)
+  instead of a hardcoded `None`.
+- Keys add/remove slot integrity: store read errors no longer
+  shrink rosters, removals delete descending, and the file
+  backend no longer re-acquires its own lock under merge.
+- The remote `execute_command` gate consumes the origin's declared
+  sandbox boundary; unbounded origins go to manual review.
+- `machine_id` claiming is exclusive-create on daemon, executor
+  and CLI alike, so concurrent first use cannot split an origin.
+
 ## [Unreleased]
 
 ## [0.2.2] - 2026-12-13
