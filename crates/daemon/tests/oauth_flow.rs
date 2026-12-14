@@ -289,14 +289,15 @@ async fn begin_discovers_registers_and_completes_then_refresh_rotates() {
     let state_value = params["state"].clone();
     assert!(!state_value.is_empty());
 
-    let registrations = fixture.registrations.lock().unwrap();
-    assert_eq!(registrations.len(), 1);
-    assert_eq!(registrations[0]["client_name"], "OpenButler");
-    assert_eq!(
-        registrations[0]["redirect_uris"][0],
-        "http://127.0.0.1:8319/oauth/callback"
-    );
-    drop(registrations);
+    {
+        let registrations = fixture.registrations.lock().unwrap();
+        assert_eq!(registrations.len(), 1);
+        assert_eq!(registrations[0]["client_name"], "OpenButler");
+        assert_eq!(
+            registrations[0]["redirect_uris"][0],
+            "http://127.0.0.1:8319/oauth/callback"
+        );
+    }
 
     let pending_key = provider_key(&format!("oauth-pending-{alice}-github"), 0);
     let pending_raw = backend_get(&dir, &pending_key).expect("pending flow stored");
@@ -325,24 +326,26 @@ async fn begin_discovers_registers_and_completes_then_refresh_rotates() {
     .await;
     assert_eq!(completed["sentence"], "Connected github for alice.");
 
-    let forms = fixture.token_forms.lock().unwrap();
-    assert_eq!(forms.len(), 1);
-    assert_eq!(forms[0]["grant_type"], "authorization_code");
-    assert_eq!(forms[0]["code"], "authcode123");
-    assert_eq!(
-        forms[0]["redirect_uri"],
-        "http://127.0.0.1:8319/oauth/callback"
-    );
-    assert_eq!(forms[0]["resource"], server_url);
-    assert_eq!(forms[0]["code_verifier"], verifier);
-    drop(forms);
-    let auth_headers = fixture.token_auth.lock().unwrap();
-    let expected_basic = format!(
-        "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode("test-client:test-secret")
-    );
-    assert_eq!(auth_headers[0].as_deref(), Some(expected_basic.as_str()));
-    drop(auth_headers);
+    {
+        let forms = fixture.token_forms.lock().unwrap();
+        assert_eq!(forms.len(), 1);
+        assert_eq!(forms[0]["grant_type"], "authorization_code");
+        assert_eq!(forms[0]["code"], "authcode123");
+        assert_eq!(
+            forms[0]["redirect_uri"],
+            "http://127.0.0.1:8319/oauth/callback"
+        );
+        assert_eq!(forms[0]["resource"], server_url);
+        assert_eq!(forms[0]["code_verifier"], verifier);
+    }
+    {
+        let auth_headers = fixture.token_auth.lock().unwrap();
+        let expected_basic = format!(
+            "Basic {}",
+            base64::engine::general_purpose::STANDARD.encode("test-client:test-secret")
+        );
+        assert_eq!(auth_headers[0].as_deref(), Some(expected_basic.as_str()));
+    }
 
     assert!(
         backend_get(&dir, &pending_key).is_none(),
