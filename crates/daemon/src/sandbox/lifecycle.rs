@@ -500,8 +500,15 @@ pub fn ensure_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(),
     client
         .sandbox_op_sync(create_payload(&request))
         .map_err(|error| lifecycle_error("create", account_id, error))?;
+    let mut start_payload = op_payload("start", account_id);
+    if state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted {
+        start_payload.insert(
+            "env".to_owned(),
+            serde_json::json!(crate::settings::sandbox::proxy_env(account_id)),
+        );
+    }
     client
-        .sandbox_op_sync(op_payload("start", account_id))
+        .sandbox_op_sync(start_payload)
         .map_err(|error| lifecycle_error("start", account_id, error))?;
     reconcile_network(&client, data_dir, account_id, &state)
 }

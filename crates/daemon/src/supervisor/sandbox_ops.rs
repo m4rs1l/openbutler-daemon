@@ -212,7 +212,34 @@ async fn handle_sandbox_inner(
                 .to_owned();
             validate_container_name(&name)?;
             match op.as_str() {
-                "start" => transport.start(&name).await?,
+                "start" => {
+                    let env: Vec<String> = match payload.get("env") {
+                        None | Some(Value::Null) => Vec::new(),
+                        Some(Value::Array(items)) if items.len() <= 16 => {
+                            let mut out = Vec::new();
+                            for item in items {
+                                let Some(text) = item
+                                    .as_str()
+                                    .filter(|text| text.contains('=') && text.len() <= 512)
+                                else {
+                                    return Err(
+                                        "Sandbox start refused: env entries must be KEY=value strings under 512 bytes."
+                                            .to_owned(),
+                                    );
+                                };
+                                out.push(text.to_owned());
+                            }
+                            out
+                        }
+                        Some(_) => {
+                            return Err(
+                                "Sandbox start refused: env must be at most 16 KEY=value strings."
+                                    .to_owned(),
+                            );
+                        }
+                    };
+                    transport.start(&name, &env).await?
+                }
                 "stop" => transport.stop(&name).await?,
                 "remove" => {
                     // Removal is idempotent (the transport treats a

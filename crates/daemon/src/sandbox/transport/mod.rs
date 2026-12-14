@@ -96,5 +96,18 @@ mod identity_tests {
             script.contains("chown openbutler:openbutler /home/openbutler"),
             "{script}"
         );
+        assert!(
+            script.contains("apt-get install"),
+            "basic tools install at sandbox start: {script}"
+        );
+        assert!(
+            script.contains("astral.sh/uv/install.sh"),
+            "uv installs into the persistent home: {script}"
+        );
+        assert!(script.contains(".openbutler-tools.log"), "{script}");
+        assert!(
+            script.ends_with("true"),
+            "setup never fails the start: {script}"
+        );
     }
 }

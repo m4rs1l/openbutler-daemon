@@ -85,6 +85,7 @@ impl SandboxTransport for DockerTransport {
     fn start<'a>(
         &'a self,
         name: &'a str,
+        env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(async move {
             self.first_answer(|docker| async move {
@@ -122,6 +123,11 @@ impl SandboxTransport for DockerTransport {
             let body = bollard::models::ExecConfig {
                 attach_stdout: Some(true),
                 attach_stderr: Some(true),
+                env: if env.is_empty() {
+                    None
+                } else {
+                    Some(env.to_vec())
+                },
                 cmd: Some(vec!["sh".to_owned(), "-c".to_owned(), Self::setup_script()]),
                 ..Default::default()
             };

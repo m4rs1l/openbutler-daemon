@@ -397,6 +397,7 @@ impl crate::sandbox::SandboxTransport for RecordingTransport {
     fn start<'a>(
         &'a self,
         name: &'a str,
+        _env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         self.started.lock().unwrap().push(name.to_owned());
         Box::pin(std::future::ready(Ok(())))

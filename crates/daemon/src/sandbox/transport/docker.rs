@@ -199,10 +199,33 @@ impl DockerTransport {
     /// The one-time identity setup the first start runs as root: the
     /// `openbutler` user (idempotent) and the ownership of the mounted
     /// home. Script-shaped so one exec carries both steps.
+    /// Runs at every agent-box start as root: creates the agent
+    /// user, then installs the basic toolset the image does not
+    /// carry (python3 + pip, git, curl) when a network route
+    /// answers — restricted and open modes install, off mode
+    /// skips honestly and says so in the persistent log. uv is a
+    /// single binary installed into the account home, so it
+    /// survives container recreations; apt packages do not and
+    /// are reinstalled on the next start that lacks them. The
+    /// script never fails the start: every step is guarded and
+    /// the final word is `true`.
     pub(super) fn setup_script() -> String {
         format!(
             "id {user} >/dev/null 2>&1 || useradd -m {user}; \
-             chown {user}:{user} {target} 2>/dev/null || true",
+             chown {user}:{user} {target} 2>/dev/null || true; \
+             LOG={target}/.openbutler-tools.log; \
+             if ! command -v git >/dev/null 2>&1 || ! command -v python3 >/dev/null 2>&1; then \
+               if node -e \"fetch('https://deb.debian.org/',{{signal:AbortSignal.timeout(5000)}}).then(()=>process.exit(0),()=>process.exit(1))\"; then \
+                 apt-get update -qq >>\"${{LOG}}\" 2>&1 && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends python3 python3-pip git curl ca-certificates >>\"${{LOG}}\" 2>&1 || echo 'apt tool install failed' >>\"${{LOG}}\"; \
+               else \
+                 echo 'tool install skipped: no network route' >>\"${{LOG}}\"; \
+               fi; \
+             fi; \
+             if [ ! -x {target}/.local/bin/uv ]; then \
+               curl -fsSL https://astral.sh/uv/install.sh | UV_INSTALL_DIR={target}/.local/bin sh >>\"${{LOG}}\" 2>&1 || echo 'uv install failed' >>\"${{LOG}}\"; \
+               chown {user}:{user} {target}/.local/bin/uv 2>/dev/null || true; \
+             fi; \
+             true",
             user = Self::AGENT_USER,
             target = super::super::WORKSPACE_TARGET,
         )

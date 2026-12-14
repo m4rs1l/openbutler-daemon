@@ -231,9 +231,14 @@ pub trait SandboxTransport: Send + Sync {
         &'a self,
         request: &'a CreateRequest,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
+    /// Starts a container. `env` additions (KEY=value strings)
+    /// apply to the agent box's setup exec — the restricted
+    /// mode's proxy variables, so tool installation at start
+    /// rides the same egress policy as agent work.
     fn start<'a>(
         &'a self,
         name: &'a str,
+        env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>;
     fn stop<'a>(
         &'a self,
@@ -347,6 +352,7 @@ impl SandboxTransport for UnavailableTransport {
     fn start<'a>(
         &'a self,
         _name: &'a str,
+        _env: &'a [String],
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>> {
         Box::pin(std::future::ready(Err(UNAVAILABLE_TEXT.to_owned())))
     }

@@ -269,6 +269,7 @@ mod tests {
         fn start<'a>(
             &'a self,
             _name: &'a str,
+            _env: &'a [String],
         ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + 'a>>
         {
             Box::pin(std::future::ready(Ok(())))
