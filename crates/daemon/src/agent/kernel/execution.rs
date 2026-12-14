@@ -189,18 +189,57 @@ impl TurnRunner {
                     );
                 } else {
                     for info in &handle.hosted_servers {
-                        if info.transport != "stdio" {
-                            continue;
-                        }
                         let root_text = workspace_root.display().to_string();
-                        match crate::executor::relay::hub()
-                            .open_session(&handle, origin, &info.id, &root_text, &info.config_hash)
-                            .await
-                        {
-                            Ok(session_id) => {
+                        match info.transport.as_str() {
+                            "stdio" => {
+                                match crate::executor::relay::hub()
+                                    .open_session(
+                                        &handle,
+                                        origin,
+                                        &info.id,
+                                        &root_text,
+                                        &info.config_hash,
+                                        true,
+                                    )
+                                    .await
+                                {
+                                    Ok(session_id) => {
+                                        servers.push(openbutler_protocol::sidecar::McpServerDef {
+                                            id: format!("client:{}", info.id),
+                                            transport: "relay".to_owned(),
+                                            command: None,
+                                            args: Vec::new(),
+                                            env: std::collections::BTreeMap::new(),
+                                            cwd: None,
+                                            url: None,
+                                            headers: std::collections::BTreeMap::new(),
+                                            oauth: false,
+                                            relay_session_id: Some(session_id),
+                                            relay_url: None,
+                                            relay_origin: None,
+                                            relay_workspace_root: None,
+                                            relay_config_hash: None,
+                                        })
+                                    }
+                                    Err(error) => {
+                                        eprintln!(
+                                            "openbutlerd: hosted MCP server {} on {origin} unavailable: {error}",
+                                            info.id
+                                        );
+                                    }
+                                }
+                            }
+                            // Origin HTTP servers dial through the
+                            // executor per connection: no session is
+                            // opened here; the sidecar transport asks
+                            // the hub for one per HTTP connection.
+                            "http" => {
+                                let Some(url) = info.url.clone() else {
+                                    continue;
+                                };
                                 servers.push(openbutler_protocol::sidecar::McpServerDef {
                                     id: format!("client:{}", info.id),
-                                    transport: "relay".to_owned(),
+                                    transport: "relay-http".to_owned(),
                                     command: None,
                                     args: Vec::new(),
                                     env: std::collections::BTreeMap::new(),
@@ -208,15 +247,14 @@ impl TurnRunner {
                                     url: None,
                                     headers: std::collections::BTreeMap::new(),
                                     oauth: false,
-                                    relay_session_id: Some(session_id),
-                                })
+                                    relay_session_id: None,
+                                    relay_url: Some(url),
+                                    relay_origin: Some(origin.to_owned()),
+                                    relay_workspace_root: Some(root_text),
+                                    relay_config_hash: Some(info.config_hash.clone()),
+                                });
                             }
-                            Err(error) => {
-                                eprintln!(
-                                    "openbutlerd: hosted MCP server {} on {origin} unavailable: {error}",
-                                    info.id
-                                );
-                            }
+                            _ => continue,
                         }
                     }
                 }

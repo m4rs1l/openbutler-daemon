@@ -47,6 +47,10 @@ struct Session {
 
 /// The process-global relay state.
 pub struct RelayHub {
+    /// The origin registry, registered by the production door
+    /// executor at spawn: by-origin opens (sidecar-requested relay
+    /// sessions) resolve their handle here.
+    registry: Mutex<Option<std::sync::Arc<crate::executor::registry::OriginRegistry>>>,
     /// Weak on purpose: the `DoorExecutor` owns the door's
     /// lifetime. A strong clone here would keep a shut-down (or
     /// test-scoped) door's child alive forever, pinning its
@@ -60,6 +64,7 @@ static HUB: OnceLock<RelayHub> = OnceLock::new();
 /// The one hub every door and pump in this process shares.
 pub fn hub() -> &'static RelayHub {
     HUB.get_or_init(|| RelayHub {
+        registry: Mutex::new(None),
         door: Mutex::new(None),
         sessions: Mutex::new(HashMap::new()),
     })
@@ -77,6 +82,24 @@ pub fn clear_door() {
 
 /// Registers the live sidecar door as the relay's downstream.
 /// Called by the production `DoorExecutor` when it spawns the door.
+/// Registers the origin registry for by-origin opens.
+pub fn register_registry(registry: &std::sync::Arc<crate::executor::registry::OriginRegistry>) {
+    let mut slot = hub()
+        .registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = Some(std::sync::Arc::clone(registry));
+}
+
+/// Drops the registered registry (tests).
+pub fn clear_registry() {
+    let mut slot = hub()
+        .registry
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = None;
+}
+
 pub fn register_door(door: &SidecarDoor) {
     let mut slot = hub()
         .door
@@ -132,8 +155,9 @@ impl RelayHub {
         server_id: &str,
         workspace_root: &str,
         config_hash: &str,
+        reuse: bool,
     ) -> Result<String, String> {
-        {
+        if reuse {
             let sessions = self
                 .sessions
                 .lock()
@@ -193,6 +217,74 @@ impl RelayHub {
                 Err("timed out opening the hosted server on the origin machine".to_owned())
             }
         }
+    }
+
+    /// Opens a fresh session for one origin server, resolving the
+    /// origin's handle through the registered registry: the
+    /// sidecar requests these per HTTP connection (relay-HTTP has
+    /// no reusable process session — each connection dials anew),
+    /// so reuse is always off here.
+    pub async fn open_session_by_origin(
+        &self,
+        origin: &str,
+        server_id: &str,
+        workspace_root: &str,
+        config_hash: &str,
+    ) -> Result<String, String> {
+        let registry = {
+            let slot = self
+                .registry
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            slot.clone()
+        };
+        let Some(registry) = registry else {
+            return Err("the origin registry is not available".to_owned());
+        };
+        let Some(handle) = registry.get(origin) else {
+            return Err(format!("origin \"{origin}\" is not connected"));
+        };
+        self.open_session(
+            &handle,
+            origin,
+            server_id,
+            workspace_root,
+            config_hash,
+            false,
+        )
+        .await
+    }
+
+    /// Sidecar → origin: answer one open request by opening a
+    /// fresh session and reporting it back over the door. Sync
+    /// entry with a detached task, exactly like the data route:
+    /// awaiting the round trip inside the door router would cycle
+    /// through the door's own spawn.
+    pub fn answer_open_request(
+        &self,
+        door: SidecarDoor,
+        request_id: String,
+        origin: String,
+        server_id: String,
+        workspace_root: String,
+        config_hash: String,
+    ) {
+        tokio::spawn(async move {
+            let answer = hub()
+                .open_session_by_origin(&origin, &server_id, &workspace_root, &config_hash)
+                .await;
+            let (session_id, error) = match answer {
+                Ok(session_id) => (Some(session_id), None),
+                Err(error) => (None, Some(error)),
+            };
+            let _ = door
+                .send_host_command(SidecarCommand::HostOpened {
+                    request_id,
+                    session_id,
+                    error,
+                })
+                .await;
+        });
     }
 
     fn remove_session(&self, session_id: &str) {
@@ -413,6 +505,7 @@ mod tests {
     #[tokio::test]
     async fn sessions_route_bytes_both_ways_and_close() {
         let hub = Arc::new(RelayHub {
+            registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         });
@@ -421,7 +514,7 @@ mod tests {
             let hub = hub.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
-                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a", true)
                     .await
             })
         };
@@ -448,9 +541,77 @@ mod tests {
         assert_eq!(hub.session_count(), 0);
     }
 
+    /// By-origin opens (sidecar-requested, one per HTTP
+    /// connection) never reuse: the second open closes the first
+    /// session and dials a new one, even with hash and root equal.
+    #[tokio::test]
+    async fn by_origin_opens_are_fresh_each_time() {
+        let hub = Arc::new(RelayHub {
+            registry: Mutex::new(None),
+            door: Mutex::new(None),
+            sessions: Mutex::new(HashMap::new()),
+        });
+        let (handle, mut rx) = fake_handle();
+        let registry = Arc::new(crate::executor::registry::OriginRegistry::default());
+        registry.subscribe(
+            "org-u",
+            handle.clone(),
+            crate::executor::registry::OriginBinding {
+                account_id: "usr-1".to_owned(),
+                session_id: "ses-1".to_owned(),
+            },
+        );
+        *hub.registry
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(Arc::clone(&registry));
+
+        let opener = {
+            let hub = Arc::clone(&hub);
+            tokio::spawn(async move {
+                hub.open_session_by_origin("org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
+        };
+        let first = next_request(&mut rx).await;
+        assert_eq!(first.action, HOST_OPEN);
+        let first_id = first.payload["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        hub.complete_opened(&first_id, true, None, Some("direct".to_owned()));
+        assert_eq!(
+            opener.await.expect("opener task").as_deref(),
+            Ok(first_id.as_str())
+        );
+
+        let opener = {
+            let hub = Arc::clone(&hub);
+            tokio::spawn(async move {
+                hub.open_session_by_origin("org-u", "echo", "/tmp", "hash-a")
+                    .await
+            })
+        };
+        let close = next_request(&mut rx).await;
+        assert_eq!(close.action, HOST_CLOSE);
+        assert_eq!(close.payload["sessionId"], first_id);
+        let second = next_request(&mut rx).await;
+        assert_eq!(second.action, HOST_OPEN);
+        let second_id = second.payload["sessionId"]
+            .as_str()
+            .expect("session id")
+            .to_owned();
+        assert_ne!(second_id, first_id);
+        hub.complete_opened(&second_id, true, None, Some("direct".to_owned()));
+        assert_eq!(
+            opener.await.expect("opener task").as_deref(),
+            Ok(second_id.as_str())
+        );
+    }
+
     #[tokio::test]
     async fn a_matching_session_is_reused_and_a_changed_hash_reopens() {
         let hub = Arc::new(RelayHub {
+            registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         });
@@ -459,7 +620,7 @@ mod tests {
             let hub = hub.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
-                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a", true)
                     .await
             })
         };
@@ -478,7 +639,7 @@ mod tests {
         // Same hash + root: the live session is returned as-is and
         // no second host.open leaves the daemon.
         let reused = hub
-            .open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+            .open_session(&handle, "org-u", "echo", "/tmp", "hash-a", true)
             .await
             .expect("reuse");
         assert_eq!(reused, session_id);
@@ -489,7 +650,7 @@ mod tests {
             let hub = hub.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
-                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-b")
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-b", true)
                     .await
             })
         };
@@ -513,6 +674,7 @@ mod tests {
     #[tokio::test]
     async fn a_refused_open_and_a_dead_origin_fail_the_waiter() {
         let hub = Arc::new(RelayHub {
+            registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
         });
@@ -521,7 +683,7 @@ mod tests {
             let hub = hub.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
-                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a", true)
                     .await
             })
         };
@@ -547,7 +709,7 @@ mod tests {
             let hub = hub.clone();
             let handle = handle.clone();
             tokio::spawn(async move {
-                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a")
+                hub.open_session(&handle, "org-u", "echo", "/tmp", "hash-a", true)
                     .await
             })
         };

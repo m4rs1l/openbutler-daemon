@@ -88,6 +88,9 @@ impl DoorExecutor {
                     // through this one door; register it where the
                     // pump can reach it.
                     crate::executor::relay::register_door(&door);
+                    if let Some(host) = self.host.upgrade() {
+                        crate::executor::relay::register_registry(host.origin_registry());
+                    }
                     *guard = Some(door.clone());
                     door
                 }

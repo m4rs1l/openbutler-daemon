@@ -345,6 +345,23 @@ async fn chat(
                 ))
             }
         }
+        "mcp_origin_http_echo" => {
+            let offered = body.contains("client__echohttp__echo");
+            let has_result = body.contains("echo:hello-mcp");
+            if offered && !has_result {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_call_chunk("client__echohttp__echo", "{\"text\":\"hello-mcp\"}"),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "origin http mcp done" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
         "stream_tool" => {
             let has_result = body.contains("second-line");
             if !has_result {
@@ -3625,6 +3642,11 @@ async fn a_turn_calls_an_sse_mcp_tool() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// The origin-relay tests share the process-global relay hub
+/// (door slot, registry slot, sessions): they run one at a time.
+static ORIGIN_RELAY_LOCK: std::sync::LazyLock<tokio::sync::Mutex<()>> =
+    std::sync::LazyLock::new(|| tokio::sync::Mutex::new(()));
+
 /// Origin-scope MCP end to end: the workspace binds a client
 /// origin whose executor (faked at the registry seam, with a real
 /// stdio fixture server behind it) hosts the echo server. The
@@ -3632,6 +3654,7 @@ async fn a_turn_calls_an_sse_mcp_tool() {
 /// byte relay executor -> daemon hub -> sidecar transport -> back.
 #[tokio::test]
 async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
+    let _origin_guard = ORIGIN_RELAY_LOCK.lock().await;
     use base64::Engine as _;
     use openbutler_protocol::job::{
         HOST_CLOSE, HOST_INPUT, HOST_OPEN, HostInput, HostOpen, HostedServerInfo,
@@ -3688,6 +3711,7 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
             id: "echo".to_owned(),
             transport: "stdio".to_owned(),
             config_hash: "test-hash".to_owned(),
+            url: None,
         }],
     };
     let host = Arc::new(openbutler_daemon::dispatch::Host::new());
@@ -3838,6 +3862,231 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
     // fake executor ends when its last sender drops.
     openbutler_daemon::executor::relay::clear_door();
     let _ = tokio::time::timeout(Duration::from_secs(5), executor_task).await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Origin-scope HTTP end to end: the workspace binds a client
+/// origin whose executor (faked at the registry seam, dialing a
+/// real HTTP fixture server like the real executor's TCP endpoint)
+/// reports an http server. The tool registers as
+/// `client__echohttp__echo`; the sidecar's relay-HTTP transport
+/// opens sessions through the hub per HTTP connection and speaks
+/// Streamable HTTP over them.
+#[tokio::test]
+async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
+    let _origin_guard = ORIGIN_RELAY_LOCK.lock().await;
+    use base64::Engine as _;
+    use openbutler_protocol::job::{
+        HOST_CLOSE, HOST_INPUT, HOST_OPEN, HostClose, HostInput, HostOpen, HostedServerInfo,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
+    let fixture_port = probe.local_addr().expect("addr").port();
+    drop(probe);
+    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mcp-echo-http-server.mjs");
+    let mut fixture_server = std::process::Command::new("node")
+        .arg(&fixture_path)
+        .env("MCP_TEST_PORT", fixture_port.to_string())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("http fixture server");
+    let mut up = false;
+    for _ in 0..50 {
+        if std::net::TcpStream::connect(("127.0.0.1", fixture_port)).is_ok() {
+            up = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(up, "the http fixture came up");
+
+    let root = temp_root("mcp-origin-http-turn");
+    let owner = "usr-MCP00005";
+    let origin = "org-origin-http-1";
+    let workspace = openbutler_daemon::WorkspaceStore::new(&root)
+        .upsert(
+            owner,
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            "/seed/workspace",
+            origin,
+            true,
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Loop session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "workspaceId": "{}",
+  "entries": [],
+  "conversation": []
+}}"#,
+        workspace.id
+    );
+    let record = parse_record(&json).expect("seed record parses");
+    match save_session(&root, &record, true).expect("seed save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+
+    // The fake executor: claims the origin, then acts like the real
+    // TCP endpoint at the frame seam — dial the fixture on
+    // host.open, relay bytes both ways keyed by session, drop on
+    // close.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let handle = openbutler_daemon::executor::OriginHandle {
+        to_origin: tx,
+        pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        outputs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        shell: "posix".to_owned(),
+        platform: "test".to_owned(),
+        sandbox: "none".to_owned(),
+        hosted_servers: vec![HostedServerInfo {
+            id: "echohttp".to_owned(),
+            transport: "http".to_owned(),
+            config_hash: "test-hash-http".to_owned(),
+            url: Some(format!("http://127.0.0.1:{fixture_port}/mcp")),
+        }],
+    };
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    let outcome = host.origin_registry().subscribe(
+        origin,
+        handle,
+        openbutler_daemon::executor::OriginBinding {
+            account_id: owner.to_owned(),
+            session_id: "ses-fake".to_owned(),
+        },
+    );
+    assert!(matches!(
+        outcome,
+        openbutler_daemon::executor::SubscribeOutcome::Fresh
+    ));
+
+    let executor_task = tokio::spawn(async move {
+        let mut sockets: std::collections::HashMap<
+            String,
+            tokio::io::WriteHalf<tokio::net::TcpStream>,
+        > = std::collections::HashMap::new();
+        while let Some(frame) = rx.recv().await {
+            let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
+            else {
+                continue;
+            };
+            match request.action.as_str() {
+                HOST_OPEN => {
+                    let Ok(open) =
+                        serde_json::from_value::<HostOpen>(Value::Object(request.payload.clone()))
+                    else {
+                        continue;
+                    };
+                    match tokio::net::TcpStream::connect(("127.0.0.1", fixture_port)).await {
+                        Ok(stream) => {
+                            let (mut read_half, write_half) = tokio::io::split(stream);
+                            sockets.insert(open.session_id.clone(), write_half);
+                            openbutler_daemon::executor::relay::hub().complete_opened(
+                                &open.session_id,
+                                true,
+                                None,
+                                Some("direct".to_owned()),
+                            );
+                            let sid = open.session_id.clone();
+                            tokio::spawn(async move {
+                                let mut buffer = [0u8; 8192];
+                                loop {
+                                    match read_half.read(&mut buffer).await {
+                                        Ok(0) | Err(_) => break,
+                                        Ok(count) => {
+                                            openbutler_daemon::executor::relay::hub()
+                                                .forward_to_sidecar(
+                                                    &sid,
+                                                    &base64::engine::general_purpose::STANDARD
+                                                        .encode(&buffer[..count]),
+                                                )
+                                                .await;
+                                        }
+                                    }
+                                }
+                            });
+                        }
+                        Err(error) => {
+                            openbutler_daemon::executor::relay::hub().complete_opened(
+                                &open.session_id,
+                                false,
+                                Some(error.to_string()),
+                                None,
+                            );
+                        }
+                    }
+                }
+                HOST_INPUT => {
+                    if let Ok(input) =
+                        serde_json::from_value::<HostInput>(Value::Object(request.payload.clone()))
+                        && let Ok(bytes) =
+                            base64::engine::general_purpose::STANDARD.decode(&input.data_base64)
+                        && let Some(socket) = sockets.get_mut(&input.session_id)
+                    {
+                        let _ = socket.write_all(&bytes).await;
+                        let _ = socket.flush().await;
+                    }
+                }
+                HOST_CLOSE => {
+                    if let Ok(close) =
+                        serde_json::from_value::<HostClose>(Value::Object(request.payload.clone()))
+                    {
+                        sockets.remove(&close.session_id);
+                    }
+                }
+                _ => {}
+            }
+        }
+    });
+
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    openbutler_daemon::executor::relay::register_door(&door);
+    openbutler_daemon::executor::relay::register_registry(host.origin_registry());
+    let runner = TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+        .await
+        .expect("open");
+    let turn = runner
+        .send(request("mcp_origin_http_echo", addr, UserEntrySource::Web))
+        .await
+        .expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    let bodies = mock.bodies.lock().unwrap();
+    assert!(
+        bodies[0].contains("client__echohttp__echo"),
+        "the origin http tool was offered under its home name: {}",
+        bodies[0]
+    );
+    assert!(
+        bodies.len() >= 2 && bodies[1].contains("echo:hello-mcp"),
+        "the relayed http result paired into the next request: {:?}",
+        bodies.get(1)
+    );
+    drop(bodies);
+
+    openbutler_daemon::executor::relay::hub()
+        .close_origin(origin)
+        .await;
+    host.origin_registry().drop_origin(origin);
+    openbutler_daemon::executor::relay::clear_door();
+    openbutler_daemon::executor::relay::clear_registry();
+    let _ = tokio::time::timeout(Duration::from_secs(5), executor_task).await;
+    let _ = fixture_server.kill();
+    let _ = fixture_server.wait();
     let _ = std::fs::remove_dir_all(&root);
 }
 

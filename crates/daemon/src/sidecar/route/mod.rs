@@ -91,7 +91,9 @@ pub(crate) fn event_id(event: &SidecarEvent) -> Option<&str> {
         }
         // Relay traffic carries no call id: route_event handles it
         // before request-id matching.
-        SidecarEvent::HostData { .. } | SidecarEvent::HostClose { .. } => None,
+        SidecarEvent::HostData { .. }
+        | SidecarEvent::HostClose { .. }
+        | SidecarEvent::HostOpenRequest { .. } => None,
     }
 }
 
@@ -117,6 +119,26 @@ impl SidecarDoor {
             }
             SidecarEvent::HostClose { session_id } => {
                 crate::executor::relay::hub().route_from_sidecar_close(session_id);
+                return;
+            }
+            // The sidecar asks for a fresh relay session (one per
+            // HTTP connection to an origin HTTP server); the hub
+            // resolves the origin and answers with the session id.
+            SidecarEvent::HostOpenRequest {
+                request_id,
+                origin,
+                server_id,
+                workspace_root,
+                config_hash,
+            } => {
+                crate::executor::relay::hub().answer_open_request(
+                    self.clone(),
+                    request_id.clone(),
+                    origin.clone(),
+                    server_id.clone(),
+                    workspace_root.clone(),
+                    config_hash.clone(),
+                );
                 return;
             }
             _ => {}

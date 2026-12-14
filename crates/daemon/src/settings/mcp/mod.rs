@@ -404,6 +404,10 @@ pub fn resolved_definitions(
                     headers: BTreeMap::new(),
                     oauth: false,
                     relay_session_id: None,
+                    relay_url: None,
+                    relay_origin: None,
+                    relay_workspace_root: None,
+                    relay_config_hash: None,
                 });
             }
             McpServerState::Http {
@@ -422,6 +426,10 @@ pub fn resolved_definitions(
                 headers: resolve_refs(&headers),
                 oauth: oauth.is_some(),
                 relay_session_id: None,
+                relay_url: None,
+                relay_origin: None,
+                relay_workspace_root: None,
+                relay_config_hash: None,
             }),
         }
     }
