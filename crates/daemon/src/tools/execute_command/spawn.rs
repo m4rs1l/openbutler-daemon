@@ -406,7 +406,7 @@ fn wrap_spawn(
                 .position(|arg| arg == "--chdir")
                 .and_then(|index| argv.get(index + 1))
                 .cloned()
-                .unwrap_or_else(|| "/workspace".to_owned()),
+                .unwrap_or_else(|| workspace_root.to_string_lossy().into_owned()),
         );
         return ("bwrap".to_owned(), argv, sandbox_cwd);
     }

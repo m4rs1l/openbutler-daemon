@@ -22,17 +22,22 @@ fn the_wrapped_argv_is_pinned() {
     let scratch = PathBuf::from("/tmp/openbutler/scratch");
     let result = argv(&workspace, &workspace, &scratch);
 
-    // The granted roots bind; the state directory is never listed.
+    // The granted roots bind at their host paths — the same shape
+    // MXC grants and Seatbelt allows, because translated commands
+    // carry absolute host paths; the state directory is never listed.
     assert!(
         result
-            .windows(2)
-            .any(|w| w == ["--bind-try", "/home/u/project"]),
+            .windows(3)
+            .any(|w| w == ["--bind-try", "/home/u/project", "/home/u/project"]),
         "{result:?}"
     );
     assert!(
-        result
-            .windows(2)
-            .any(|w| w == ["--bind-try", "/tmp/openbutler/scratch"]),
+        result.windows(3).any(|w| w
+            == [
+                "--bind-try",
+                "/tmp/openbutler/scratch",
+                "/tmp/openbutler/scratch"
+            ]),
         "{result:?}"
     );
     assert!(
@@ -61,20 +66,20 @@ fn the_cwd_maps_into_the_sandbox() {
         .iter()
         .position(|arg| arg == "--chdir")
         .expect("chdir flag");
-    assert_eq!(inside_workspace[chdir + 1], "/workspace/src");
+    assert_eq!(inside_workspace[chdir + 1], "/home/u/project/src");
 
     let inside_scratch = argv(&scratch.join("run-1"), &workspace, &scratch);
     let chdir = inside_scratch
         .iter()
         .position(|arg| arg == "--chdir")
         .expect("chdir flag");
-    assert_eq!(inside_scratch[chdir + 1], "/scratch/run-1");
+    assert_eq!(inside_scratch[chdir + 1], "/tmp/scratch/run-1");
 
-    // A path the scope gate already refused falls back to the mount,
-    // never a host path that could reach outside.
+    // A path the scope gate already refused falls back to the
+    // workspace root, never a host path outside the granted roots.
     let outside = argv(Path::new("/etc"), &workspace, &scratch);
     let chdir = outside.iter().position(|arg| arg == "--chdir").unwrap();
-    assert_eq!(outside[chdir + 1], "/workspace");
+    assert_eq!(outside[chdir + 1], "/home/u/project");
 }
 
 /// The real boundary where bubblewrap is installed (CI Linux): the
@@ -109,9 +114,9 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
     std::fs::create_dir_all(&state).expect("state");
     std::fs::write(state.join("secret.txt"), "hidden").expect("file");
 
-    // `show` takes the path as the sandbox sees it: the workspace is
-    // bound at /workspace, while the state dir keeps its host path
-    // (hidden behind /tmp's tmpfs and never bound).
+    // `show` takes the path as the sandbox sees it: granted roots
+    // bind at their host paths, while the state dir keeps its host
+    // path too but is never bound (hidden behind /tmp's tmpfs).
     let show = |sandbox_path: &str| -> String {
         let argv = bwrap_shell_argv(
             "/bin/sh",
@@ -131,9 +136,9 @@ fn the_real_sandbox_hides_the_state_and_shows_the_workspace() {
     };
 
     assert_eq!(
-        show("/workspace/visible.txt"),
+        show(&workspace.join("visible.txt").display().to_string()),
         "here",
-        "the workspace shows"
+        "the workspace shows at its host path"
     );
     assert_eq!(
         show(&state.join("secret.txt").display().to_string()),

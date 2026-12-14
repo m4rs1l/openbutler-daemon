@@ -116,10 +116,12 @@ impl NativeSandbox {
 /// pins it on every platform; the caller decides whether the backend
 /// is actually present.
 ///
-/// `cwd` is mapped into the sandbox: under the workspace root it
-/// becomes `/workspace/<rel>`, under the scratch root `/scratch/<rel>`;
-/// anything else (which the scope gate already refused) falls back to
-/// `/workspace`.
+/// Granted roots bind at their host paths (the same shape MXC
+/// grants and Seatbelt allows — translated commands carry absolute
+/// host paths, and a remapped mount such as `/workspace` made every
+/// one of them miss inside). `cwd` stays its host path when it sits
+/// under a granted root; anything else (which the scope gate
+/// already refused) falls back to the workspace root.
 pub fn bwrap_shell_argv(
     program: &str,
     args: &[String],
@@ -127,19 +129,31 @@ pub fn bwrap_shell_argv(
     workspace_root: &Path,
     scratch_root: &Path,
 ) -> Vec<String> {
-    fn map_inside(cwd: &Path, root: &Path, sandbox_mount: &str) -> Option<String> {
-        let relative = cwd.strip_prefix(root).ok()?;
-        let mut mapped = sandbox_mount.to_owned();
-        for component in relative.components() {
-            mapped.push('/');
-            mapped.push_str(&component.as_os_str().to_string_lossy());
+    // Path text built from components: bwrap argv is slash-shaped
+    // on every platform (the golden test pins it off-Linux too).
+    fn slash_text(path: &Path) -> String {
+        use std::path::Component;
+        let mut text = String::new();
+        for component in path.components() {
+            match component {
+                Component::RootDir => text.push('/'),
+                _ => {
+                    if !text.is_empty() && !text.ends_with('/') {
+                        text.push('/');
+                    }
+                    text.push_str(&component.as_os_str().to_string_lossy());
+                }
+            }
         }
-        Some(mapped)
+        text
     }
-
-    let sandbox_cwd = map_inside(cwd, workspace_root, "/workspace")
-        .or_else(|| map_inside(cwd, scratch_root, "/scratch"))
-        .unwrap_or_else(|| "/workspace".to_owned());
+    let sandbox_cwd = if cwd.starts_with(workspace_root) || cwd.starts_with(scratch_root) {
+        slash_text(cwd)
+    } else {
+        slash_text(workspace_root)
+    };
+    let workspace_text = slash_text(workspace_root);
+    let scratch_text = slash_text(scratch_root);
 
     let mut argv: Vec<String> = [
         "--ro-bind",
@@ -167,11 +181,11 @@ pub fn bwrap_shell_argv(
         "--tmpfs",
         "/tmp",
         "--bind-try",
-        &workspace_root.to_string_lossy(),
-        "/workspace",
+        &workspace_text,
+        &workspace_text,
         "--bind-try",
-        &scratch_root.to_string_lossy(),
-        "/scratch",
+        &scratch_text,
+        &scratch_text,
         "--chdir",
         &sandbox_cwd,
         "--unshare-all",
