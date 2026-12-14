@@ -39,11 +39,24 @@ pub struct RegisteredMcpTool {
     pub sidecar_description: String,
 }
 
-/// `<server>__<tool>` with every unsafe character folded to `_` and
-/// a hash suffix past the cap, so provider tool names stay valid
-/// and distinct.
+/// The execution home a listed server runs in: daemon-local
+/// definitions carry no prefix; origin definitions ride the relay
+/// under a `client:` id prefix. The home is part of the registered
+/// name, so a wrong-home call is unrepresentable — the model picks
+/// a name, never a host.
+fn home_of(server_id: &str) -> (&'static str, &str) {
+    match server_id.strip_prefix("client:") {
+        Some(rest) => ("client", rest),
+        None => ("daemon", server_id),
+    }
+}
+
+/// `<home>__<server>__<tool>` with every unsafe character folded
+/// to `_` and a hash suffix past the cap, so provider tool names
+/// stay valid and distinct.
 pub fn register_name(server_id: &str, tool: &str) -> String {
-    let raw = format!("{server_id}__{tool}");
+    let (home, bare_server) = home_of(server_id);
+    let raw = format!("{home}__{bare_server}__{tool}");
     let cleaned: String = raw
         .chars()
         .map(|character| {
@@ -181,10 +194,18 @@ mod tests {
 
     #[test]
     fn register_name_folds_and_caps() {
-        assert_eq!(register_name("echo", "say hi"), "echo__say_hi");
-        assert_eq!(register_name("a/b", "c.d"), "a_b__c_d");
+        assert_eq!(register_name("echo", "say hi"), "daemon__echo__say_hi");
+        assert_eq!(
+            register_name("client:echo", "say hi"),
+            "client__echo__say_hi"
+        );
+        assert_eq!(register_name("a/b", "c.d"), "daemon__a_b__c_d");
         let long = register_name(&"s".repeat(80), &"t".repeat(80));
         assert!(long.len() <= 128, "capped: {}", long.len());
+        assert!(
+            long.starts_with("daemon__"),
+            "home prefix survives the cap: {long}"
+        );
         assert!(long.contains('-'), "hash suffix present: {long}");
     }
 
@@ -201,7 +222,7 @@ mod tests {
             listed("echo", vec![tool("echo"), tool("echo"), bad_schema]),
         ]);
         assert_eq!(registered.len(), 1, "one clean registration survives");
-        assert_eq!(registered[0].namespaced, "echo__echo");
+        assert_eq!(registered[0].namespaced, "daemon__echo__echo");
         assert_eq!(registered[0].definition.provider_id, "mcp");
         assert_eq!(registered[0].definition.effect_json, UNKNOWN_EFFECT_JSON);
         assert!(

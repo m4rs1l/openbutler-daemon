@@ -114,10 +114,14 @@ impl TurnRunner {
         // session) or no definitions means no MCP tools — never a
         // guessed fallback set.
         let mut mcp_tools = super::execution::McpTurnTools::default();
-        if let Ok((_, owner, _, _)) = self.workspace_binding()
+        if let Ok((binding_host, owner, binding_origin, _)) = self.workspace_binding()
             && !owner.is_empty()
         {
-            for (registered, call_context) in self.register_mcp_tools(&owner).await {
+            let client_home = binding_host == openbutler_protocol::session::ExecutionHost::Client;
+            for (registered, call_context) in self
+                .register_mcp_tools(&owner, &binding_origin, client_home, &tool_workspace)
+                .await
+            {
                 call.tools.push(openbutler_protocol::sidecar::SidecarTool {
                     name: registered.namespaced.clone(),
                     description: Some(registered.sidecar_description.clone()),

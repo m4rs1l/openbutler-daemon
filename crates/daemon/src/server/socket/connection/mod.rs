@@ -17,7 +17,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use openbutler_protocol::job::{EXECUTOR_SUBSCRIBE, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult};
+use openbutler_protocol::job::{
+    EXECUTOR_SUBSCRIBE, HOST_CLOSED, HOST_DATA, HOST_OPENED, HostClosed, HostData, HostOpened,
+    HostedServerInfo, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult,
+};
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES};
 use serde_json::Value;
@@ -428,6 +431,28 @@ where
             };
             let origin_label = field("originLabel");
             let origin_platform = field("originPlatform");
+            // The origin's locally defined hosted servers (origin-
+            // scope MCP): ids and transports only, leniently parsed
+            // and filtered to the id alphabet the daemon itself
+            // accepts — anything else simply does not host.
+            let hosted_servers: Vec<HostedServerInfo> = request
+                .payload
+                .get("hostedServers")
+                .map(|value| {
+                    serde_json::from_value::<Vec<HostedServerInfo>>(value.clone())
+                        .unwrap_or_default()
+                })
+                .unwrap_or_default()
+                .into_iter()
+                .filter(|server| {
+                    !server.id.is_empty()
+                        && server.id.len() <= 59
+                        && server
+                            .id
+                            .chars()
+                            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+                })
+                .collect();
             let (enrolled_credential, claim_refusal) = match origin_store.claim_with_fields(
                 &origin,
                 &claim_account,
@@ -498,6 +523,7 @@ where
                     shell: negotiated_shell.clone(),
                     platform: origin_platform.clone().unwrap_or_default(),
                     sandbox: negotiated_sandbox.clone(),
+                    hosted_servers,
                 },
                 binding,
             );
@@ -583,6 +609,30 @@ where
                                         let _ = sender.map(|sender| sender.send(output));
                                     }
                                 }
+                                HOST_OPENED => {
+                                    if let Ok(opened) = serde_json::from_value::<HostOpened>(Value::Object(request.payload)) {
+                                        crate::executor::relay::hub().complete_opened(
+                                            &opened.session_id,
+                                            opened.ok,
+                                            opened.error,
+                                            opened.boundary,
+                                        );
+                                    }
+                                }
+                                HOST_DATA => {
+                                    if let Ok(data) = serde_json::from_value::<HostData>(Value::Object(request.payload)) {
+                                        crate::executor::relay::hub()
+                                            .forward_to_sidecar(&data.session_id, &data.data_base64)
+                                            .await;
+                                    }
+                                }
+                                HOST_CLOSED => {
+                                    if let Ok(closed) = serde_json::from_value::<HostClosed>(Value::Object(request.payload)) {
+                                        crate::executor::relay::hub()
+                                            .forward_closed(&closed.session_id, closed.error)
+                                            .await;
+                                    }
+                                }
                                 _ => {}
                             }
                         }
@@ -604,6 +654,9 @@ where
             // connection's slot (re-subscribe during disconnect).
             host.origin_registry()
                 .drop_origin_if_current(&origin, &mine);
+            // Hosted relay sessions die with their origin: transports
+            // close and openers fail instead of hanging.
+            crate::executor::relay::hub().close_origin(&origin).await;
             // The pump owed these waiters nothing more: close them so
             // every awaiting call fails now, not at its timeout (the
             // pinned sentence on the other side).

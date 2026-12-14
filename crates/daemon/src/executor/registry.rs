@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use openbutler_protocol::job::{JobOutput, JobResult};
+use openbutler_protocol::job::{HostedServerInfo, JobOutput, JobResult};
 use tokio::sync::{mpsc, oneshot};
 
 /// What a subscribed origin's connection carries: the outbound lane the
@@ -31,6 +31,10 @@ pub struct OriginHandle {
     /// declared at hello (`mxc` / `bwrap` / `seatbelt` / `none`);
     /// empty from an executor that declared none.
     pub sandbox: String,
+    /// The origin's locally defined hosted servers reported at
+    /// subscribe (origin-scope MCP; empty from executors without
+    /// hosted definitions).
+    pub hosted_servers: Vec<HostedServerInfo>,
 }
 
 /// Who claimed an origin: the account whose authenticated connection

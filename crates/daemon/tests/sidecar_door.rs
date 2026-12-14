@@ -547,6 +547,7 @@ async fn mcp_list_and_call_round_trip_through_the_door() {
         url: None,
         headers: Default::default(),
         oauth: false,
+        relay_session_id: None,
     }];
 
     let listed = door

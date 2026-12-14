@@ -32,6 +32,7 @@ fn subscribed(origin: &str) -> (OriginRegistry, mpsc::UnboundedReceiver<Vec<u8>>
             shell: "posix".to_owned(),
             platform: "linux-x86_64".to_owned(),
             sandbox: "bwrap".to_owned(),
+            hosted_servers: Vec::new(),
         },
         OriginBinding {
             account_id: "routing-test".to_owned(),

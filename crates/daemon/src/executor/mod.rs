@@ -17,6 +17,7 @@
 //! refusal sentences the door speaks.
 
 pub mod registry;
+pub mod relay;
 pub mod routing;
 
 /// The pinned failure for a workspace whose origin never answers

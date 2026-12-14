@@ -89,6 +89,9 @@ pub(crate) fn event_id(event: &SidecarEvent) -> Option<&str> {
         SidecarEvent::McpTools { request_id, .. } | SidecarEvent::McpResult { request_id, .. } => {
             Some(request_id)
         }
+        // Relay traffic carries no call id: route_event handles it
+        // before request-id matching.
+        SidecarEvent::HostData { .. } | SidecarEvent::HostClose { .. } => None,
     }
 }
 
@@ -101,6 +104,23 @@ impl SidecarDoor {
     /// the stream afterwards — a structured provider error ends the call
     /// without becoming a door error.
     pub(crate) async fn route_event(&self, event: SidecarEvent) {
+        // Origin-relay traffic is session-scoped, not call-scoped:
+        // bytes and closes go straight to the relay hub, which
+        // owns the session registry.
+        match &event {
+            SidecarEvent::HostData {
+                session_id,
+                data_base64,
+            } => {
+                crate::executor::relay::hub().route_from_sidecar_data(session_id, data_base64);
+                return;
+            }
+            SidecarEvent::HostClose { session_id } => {
+                crate::executor::relay::hub().route_from_sidecar_close(session_id);
+                return;
+            }
+            _ => {}
+        }
         let Some(id) = event_id(&event).map(str::to_owned) else {
             return;
         };

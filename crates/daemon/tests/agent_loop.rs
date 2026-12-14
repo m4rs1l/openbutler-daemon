@@ -307,18 +307,40 @@ async fn chat(
              data: [DONE]\n\n",
         ),
         "mcp_echo" => {
-            let offered = body.contains("echo__echo");
+            let offered = body.contains("__echo__echo");
             let has_result = body.contains("echo:hello-mcp");
+            let call_name = if body.contains("daemon__echo__echo") {
+                "daemon__echo__echo"
+            } else {
+                "echo__echo"
+            };
             if offered && !has_result {
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
-                    tool_call_chunk("echo__echo", "{\"text\":\"hello-mcp\"}"),
+                    tool_call_chunk(call_name, "{\"text\":\"hello-mcp\"}"),
                     finish_chunk("tool_calls"),
                 ))
             } else {
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     chunk(json!({ "role": "assistant", "content": "mcp done" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
+        "mcp_origin_echo" => {
+            let offered = body.contains("client__echo__echo");
+            let has_result = body.contains("echo:hello-mcp");
+            if offered && !has_result {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_call_chunk("client__echo__echo", "{\"text\":\"hello-mcp\"}"),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "origin mcp done" })),
                     finish_chunk("stop"),
                 ))
             }
@@ -3580,5 +3602,200 @@ async fn a_turn_calls_an_sse_mcp_tool() {
 
     let _ = server.kill();
     let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Origin-scope MCP end to end: the workspace binds a client
+/// origin whose executor (faked at the registry seam, with a real
+/// stdio fixture server behind it) hosts the echo server. The
+/// tool registers as `client__echo__echo` and the call rides the
+/// byte relay executor -> daemon hub -> sidecar transport -> back.
+#[tokio::test]
+async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
+    use base64::Engine as _;
+    use openbutler_protocol::job::{
+        HOST_CLOSE, HOST_INPUT, HOST_OPEN, HostInput, HostOpen, HostedServerInfo,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let root = temp_root("mcp-origin-turn");
+    let owner = "usr-MCP00004";
+    let origin = "org-origin-test-1";
+    let workspace = openbutler_daemon::WorkspaceStore::new(&root)
+        .upsert(
+            owner,
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            "/seed/workspace",
+            origin,
+            true,
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Loop session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "workspaceId": "{}",
+  "entries": [],
+  "conversation": []
+}}"#,
+        workspace.id
+    );
+    let record = parse_record(&json).expect("seed record parses");
+    match save_session(&root, &record, true).expect("seed save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+
+    // The fake executor: claims the origin in the registry, then
+    // acts like the real one at the frame seam — spawn the fixture
+    // server on host.open, relay bytes both ways, kill on close.
+    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<Vec<u8>>();
+    let handle = openbutler_daemon::executor::OriginHandle {
+        to_origin: tx,
+        pending: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        outputs: Arc::new(Mutex::new(std::collections::HashMap::new())),
+        shell: "posix".to_owned(),
+        platform: "test".to_owned(),
+        sandbox: "none".to_owned(),
+        hosted_servers: vec![HostedServerInfo {
+            id: "echo".to_owned(),
+            transport: "stdio".to_owned(),
+        }],
+    };
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    let outcome = host.origin_registry().subscribe(
+        origin,
+        handle,
+        openbutler_daemon::executor::OriginBinding {
+            account_id: owner.to_owned(),
+            session_id: "ses-fake".to_owned(),
+        },
+    );
+    assert!(matches!(
+        outcome,
+        openbutler_daemon::executor::SubscribeOutcome::Fresh
+    ));
+
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join("mcp-echo-server.mjs");
+    let executor_task = tokio::spawn(async move {
+        let mut child: Option<tokio::process::Child> = None;
+        let mut stdin: Option<tokio::process::ChildStdin> = None;
+        while let Some(frame) = rx.recv().await {
+            let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
+            else {
+                continue;
+            };
+            match request.action.as_str() {
+                HOST_OPEN => {
+                    let Ok(open) =
+                        serde_json::from_value::<HostOpen>(Value::Object(request.payload.clone()))
+                    else {
+                        continue;
+                    };
+                    let mut proc = tokio::process::Command::new("node")
+                        .arg(&fixture)
+                        .stdin(std::process::Stdio::piped())
+                        .stdout(std::process::Stdio::piped())
+                        .stderr(std::process::Stdio::null())
+                        .spawn()
+                        .expect("fixture server");
+                    stdin = proc.stdin.take();
+                    let mut stdout = proc.stdout.take().expect("stdout");
+                    child = Some(proc);
+                    openbutler_daemon::executor::relay::hub().complete_opened(
+                        &open.session_id,
+                        true,
+                        None,
+                        Some("none".to_owned()),
+                    );
+                    let sid = open.session_id.clone();
+                    tokio::spawn(async move {
+                        let mut buffer = [0u8; 8192];
+                        loop {
+                            match stdout.read(&mut buffer).await {
+                                Ok(0) | Err(_) => break,
+                                Ok(count) => {
+                                    openbutler_daemon::executor::relay::hub()
+                                        .forward_to_sidecar(
+                                            &sid,
+                                            &base64::engine::general_purpose::STANDARD
+                                                .encode(&buffer[..count]),
+                                        )
+                                        .await;
+                                }
+                            }
+                        }
+                    });
+                }
+                HOST_INPUT => {
+                    if let Ok(input) =
+                        serde_json::from_value::<HostInput>(Value::Object(request.payload.clone()))
+                        && let Ok(bytes) =
+                            base64::engine::general_purpose::STANDARD.decode(&input.data_base64)
+                        && let Some(stdin) = stdin.as_mut()
+                    {
+                        let _ = stdin.write_all(&bytes).await;
+                        let _ = stdin.flush().await;
+                    }
+                }
+                HOST_CLOSE => {
+                    if let Some(mut proc) = child.take() {
+                        let _ = proc.kill().await;
+                    }
+                    stdin = None;
+                }
+                _ => {}
+            }
+        }
+        if let Some(mut proc) = child {
+            let _ = proc.kill().await;
+        }
+    });
+
+    let (addr, mock) = mock_server().await;
+    let door = spawn_door().await;
+    openbutler_daemon::executor::relay::register_door(&door);
+    let runner = TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+        .await
+        .expect("open");
+    let turn = runner
+        .send(request("mcp_origin_echo", addr, UserEntrySource::Web))
+        .await
+        .expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    {
+        let bodies = mock.bodies.lock().unwrap();
+        assert!(
+            bodies[0].contains("client__echo__echo"),
+            "the origin tool was offered under its home name: {}",
+            bodies[0]
+        );
+        assert!(
+            bodies.len() >= 2 && bodies[1].contains("echo:hello-mcp"),
+            "the relayed result paired into the next request: {:?}",
+            bodies.get(1)
+        );
+    }
+
+    openbutler_daemon::executor::relay::hub()
+        .close_origin(origin)
+        .await;
+    host.origin_registry().drop_origin(origin);
+    // Releasing the hub's door clone lets the sidecar child exit
+    // with this test's runtime instead of pinning it forever; the
+    // fake executor ends when its last sender drops.
+    openbutler_daemon::executor::relay::clear_door();
+    let _ = tokio::time::timeout(Duration::from_secs(5), executor_task).await;
     let _ = std::fs::remove_dir_all(&root);
 }

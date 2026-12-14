@@ -535,6 +535,23 @@ impl SidecarDoor {
         }
     }
 
+    /// Writes one unsolicited host-relay command (origin MCP
+    /// bytes or a session close) without a waiter: the sidecar's
+    /// relay transports consume these in their message pump.
+    pub async fn send_host_command(&self, command: SidecarCommand) -> Result<(), DoorError> {
+        self.ensure_ready().await?;
+        let line = serde_json::to_string(&command)
+            .map_err(|error| DoorError::Io(format!("command encoding: {error}")))?;
+        let mut guard = self.inner.writes.lock().await;
+        match guard.as_mut() {
+            Some(writes) => writes
+                .write_line(&line)
+                .await
+                .map_err(|error| DoorError::Io(error.to_string())),
+            None => Err(DoorError::Io("sidecar is not running".to_owned())),
+        }
+    }
+
     /// Admit queued calls while there is room: capacity check, claim and
     /// write form one critical section under the writer lock, so pump,
     /// cancel and expiry never disagree about a call. Only the admission

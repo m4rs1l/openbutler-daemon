@@ -403,6 +403,7 @@ pub fn resolved_definitions(
                     url: None,
                     headers: BTreeMap::new(),
                     oauth: false,
+                    relay_session_id: None,
                 });
             }
             McpServerState::Http {
@@ -420,6 +421,7 @@ pub fn resolved_definitions(
                 url: Some(url),
                 headers: resolve_refs(&headers),
                 oauth: oauth.is_some(),
+                relay_session_id: None,
             }),
         }
     }

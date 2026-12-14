@@ -94,6 +94,7 @@ fn remote_handle() -> (OriginHandle, mpsc::UnboundedReceiver<Vec<u8>>) {
         shell: "posix".to_owned(),
         platform: "linux-x86_64".to_owned(),
         sandbox: "bwrap".to_owned(),
+        hosted_servers: Vec::new(),
     };
     (handle, rx)
 }

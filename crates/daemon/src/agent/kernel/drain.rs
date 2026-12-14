@@ -262,7 +262,12 @@ impl TurnRunner {
                         // A chat step never answers with a structured object;
                         // the review calls read theirs on their own path.
                         // MCP request/response events never ride a call stream.
-                        SidecarEvent::McpTools { .. } | SidecarEvent::McpResult { .. } => {}
+                        // Host-relay events never ride one either (the door
+                        // routes them to the relay hub before dispatch).
+                        SidecarEvent::McpTools { .. }
+                        | SidecarEvent::McpResult { .. }
+                        | SidecarEvent::HostData { .. }
+                        | SidecarEvent::HostClose { .. } => {}
                         SidecarEvent::Object { .. } => {}
                     },
                     Some(Err(DoorError::Cancelled)) => {

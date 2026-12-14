@@ -60,6 +60,9 @@ impl TurnRunner {
     pub(crate) async fn register_mcp_tools(
         &self,
         account_id: &str,
+        origin: &str,
+        client_home: bool,
+        workspace_root: &Path,
     ) -> Vec<(
         crate::tool_runtime::execution::mcp::RegisteredMcpTool,
         std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
@@ -72,9 +75,6 @@ impl TurnRunner {
                     return Vec::new();
                 }
             };
-        if servers.is_empty() {
-            return Vec::new();
-        }
         // OAuth servers carry no credential in their definition: the
         // daemon resolves a fresh bearer per turn (refreshing when
         // due) and injects it as the Authorization header. The
@@ -121,6 +121,68 @@ impl TurnRunner {
                     );
                 }
             }
+        }
+        // Origin-scope servers: definitions live on the client
+        // machine, reported at subscribe. Opening a session here
+        // (before discovery) puts the executor's hosted process
+        // behind the sidecar's relay transport for this turn; an
+        // origin that cannot answer simply contributes no tools.
+        if client_home && !origin.is_empty() {
+            let origin_registry = self
+                .host
+                .upgrade()
+                .map(|host| host.origin_registry().clone());
+            if let Some(handle) = origin_registry
+                .as_ref()
+                .and_then(|registry| registry.get(origin))
+            {
+                let binding = origin_registry
+                    .as_ref()
+                    .and_then(|registry| registry.binding(origin));
+                let bound_to_account = binding.as_ref().is_none_or(|binding| {
+                    binding.account_id.is_empty() || binding.account_id == account_id
+                });
+                if !bound_to_account {
+                    eprintln!(
+                        "openbutlerd: origin {origin} is claimed by another account; its hosted MCP servers are not offered"
+                    );
+                } else {
+                    for info in &handle.hosted_servers {
+                        if info.transport != "stdio" {
+                            continue;
+                        }
+                        let root_text = workspace_root.display().to_string();
+                        match crate::executor::relay::hub()
+                            .open_session(&handle, origin, &info.id, &root_text)
+                            .await
+                        {
+                            Ok(session_id) => {
+                                servers.push(openbutler_protocol::sidecar::McpServerDef {
+                                    id: format!("client:{}", info.id),
+                                    transport: "relay".to_owned(),
+                                    command: None,
+                                    args: Vec::new(),
+                                    env: std::collections::BTreeMap::new(),
+                                    cwd: None,
+                                    url: None,
+                                    headers: std::collections::BTreeMap::new(),
+                                    oauth: false,
+                                    relay_session_id: Some(session_id),
+                                })
+                            }
+                            Err(error) => {
+                                eprintln!(
+                                    "openbutlerd: hosted MCP server {} on {origin} unavailable: {error}",
+                                    info.id
+                                );
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if servers.is_empty() {
+            return Vec::new();
         }
         let servers = std::sync::Arc::new(servers);
         let listed = match self.door.mcp_list(account_id, (*servers).clone()).await {

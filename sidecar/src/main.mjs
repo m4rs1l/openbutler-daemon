@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 
 import { PROVIDER_KEYS } from "./providers.mjs";
 import { readCommands, writeEvent } from "./framing.mjs";
-import { handleMcp } from "./mcp.mjs";
+import { closeHostSession, feedHostData, handleMcp } from "./mcp.mjs";
 import { classify, runCall, runReview } from "./runner.mjs";
 
 const PROTOCOL_VERSION = 1;
@@ -95,6 +95,14 @@ export function start() {
     }
     if (command?.type === "call") {
       void handleCall(command);
+      return;
+    }
+    if (command?.type === "host.data" && typeof command.sessionId === "string") {
+      feedHostData(command.sessionId, command.dataBase64);
+      return;
+    }
+    if (command?.type === "host.closed" && typeof command.sessionId === "string") {
+      closeHostSession(command.sessionId);
       return;
     }
     if (command?.type === "mcp.list" || command?.type === "mcp.call") {

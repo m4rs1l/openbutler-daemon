@@ -1838,7 +1838,7 @@ dependencies = [
 [[package]]
 name = "openbutler-protocol"
 version = "0.1.0"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=4f9bf855dcefc5e81205e47be1478995999f1e71#4f9bf855dcefc5e81205e47be1478995999f1e71"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=f8162eb3c0e5cd9ffdfd0f21ea9bd65e0f333b47#f8162eb3c0e5cd9ffdfd0f21ea9bd65e0f333b47"
 dependencies = [
  "schemars",
  "serde",

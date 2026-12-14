@@ -14,6 +14,69 @@ import { StdioMCPTransport } from "@ai-sdk/mcp/mcp-stdio";
 
 const pool = new Map();
 
+/// Live relay transports by session id: the daemon opens these on
+/// the origin machine and forwards executor bytes here as
+/// `host.data` commands; this side pushes message bytes back as
+/// `host-data` events. One session, one transport — a replaced
+/// pool entry closes its transports, which closes their sessions.
+const relayTransports = new Map();
+
+/// Feeds one executor stdout chunk into its transport's line
+/// buffer, completing whole JSON-RPC messages to `onmessage`.
+export function feedHostData(sessionId, dataBase64) {
+  relayTransports.get(sessionId)?.feed(Buffer.from(dataBase64 ?? "", "base64"));
+}
+
+/// Ends one relay transport (its origin process is gone).
+export function closeHostSession(sessionId) {
+  relayTransports.get(sessionId)?.closed();
+}
+
+class RelayTransport {
+  constructor(sessionId, emit) {
+    this.sessionId = sessionId;
+    this.emit = emit;
+    this.buffer = "";
+  }
+
+  async start() {
+    relayTransports.set(this.sessionId, this);
+  }
+
+  async send(message) {
+    this.emit({
+      type: "host-data",
+      sessionId: this.sessionId,
+      dataBase64: Buffer.from(JSON.stringify(message) + "\n").toString("base64"),
+    });
+  }
+
+  async close() {
+    relayTransports.delete(this.sessionId);
+    this.emit({ type: "host-close", sessionId: this.sessionId });
+  }
+
+  feed(bytes) {
+    this.buffer += bytes.toString("utf8");
+    let newline;
+    while ((newline = this.buffer.indexOf("\n")) >= 0) {
+      const line = this.buffer.slice(0, newline);
+      this.buffer = this.buffer.slice(newline + 1);
+      if (!line.trim()) continue;
+      try {
+        this.onmessage?.(JSON.parse(line));
+      } catch (error) {
+        this.onerror?.(error instanceof Error ? error : new Error(String(error)));
+      }
+    }
+  }
+
+  closed() {
+    relayTransports.delete(this.sessionId);
+    this.onclose?.();
+  }
+}
+
 function messageOf(error) {
   return error?.message ? String(error.message) : String(error);
 }
@@ -38,9 +101,13 @@ function keyFor(accountKey, servers) {
   return `${accountKey}:${hash}`;
 }
 
-async function connectOne(server) {
+async function connectOne(server, emit) {
   let transport;
-  if (server.transport === "stdio") {
+  if (server.transport === "relay") {
+    // The daemon already opened this session on the origin; the
+    // transport only registers and relays bytes.
+    transport = new RelayTransport(server.relaySessionId, emit);
+  } else if (server.transport === "stdio") {
     transport = new StdioMCPTransport({
       command: server.command,
       args: server.args ?? [],
@@ -61,7 +128,7 @@ async function connectOne(server) {
 /// The pool entry for one account configuration: connects what is
 /// missing (in parallel), replaces whatever a previous configuration
 /// for the same account left behind.
-async function ensurePool(accountKey, servers) {
+async function ensurePool(accountKey, servers, emit) {
   const list = servers ?? [];
   const key = keyFor(accountKey, list);
   const existing = pool.get(key);
@@ -90,7 +157,7 @@ async function ensurePool(accountKey, servers) {
   entry.connecting = Promise.all(
     list.map(async (server) => {
       try {
-        entry.clients.set(server.id, await connectOne(server));
+        entry.clients.set(server.id, await connectOne(server, emit));
       } catch (error) {
         entry.errors.set(server.id, messageOf(error));
       }
@@ -105,7 +172,7 @@ export async function handleMcp(command, emit) {
   try {
     if (command.type === "mcp.list") {
       const servers = command.servers ?? [];
-      const entry = await ensurePool(command.accountKey, servers);
+      const entry = await ensurePool(command.accountKey, servers, emit);
       const listed = [];
       for (const server of servers) {
         const client = entry.clients.get(server.id);
@@ -135,7 +202,7 @@ export async function handleMcp(command, emit) {
     }
 
     if (command.type === "mcp.call") {
-      const entry = await ensurePool(command.accountKey, command.servers ?? []);
+      const entry = await ensurePool(command.accountKey, command.servers ?? [], emit);
       const client = entry.clients.get(command.serverId);
       if (!client) {
         emit(errorEvent(command.requestId, entry.errors.get(command.serverId) ?? "server not connected"));

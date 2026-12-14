@@ -84,6 +84,10 @@ impl DoorExecutor {
                 None => {
                     let (door, _ready) =
                         SidecarDoor::spawn(self.config.clone(), self.logger()).await?;
+                    // The origin relay forwards executor bytes
+                    // through this one door; register it where the
+                    // pump can reach it.
+                    crate::executor::relay::register_door(&door);
                     *guard = Some(door.clone());
                     door
                 }

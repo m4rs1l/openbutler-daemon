@@ -21,6 +21,7 @@ mod route;
 mod supervisor;
 
 pub use config::{DoorConfig, Lane};
+pub(crate) use door::DoorInner;
 pub use door::{CallStream, SidecarDoor, sidecar_call};
 pub use error::DoorError;
 pub use supervisor::DoorState;
