@@ -3547,13 +3547,15 @@ async fn a_turn_calls_an_http_mcp_tool() {
         .expect("turn");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
 
-    let bodies = mock.bodies.lock().unwrap();
-    assert!(bodies.len() >= 2, "the tool result rode a second request");
-    assert!(
-        bodies[1].contains("echo:hello-mcp"),
-        "the HTTP MCP result paired into the next request: {}",
-        bodies[1]
-    );
+    {
+        let bodies = mock.bodies.lock().unwrap();
+        assert!(bodies.len() >= 2, "the tool result rode a second request");
+        assert!(
+            bodies[1].contains("echo:hello-mcp"),
+            "the HTTP MCP result paired into the next request: {}",
+            bodies[1]
+        );
+    }
 
     let _ = server.kill().await;
     let _ = server.wait().await;
@@ -3619,13 +3621,15 @@ async fn a_turn_calls_an_sse_mcp_tool() {
         .expect("turn");
     assert_eq!(turn.outcome, TurnOutcome::Completed);
 
-    let bodies = mock.bodies.lock().unwrap();
-    assert!(bodies.len() >= 2, "the tool result rode a second request");
-    assert!(
-        bodies[1].contains("echo:hello-mcp"),
-        "the SSE MCP result paired into the next request: {}",
-        bodies[1]
-    );
+    {
+        let bodies = mock.bodies.lock().unwrap();
+        assert!(bodies.len() >= 2, "the tool result rode a second request");
+        assert!(
+            bodies[1].contains("echo:hello-mcp"),
+            "the SSE MCP result paired into the next request: {}",
+            bodies[1]
+        );
+    }
 
     let _ = server.kill().await;
     let _ = server.wait().await;
@@ -4213,11 +4217,20 @@ async fn a_long_command_streams_its_output_to_attached_clients() {
             saw_live_first_line = true;
         }
     }
+    let persisted = saved(&root);
     assert!(
         saw_live_first_line,
-        "a live frame showed the running entry with only the first line"
+        "a live frame showed the running entry with only the first line; \
+         persisted tool results: {:?}",
+        persisted
+            .entries
+            .iter()
+            .filter_map(|entry| match entry {
+                SessionEntry::Tool { result, .. } => Some(result.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
     );
-    let persisted = saved(&root);
     assert_eq!(view, persisted.entries, "the applied view ends settled");
 
     let _ = std::fs::remove_dir_all(&root);
