@@ -85,4 +85,6 @@ const server = createServer(async (req, res) => {
   res.writeHead(404);
   res.end();
 });
-server.listen(port, "127.0.0.1");
+server.listen(port, "127.0.0.1", () => {
+  console.log(`PORT=${server.address().port}`);
+});

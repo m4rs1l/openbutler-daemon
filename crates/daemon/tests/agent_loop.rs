@@ -160,6 +160,40 @@ async fn spawn_door() -> SidecarDoor {
     door
 }
 
+/// Spawn a node MCP fixture server bound to an OS-assigned port
+/// and learn that port from its stdout (`PORT=<n>` on listen).
+/// Probe-bind-drop allocation raced every other listener for the
+/// same ephemeral port between the probe closing and the fixture
+/// binding — the origin HTTP test flaked once on Ubuntu that way.
+async fn spawn_fixture_server(fixture_file: &str) -> (tokio::process::Child, u16) {
+    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("tests")
+        .join("fixtures")
+        .join(fixture_file);
+    let mut server = tokio::process::Command::new("node")
+        .arg(&fixture)
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("fixture server");
+    let mut stdout = tokio::io::BufReader::new(server.stdout.take().expect("fixture stdout"));
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(10), async {
+        use tokio::io::AsyncBufReadExt as _;
+        stdout.read_line(&mut line).await
+    })
+    .await;
+    assert!(
+        matches!(read, Ok(Ok(_))),
+        "the {fixture_file} fixture reported its port: {line:?}"
+    );
+    let port: u16 = line
+        .strip_prefix("PORT=")
+        .and_then(|text| text.trim().parse().ok())
+        .unwrap_or_else(|| panic!("the {fixture_file} fixture reported its bound port: {line:?}"));
+    (server, port)
+}
+
 // --- the mock provider ------------------------------------------------------
 
 #[derive(Clone, Default)]
@@ -3459,29 +3493,7 @@ async fn a_turn_without_the_sandbox_offers_no_stdio_mcp_tools() {
 async fn a_turn_calls_an_http_mcp_tool() {
     // The fixture server on an ephemeral port, spawned by the test
     // the way a user's HTTP MCP endpoint would already be running.
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = probe.local_addr().expect("addr").port();
-    drop(probe);
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("mcp-echo-http-server.mjs");
-    let mut server = std::process::Command::new("node")
-        .arg(&fixture)
-        .env("MCP_TEST_PORT", port.to_string())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("fixture server");
-    let mut up = false;
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            up = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(up, "the http fixture came up");
+    let (mut server, port) = spawn_fixture_server("mcp-echo-http-server.mjs").await;
 
     let root = temp_root("mcp-http-turn");
     let owner = "usr-MCP00002";
@@ -3543,8 +3555,8 @@ async fn a_turn_calls_an_http_mcp_tool() {
         bodies[1]
     );
 
-    let _ = server.kill();
-    let _ = server.wait();
+    let _ = server.kill().await;
+    let _ = server.wait().await;
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -3553,29 +3565,7 @@ async fn a_turn_calls_an_http_mcp_tool() {
 /// event stream, and the call pairs like any other tool.
 #[tokio::test]
 async fn a_turn_calls_an_sse_mcp_tool() {
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
-    let port = probe.local_addr().expect("addr").port();
-    drop(probe);
-    let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("mcp-echo-sse-server.mjs");
-    let mut server = std::process::Command::new("node")
-        .arg(&fixture)
-        .env("MCP_TEST_PORT", port.to_string())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("fixture server");
-    let mut up = false;
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", port)).is_ok() {
-            up = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(up, "the sse fixture came up");
+    let (mut server, port) = spawn_fixture_server("mcp-echo-sse-server.mjs").await;
 
     let root = temp_root("mcp-sse-turn");
     let owner = "usr-MCP00003";
@@ -3637,8 +3627,8 @@ async fn a_turn_calls_an_sse_mcp_tool() {
         bodies[1]
     );
 
-    let _ = server.kill();
-    let _ = server.wait();
+    let _ = server.kill().await;
+    let _ = server.wait().await;
     let _ = std::fs::remove_dir_all(&root);
 }
 
@@ -3889,29 +3879,7 @@ async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
     };
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    let probe = std::net::TcpListener::bind("127.0.0.1:0").expect("bind probe");
-    let fixture_port = probe.local_addr().expect("addr").port();
-    drop(probe);
-    let fixture_path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests")
-        .join("fixtures")
-        .join("mcp-echo-http-server.mjs");
-    let mut fixture_server = std::process::Command::new("node")
-        .arg(&fixture_path)
-        .env("MCP_TEST_PORT", fixture_port.to_string())
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .expect("http fixture server");
-    let mut up = false;
-    for _ in 0..50 {
-        if std::net::TcpStream::connect(("127.0.0.1", fixture_port)).is_ok() {
-            up = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
-    assert!(up, "the http fixture came up");
+    let (mut fixture_server, fixture_port) = spawn_fixture_server("mcp-echo-http-server.mjs").await;
 
     let root = temp_root("mcp-origin-http-turn");
     let owner = "usr-MCP00005";
@@ -4093,8 +4061,8 @@ async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
     openbutler_daemon::executor::relay::clear_door();
     openbutler_daemon::executor::relay::clear_registry();
     let _ = tokio::time::timeout(Duration::from_secs(5), executor_task).await;
-    let _ = fixture_server.kill();
-    let _ = fixture_server.wait();
+    let _ = fixture_server.kill().await;
+    let _ = fixture_server.wait().await;
     let _ = std::fs::remove_dir_all(&root);
 }
 
