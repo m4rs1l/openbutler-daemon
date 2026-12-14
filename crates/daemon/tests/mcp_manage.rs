@@ -160,7 +160,7 @@ fn list_answers_the_source_screen() {
     assert_eq!(rendered[1], "No MCP servers configured.");
     assert_eq!(
         rendered[2],
-        "Manage servers with openbutler mcp. Credentials are environment-variable references, not saved values."
+        "Manage servers with openbutler daemon mcp. Credentials are environment-variable references, not saved values."
     );
     assert_eq!(rendered[3], "");
     assert_eq!(rendered.len(), 4);

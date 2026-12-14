@@ -264,7 +264,7 @@ fn list(data_dir: &Path, account_id: &str) -> Result<Value, String> {
     }
     lines.push(crate::shape::screen_line(
         "info",
-        "Manage servers with openbutler mcp. Credentials are environment-variable references, not saved values.",
+        "Manage servers with openbutler daemon mcp. Credentials are environment-variable references, not saved values.",
     ));
     lines.push(crate::shape::screen_line("plain", ""));
     Ok(json!({ "servers": listed, "lines": lines }))
