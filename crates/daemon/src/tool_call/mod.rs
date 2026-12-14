@@ -67,6 +67,16 @@ pub trait AskPort: Send + Sync + std::fmt::Debug {
     fn ask(&self, text: String, options: Option<Vec<String>>) -> AskFuture;
 }
 
+/// Live output forwarding for one call: chunk text as a backend
+/// produces it (merged stdout/stderr in arrival order). The
+/// kernel attaches one for `execute_command` so attached clients
+/// see the run grow; the agent still receives only the final
+/// result. Backends that cannot stream (one-shot captures, MCP
+/// request/response) simply never call it.
+pub trait OutputSink: Send + Sync + std::fmt::Debug {
+    fn on_output(&self, text: &str);
+}
+
 /// Everything a tool needs, owned by the host: the validated input (the
 /// timeout field already removed), the policy in force, and the paths.
 /// One MCP tool's call state: the door, the account's resolved
@@ -148,6 +158,9 @@ pub struct ToolCallContext {
     /// The MCP call state when this call named a registered MCP
     /// tool; `None` for every workspace tool.
     pub mcp: Option<Arc<McpCallContext>>,
+    /// Live output forwarding for this call (see `OutputSink`);
+    /// `None` outside a driven turn or for tools with no stream.
+    pub output_sink: Option<Arc<dyn OutputSink>>,
     /// The executor-origin registry the routed gate and backend
     /// resolve origins against: the host's registry on a driven
     /// turn (wired by the kernel), a fresh empty one otherwise —
@@ -225,6 +238,7 @@ impl ToolCallContext {
             command_shell,
             ask,
             mcp: None,
+            output_sink: None,
             stop: None,
             origin_registry: Arc::new(crate::executor::OriginRegistry::default()),
         })
@@ -247,6 +261,13 @@ impl ToolCallContext {
     /// The signed-in owner's account for this call: the container
     /// backend resolves that account's own sandbox from it. Local calls
     /// without an owner keep the empty default from `new`.
+    /// Attaches the live output sink for a streaming call (the
+    /// batch loop wires its publish path in for `execute_command`).
+    pub fn with_output_sink(mut self, sink: Option<Arc<dyn OutputSink>>) -> Self {
+        self.output_sink = sink;
+        self
+    }
+
     /// Attaches the MCP call state for a registered MCP tool call.
     pub fn with_mcp(mut self, mcp: Arc<McpCallContext>) -> Self {
         self.mcp = Some(mcp);

@@ -110,6 +110,7 @@ fn spawn_reader<R: Read + Send + 'static>(
     capture: Arc<Mutex<StreamCapture>>,
     channel: &'static str,
     session: Option<String>,
+    sink: Option<Arc<dyn crate::tool_call::OutputSink>>,
 ) -> std::thread::JoinHandle<()> {
     std::thread::spawn(move || {
         let mut pipe = match pipe {
@@ -126,6 +127,9 @@ fn spawn_reader<R: Read + Send + 'static>(
                 Ok(0) => break,
                 Ok(count) => {
                     let text = decoder.push(&buffer[..count]);
+                    if let Some(sink) = &sink {
+                        sink.on_output(&text);
+                    }
                     if let Ok(mut capture) = capture.lock() {
                         capture.append(&text, channel, session.as_deref());
                     }
@@ -134,10 +138,13 @@ fn spawn_reader<R: Read + Send + 'static>(
             }
         }
         let tail = decoder.finish();
-        if !tail.is_empty()
-            && let Ok(mut capture) = capture.lock()
-        {
-            capture.append(&tail, channel, session.as_deref());
+        if !tail.is_empty() {
+            if let Some(sink) = &sink {
+                sink.on_output(&tail);
+            }
+            if let Ok(mut capture) = capture.lock() {
+                capture.append(&tail, channel, session.as_deref());
+            }
         }
     })
 }
@@ -158,7 +165,7 @@ fn run_shell_mxc(
     timeout: Duration,
     shell: &shell::ResolvedShell,
 ) -> Value {
-    use mxc_sdk::v1::policy::FilesystemPolicy;
+    use mxc_sdk::v1::policy::{FilesystemPolicy, UiPolicy};
     use mxc_sdk::v1::{ContainerRequest, RunOptions, run};
 
     // The command line the sandboxed shell receives, built by the
@@ -205,6 +212,14 @@ fn run_shell_mxc(
         .or_else(|| working_directory.strip_prefix(r"\\.\"))
         .unwrap_or(&working_directory)
         .to_owned();
+    // Win32k must be reachable or USER32-importing workloads
+    // (node, PowerShell) die at DLL initialization inside the
+    // container (0xC0000142, measured). Clipboard and input
+    // injection stay off by default.
+    request.ui = Some(UiPolicy {
+        disable: false,
+        ..Default::default()
+    });
     request.working_directory = Some(working_directory);
     // MXC requires these two; TEMP/TMP keep per-user files inside the
     // granted scratch tree.
@@ -474,8 +489,15 @@ pub(super) fn run_shell(
             Arc::clone(&stdout_capture),
             "stdout",
             session.clone(),
+            env.output_sink.clone(),
         ),
-        spawn_reader(stderr_pipe, Arc::clone(&stderr_capture), "stderr", session),
+        spawn_reader(
+            stderr_pipe,
+            Arc::clone(&stderr_capture),
+            "stderr",
+            session,
+            env.output_sink.clone(),
+        ),
     ];
 
     // One absolute deadline for the whole tree.

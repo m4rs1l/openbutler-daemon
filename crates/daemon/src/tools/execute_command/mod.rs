@@ -43,6 +43,9 @@ pub struct ExecuteEnvironment {
     /// The turn's stop flag: a running command polls it and is killed the
     /// moment the owner stops the turn, instead of waiting out the timeout.
     pub stop: Option<Arc<AtomicBool>>,
+    /// Live output forwarding (the kernel's publish sink for this
+    /// call); `None` for scope-only probes and direct callers.
+    pub output_sink: Option<Arc<dyn crate::tool_call::OutputSink>>,
 }
 
 /// Whether the owner has asked the running turn to stop.
@@ -175,6 +178,7 @@ mod spawn_guard_tests {
             session_id: None,
             data_dir: dir.clone(),
             stop: None,
+            output_sink: None,
         };
         // Bypass every resolver: the spawn gets the state directory
         // itself as its cwd (defence in depth, enforcement point 6).
@@ -187,6 +191,83 @@ mod spawn_guard_tests {
                 .unwrap_or_default()
                 .contains("should-not-run"),
             "no process ever started"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The sink temporal pin for the plain spawn: the first line
+    /// reaches the sink while the command still sleeps between
+    /// its writes — streaming proven by arrival order, not by
+    /// post-hoc draining.
+    #[test]
+    fn output_chunks_reach_the_sink_while_the_command_runs() {
+        use std::sync::Mutex;
+        use std::time::Instant;
+
+        #[derive(Debug, Default)]
+        struct RecordingSink {
+            seen: Arc<Mutex<Vec<(Instant, String)>>>,
+        }
+        impl crate::tool_call::OutputSink for RecordingSink {
+            fn on_output(&self, text: &str) {
+                self.seen
+                    .lock()
+                    .unwrap()
+                    .push((Instant::now(), text.to_owned()));
+            }
+        }
+
+        let dir = std::env::temp_dir().join(format!(
+            "ob-test-spawn-sink-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .expect("clock")
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).expect("dir");
+        let sink = Arc::new(RecordingSink::default());
+        // The data directory sits beside the workspace, never inside
+        // it: a root may never overlap the state set.
+        let data_dir = dir.parent().expect("parent").join(format!(
+            "{}-data",
+            dir.file_name().expect("name").to_string_lossy()
+        ));
+        std::fs::create_dir_all(&data_dir).expect("data dir");
+        let env = ExecuteEnvironment {
+            workspace_root: dir.clone(),
+            scratch_root: dir.join("scratch"),
+            command_shell: None,
+            session_id: None,
+            data_dir: data_dir.clone(),
+            stop: None,
+            output_sink: Some(sink.clone()),
+        };
+        let started = Instant::now();
+        let value = run_shell(
+            "node -e \"process.stdout.write('first-line\\n'); setTimeout(()=>process.stdout.write('second-line\\n'), 3000)\"",
+            &dir,
+            &env,
+            Duration::from_secs(30),
+        );
+        assert_eq!(value["status"], "completed", "{value}");
+        let seen = sink.seen.lock().unwrap();
+        let first = seen
+            .iter()
+            .find(|(_, text)| text.contains("first-line"))
+            .expect("first chunk streamed");
+        let second = seen
+            .iter()
+            .find(|(_, text)| text.contains("second-line"))
+            .expect("second chunk streamed");
+        assert!(
+            first.0 < started + Duration::from_millis(2500),
+            "first chunk arrived during the run, not after it: {:?}",
+            first.0 - started
+        );
+        assert!(
+            second.0 > first.0 + Duration::from_secs(2),
+            "chunks keep arrival order across the sleep"
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

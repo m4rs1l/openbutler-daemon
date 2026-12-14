@@ -151,3 +151,141 @@ fn grep_lines_parse_windows_drives() {
     assert_eq!(line, 12);
     assert_eq!(text, "hello: world");
 }
+
+/// The sink temporal pin: the first chunk reaches the caller's
+/// output sink while the job is still running — before the
+/// origin is released to send its result. Streaming is proven by
+/// ordering against the release signal, not by inspection.
+#[tokio::test]
+async fn execute_command_chunks_reach_the_sink_before_the_result() {
+    use crate::tool_call::OutputSink;
+    use std::time::Instant;
+
+    #[derive(Debug, Default)]
+    struct RecordingSink {
+        seen: Arc<Mutex<Vec<(Instant, String)>>>,
+    }
+    impl OutputSink for RecordingSink {
+        fn on_output(&self, text: &str) {
+            self.seen
+                .lock()
+                .unwrap()
+                .push((Instant::now(), text.to_owned()));
+        }
+    }
+
+    let (handle, mut to_origin_rx) = fake_handle();
+    let backend = RemoteExecutorBackend::new(handle.clone());
+    let (release_tx, release_rx) = tokio::sync::oneshot::channel::<()>();
+    let pump_handle = handle.clone();
+    let pump = tokio::spawn(async move {
+        let bytes = to_origin_rx.recv().await.expect("run frame");
+        let frame: DaemonRequest =
+            serde_json::from_slice(bytes.strip_suffix(b"\n").unwrap_or(&bytes))
+                .expect("run parses");
+        let job_id = frame.payload["jobId"].as_str().expect("job id").to_owned();
+        let sender = pump_handle
+            .outputs
+            .lock()
+            .unwrap()
+            .get(&job_id)
+            .cloned()
+            .expect("output lane registered");
+        let _ = sender.send(JobOutput {
+            job_id: job_id.clone(),
+            seq: 0,
+            stream: "stdout".to_owned(),
+            chunk: "first-line\n".to_owned(),
+        });
+        let _ = release_rx.await;
+        let _ = sender.send(JobOutput {
+            job_id: job_id.clone(),
+            seq: 1,
+            stream: "stdout".to_owned(),
+            chunk: "second-line\n".to_owned(),
+        });
+        let waiter = pump_handle
+            .pending
+            .lock()
+            .unwrap()
+            .remove(&job_id)
+            .expect("result waiter registered");
+        let _ = waiter.send(JobResult {
+            job_id,
+            state: "finished".to_owned(),
+            exit_code: Some(0),
+            error: None,
+            boundary: None,
+        });
+    });
+
+    let dir = std::env::temp_dir().join(format!("ob-remote-sink-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let definition = native_definition("execute_command", &dir, None).expect("definition");
+    let sink = Arc::new(RecordingSink::default());
+    let context = ToolCallContext::new(
+        json!({ "command": "flood" }),
+        ApprovalMode::Workspace,
+        dir.clone(),
+        ExecutionHost::Client,
+        dir.clone(),
+        dir.clone(),
+        "ses-AAAAAAAAA".to_owned(),
+        None,
+    )
+    .expect("context")
+    .with_output_sink(Some(sink.clone() as Arc<dyn OutputSink>));
+    let exec = tokio::spawn(async move { backend.execute(&definition, context).await });
+
+    // Until the pump is released, only the first chunk may arrive:
+    // observing it here proves forwarding happens during the run,
+    // not buffered to the end.
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        let arrived = {
+            let seen = sink.seen.lock().unwrap();
+            seen.iter().any(|(_, text)| text.contains("first-line"))
+        };
+        if arrived {
+            break;
+        }
+        assert!(Instant::now() < deadline, "first chunk never streamed");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    {
+        let seen = sink.seen.lock().unwrap();
+        assert!(
+            seen.iter().all(|(_, text)| !text.contains("second-line")),
+            "the second chunk must not arrive before release: {seen:?}"
+        );
+    }
+    let _ = release_tx.send(());
+    let result = exec.await.expect("execute task");
+    pump.await.expect("pump finished");
+    let _ = std::fs::remove_dir_all(&dir);
+
+    assert!(
+        result["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("first-line")
+    );
+    assert!(
+        result["stdout"]
+            .as_str()
+            .unwrap_or("")
+            .contains("second-line")
+    );
+    let seen = sink.seen.lock().unwrap();
+    let first_at = seen
+        .iter()
+        .find(|(_, text)| text.contains("first-line"))
+        .expect("first chunk recorded")
+        .0;
+    let second_at = seen
+        .iter()
+        .find(|(_, text)| text.contains("second-line"))
+        .expect("second chunk recorded")
+        .0;
+    assert!(first_at < second_at, "chunks stay in arrival order");
+}

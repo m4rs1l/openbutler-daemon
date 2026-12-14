@@ -137,10 +137,62 @@ pub(super) fn push_scoped_notice(
     state.dirty = true;
 }
 
+/// The running-start tool entry: pushed when a call begins
+/// executing so attached clients see the row (and its growing
+/// output) live. Returns the entry index the settle updates.
+pub(super) fn start_tool_entry(
+    state: &mut SessionState,
+    turn_id: &str,
+    name: &str,
+    arguments: &Value,
+    at: i64,
+) -> usize {
+    state.record.entries.push(SessionEntry::Tool {
+        meta: SessionEntryMeta {
+            at: Some(at),
+            turn_id: Some(turn_id.to_owned()),
+            ..SessionEntryMeta::default()
+        },
+        command: None,
+        input: arguments.as_object().cloned(),
+        result: String::new(),
+        running: Some(true),
+        preparing: None,
+        tool: Some(name.to_owned()),
+        tool_title: None,
+        session: None,
+        duration_ms: None,
+        outcome: None,
+    });
+    state.dirty = true;
+    state.record.entries.len() - 1
+}
+
+/// The live-output cap for a running entry's result text: the
+/// settled text replaces it whole at the end, so the preview is
+/// bounded to the head of the output (char-boundary safe).
+const LIVE_OUTPUT_CAP_CHARS: usize = 64_000;
+
+/// Appends one streamed chunk to a running entry's result text.
+pub(super) fn grow_tool_output(state: &mut SessionState, index: usize, delta: &str) {
+    let Some(SessionEntry::Tool { result, .. }) = state.record.entries.get_mut(index) else {
+        return;
+    };
+    let room = LIVE_OUTPUT_CAP_CHARS.saturating_sub(result.chars().count());
+    if room == 0 {
+        return;
+    }
+    let kept: String = delta.chars().take(room).collect();
+    result.push_str(&kept);
+    state.dirty = true;
+}
+
 /// The settled tool entry: written after execution with `running: false`,
-/// the display text and the duration — `onToolResult` (L1576-1593). The
-/// running-start row belongs to the streaming surface (c3); persistence
-/// sees the settled state.
+/// the display text and the duration — `onToolResult` (L1576-1593).
+/// With a running index (the batch loop's live row) the settle
+/// updates that entry in place; without one it pushes the settled
+/// row exactly as before.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn settle_tool_entry(
     state: &mut SessionState,
     turn_id: &str,
@@ -149,7 +201,22 @@ pub(super) fn settle_tool_entry(
     text: &str,
     at: i64,
     duration_ms: i64,
+    index: Option<usize>,
 ) {
+    if let Some(index) = index
+        && let Some(SessionEntry::Tool {
+            result,
+            running,
+            duration_ms: slot,
+            ..
+        }) = state.record.entries.get_mut(index)
+    {
+        *result = text.to_owned();
+        *running = Some(false);
+        *slot = Some(duration_ms);
+        state.dirty = true;
+        return;
+    }
     state.record.entries.push(SessionEntry::Tool {
         meta: SessionEntryMeta {
             at: Some(at),

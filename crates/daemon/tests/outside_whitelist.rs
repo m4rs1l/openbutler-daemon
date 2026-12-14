@@ -143,6 +143,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
                     .stop
                     .clone()
                     .or_else(|| Some(Arc::new(AtomicBool::new(false)))),
+                output_sink: None,
             };
             let command = ctx
                 .input

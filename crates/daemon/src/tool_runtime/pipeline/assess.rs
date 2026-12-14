@@ -127,6 +127,7 @@ fn scope_gate_scoped(
                         session_id: Some(context.session_id.clone()),
                         data_dir: context.data_dir.clone(),
                         stop: context.stop.clone(),
+                        output_sink: None,
                     };
                     let cwd = crate::tools::execute_command::resolve_command_directory(
                         context.input.get("cwd"),

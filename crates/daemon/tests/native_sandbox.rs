@@ -192,6 +192,7 @@ fn the_wrapped_path_still_refuses_a_state_cwd() {
         session_id: None,
         data_dir: data.clone(),
         stop: None,
+        output_sink: None,
     };
     // The state directory itself as cwd: refused before any spawn.
     let result = execute_command(

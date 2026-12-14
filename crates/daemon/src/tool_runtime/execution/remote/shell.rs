@@ -14,7 +14,16 @@ impl RemoteExecutorBackend {
             Some(cwd) if !cwd.is_empty() => resolve_abs(&root, cwd),
             _ => root.clone(),
         };
-        match self.run_cmd(command, cwd, root, ctx.timeout_seconds).await {
+        match self
+            .run_cmd_sink(
+                command,
+                cwd,
+                root,
+                ctx.timeout_seconds,
+                ctx.output_sink.as_deref(),
+            )
+            .await
+        {
             Ok(collected) => {
                 let status = match collected.state.as_str() {
                     "finished" if collected.exit_code == Some(0) => "completed",

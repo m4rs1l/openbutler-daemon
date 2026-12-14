@@ -13,7 +13,10 @@ use openbutler_protocol::session::{
 };
 use serde_json::json;
 
-use super::super::entry::{push_notice, settle_tool_entry};
+use std::sync::Mutex;
+use std::time::{Duration, Instant};
+
+use super::super::entry::{grow_tool_output, push_notice, settle_tool_entry, start_tool_entry};
 use super::super::{
     CollectedCall, DEFAULT_APPROVAL_TIMEOUT_SECONDS, SessionState, TurnRequest, TurnRunner,
 };
@@ -36,6 +39,44 @@ pub(crate) struct McpTurnTools {
         String,
         std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
     >,
+}
+
+/// The live-output sink one `execute_command` call streams into:
+/// chunks accumulate in a shared buffer and the publish arm of
+/// the batch loop drains them into the running entry (throttled
+/// here so a flooding command cannot publish per chunk).
+struct LiveOutputSink {
+    buffer: Arc<Mutex<String>>,
+    notify: Arc<tokio::sync::Notify>,
+    last_notice: Mutex<Instant>,
+}
+
+impl std::fmt::Debug for LiveOutputSink {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("LiveOutputSink")
+            .finish_non_exhaustive()
+    }
+}
+
+impl crate::tool_call::OutputSink for LiveOutputSink {
+    fn on_output(&self, text: &str) {
+        {
+            let mut buffer = self
+                .buffer
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            buffer.push_str(text);
+        }
+        let mut last = self
+            .last_notice
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if last.elapsed() >= Duration::from_millis(100) {
+            *last = Instant::now();
+            self.notify.notify_one();
+        }
+    }
 }
 
 /// What one executed batch leaves behind for the turn loop's
@@ -235,6 +276,9 @@ impl TurnRunner {
         let daemon_origin = crate::config::machine_id(&self.data_root);
         for (index, tool_call) in calls.iter().enumerate() {
             let started_at = Utc::now().timestamp_millis();
+            // The running entry + live buffer for this call, filled
+            // when its execution actually starts (below).
+            let mut running_entry: Option<usize> = None;
             let (result, call_stopped) = if stopped {
                 // A prior decline refuses the rest of the batch (L237).
                 (stop_result(), false)
@@ -554,6 +598,35 @@ impl TurnRunner {
                                                 true,
                                             ),
                                             Some(writer) => {
+                                                // Live row first: attached clients see
+                                                // the call running (and its output
+                                                // grow) instead of only the settled
+                                                // entry at the end.
+                                                let buffer = Arc::new(Mutex::new(String::new()));
+                                                let sink: Arc<dyn crate::tool_call::OutputSink> =
+                                                    Arc::new(LiveOutputSink {
+                                                        buffer: Arc::clone(&buffer),
+                                                        notify: Arc::clone(&self.publish_notify),
+                                                        last_notice: Mutex::new(
+                                                            Instant::now()
+                                                                - Duration::from_millis(200),
+                                                        ),
+                                                    });
+                                                let context = if tool_call.name == "execute_command"
+                                                {
+                                                    context.with_output_sink(Some(sink))
+                                                } else {
+                                                    context
+                                                };
+                                                let live_buffer = Some(buffer);
+                                                running_entry = Some(start_tool_entry(
+                                                    state,
+                                                    turn_id,
+                                                    &tool_call.name,
+                                                    &tool_call.arguments,
+                                                    started_at,
+                                                ));
+                                                self.publish_now(state, Some(turn_id), None, true);
                                                 let pending = run_tool_call(
                                                     &definition,
                                                     &context,
@@ -572,6 +645,19 @@ impl TurnRunner {
                                                         biased;
                                                         outcome = &mut pending => break outcome,
                                                         _ = self.publish_notify.notified() => {
+                                                            if let (Some(entry_index), Some(buffer)) =
+                                                                (running_entry, live_buffer.as_ref())
+                                                            {
+                                                                let delta = {
+                                                                    let mut held = buffer
+                                                                        .lock()
+                                                                        .unwrap_or_else(std::sync::PoisonError::into_inner);
+                                                                    std::mem::take(&mut *held)
+                                                                };
+                                                                if !delta.is_empty() {
+                                                                    grow_tool_output(state, entry_index, &delta);
+                                                                }
+                                                            }
                                                             self.publish_now(state, Some(turn_id), None, true);
                                                         }
                                                     }
@@ -623,6 +709,7 @@ impl TurnRunner {
                 &text,
                 started_at,
                 Utc::now().timestamp_millis() - started_at,
+                running_entry,
             );
             state.dirty = true;
         }

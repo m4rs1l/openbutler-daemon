@@ -161,6 +161,21 @@ impl RemoteExecutorBackend {
         workspace_root: String,
         timeout_seconds: u64,
     ) -> Result<Collected, Value> {
+        self.run_cmd_sink(command, cwd, workspace_root, timeout_seconds, None)
+            .await
+    }
+
+    /// The same run with live output forwarding: chunks reach the
+    /// sink as they arrive (the `execute_command` path only —
+    /// internal decomposed runs pass no sink and stay invisible).
+    async fn run_cmd_sink(
+        &self,
+        command: String,
+        cwd: String,
+        workspace_root: String,
+        timeout_seconds: u64,
+        sink: Option<&dyn crate::tool_call::OutputSink>,
+    ) -> Result<Collected, Value> {
         let job_id = format!("job-{}", uuid::Uuid::new_v4().simple());
         let run = JobRun {
             job_id: job_id.clone(),
@@ -213,6 +228,9 @@ impl RemoteExecutorBackend {
                 result = &mut result_rx => break result.ok(),
                 chunk = output_rx.recv() => match chunk {
                     Some(output) => {
+                        if let Some(sink) = sink {
+                            sink.on_output(&output.chunk);
+                        }
                         let dropped = if output.stream == "stderr" {
                             push_capped(&mut stderr, &output.chunk, &mut budget)
                         } else {
@@ -251,6 +269,9 @@ impl RemoteExecutorBackend {
         };
         self.forget(&job_id);
         while let Ok(output) = output_rx.try_recv() {
+            if let Some(sink) = sink {
+                sink.on_output(&output.chunk);
+            }
             let dropped = if output.stream == "stderr" {
                 push_capped(&mut stderr, &output.chunk, &mut budget)
             } else {

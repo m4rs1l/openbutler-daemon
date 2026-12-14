@@ -255,6 +255,7 @@ fn environment(context: &ToolCallContext) -> ExecuteEnvironment {
         session_id: Some(context.session_id.clone()),
         data_dir: context.data_dir.clone(),
         stop: context.stop.clone(),
+        output_sink: context.output_sink.clone(),
     }
 }
 

@@ -34,6 +34,7 @@ fn environment(workspace: &Path) -> ExecuteEnvironment {
         session_id: None,
         data_dir,
         stop: None,
+        output_sink: None,
     }
 }
 

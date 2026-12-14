@@ -345,6 +345,26 @@ async fn chat(
                 ))
             }
         }
+        "stream_tool" => {
+            let has_result = body.contains("second-line");
+            if !has_result {
+                let command = "node -e \"process.stdout.write('first-line\\n'); setTimeout(()=>process.stdout.write('second-line\\n'), 3000)\"";
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    tool_call_chunk(
+                        "execute_command",
+                        &json!({ "command": command }).to_string()
+                    ),
+                    finish_chunk("tool_calls"),
+                ))
+            } else {
+                sse(&format!(
+                    "{}{}data: [DONE]\n\n",
+                    chunk(json!({ "role": "assistant", "content": "stream done" })),
+                    finish_chunk("stop"),
+                ))
+            }
+        }
         // The batch scenarios answer the first request with one tool call
         // and the second with final text: request count decides the step.
         "auto_review_deny" => {
@@ -3818,5 +3838,144 @@ async fn a_turn_calls_an_origin_mcp_tool_through_the_relay() {
     // fake executor ends when its last sender drops.
     openbutler_daemon::executor::relay::clear_door();
     let _ = tokio::time::timeout(Duration::from_secs(5), executor_task).await;
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Live tool output: a long `execute_command` publishes its
+/// running entry with the first line while the command still
+/// sleeps, and the settled entry carries both lines at the end.
+/// The agent receives only the final result either way.
+#[tokio::test]
+async fn a_long_command_streams_its_output_to_attached_clients() {
+    let root = temp_root("live-stream");
+    // A real workspace directory: the local backend runs the command
+    // there, and a fictional root would classify the call as touching
+    // the state set instead of the workspace.
+    let workspace_dir = workspace_of(&root);
+    let workspace_root_text = workspace_dir.display().to_string().replace('\\', "/");
+    let workspace = openbutler_daemon::WorkspaceStore::new(&root)
+        .upsert(
+            "",
+            openbutler_protocol::session::ExecutionHost::Client,
+            openbutler_protocol::session::WorkspaceKind::Selected,
+            &workspace_root_text,
+            openbutler_daemon::config::machine_id(&root),
+            true,
+            1_700_000_000_000,
+        )
+        .expect("seed workspace");
+    let json = format!(
+        r#"{{
+  "version": 1,
+  "id": "{SESSION_ID}",
+  "title": "Loop session",
+  "createdAt": "2026-01-01T00:00:00.000Z",
+  "updatedAt": "2026-01-01T00:00:00.000Z",
+  "providerId": "mock",
+  "modelId": "test-model",
+  "workspaceId": "{}",
+  "entries": [],
+  "conversation": []
+}}"#,
+        workspace.id
+    );
+    let record = parse_record(&json).expect("seed record parses");
+    match save_session(&root, &record, true).expect("seed save") {
+        SaveOutcome::Written(_) => {}
+        SaveOutcome::Skipped => panic!("allowEmpty writes the seed"),
+    }
+    let (addr, _mock) = mock_server().await;
+    let door = spawn_door().await;
+
+    let host = Arc::new(openbutler_daemon::dispatch::Host::new());
+    host.set_runtime_view(SESSION_ID, runtime_view());
+    let sink = Arc::new(RecordingSink::default());
+    host.fanout().subscribe(SESSION_ID, sink.clone());
+
+    let record = saved(&root);
+    let runner = Arc::new(
+        TurnRunner::open(&root, SESSION_ID, door, Arc::downgrade(&host))
+            .await
+            .expect("open"),
+    );
+    runner.seed_baseline(openbutler_daemon::agent::events::PublishSnapshot {
+        session: openbutler_protocol::session::SessionView {
+            meta: record.meta.clone(),
+            entries: record.entries.clone(),
+        },
+        run: serde_json::from_value(json!({
+            "busy": false,
+            "runningTurnId": null,
+            "pendingApproval": null,
+            "pendingApprovalId": null,
+            "pendingQuestion": null,
+            "queuedMessageCount": 0,
+            "firstQueuedMessage": null,
+            "queuedMessages": [],
+            "sessionSaveError": null,
+            "streamingAssistantIndex": null
+        }))
+        .expect("run state"),
+    });
+
+    let mut stream_request = request("stream_tool", addr, UserEntrySource::Terminal);
+    stream_request.workspace_root = Some(workspace_root_text.clone());
+    let turn = runner.send(stream_request).await.expect("turn");
+    assert_eq!(turn.outcome, TurnOutcome::Completed);
+
+    // Apply every frame in order and watch the tool entry grow:
+    // some intermediate view must show it running with only the
+    // first line, before the settled entry carries both.
+    let mut view: Vec<SessionEntry> = record.entries.clone();
+    let mut saw_live_first_line = false;
+    for frame in sink.frames.lock().unwrap().iter() {
+        let event: openbutler_protocol::DaemonEvent =
+            serde_json::from_slice(frame.strip_suffix(b"\n").unwrap_or(frame)).expect("event");
+        let openbutler_protocol::DaemonEvent::Patch { patch, .. } = event else {
+            continue;
+        };
+        let Some(patch_entries) = patch.entries_patch else {
+            continue;
+        };
+        match patch_entries {
+            openbutler_protocol::session::SessionEntriesPatch::ReplaceAll { entries } => {
+                view = entries;
+            }
+            openbutler_protocol::session::SessionEntriesPatch::Delta {
+                append,
+                replace,
+                append_text,
+            } => {
+                view.extend(append);
+                for rewritten in replace {
+                    view[rewritten.index as usize] = rewritten.entry;
+                }
+                for delta in append_text {
+                    match &mut view[delta.index as usize] {
+                        SessionEntry::Assistant { text, .. }
+                        | SessionEntry::Reasoning { text, .. }
+                        | SessionEntry::Notice { text, .. }
+                        | SessionEntry::User { text, .. } => text.push_str(&delta.delta),
+                        other => panic!("a text continuation grew {other:?}"),
+                    }
+                }
+            }
+        }
+        if view.iter().any(|entry| {
+            matches!(entry, SessionEntry::Tool { result, running, .. }
+                if *running == Some(true)
+                    && result.contains("first-line")
+                    && !result.contains("second-line"))
+        }) {
+            saw_live_first_line = true;
+        }
+    }
+    assert!(
+        saw_live_first_line,
+        "a live frame showed the running entry with only the first line"
+    );
+    let persisted = saved(&root);
+    assert_eq!(view, persisted.entries, "the applied view ends settled");
+
     let _ = std::fs::remove_dir_all(&root);
 }
