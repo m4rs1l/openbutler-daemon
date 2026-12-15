@@ -1916,7 +1916,7 @@ dependencies = [
 [[package]]
 name = "openbutler-protocol"
 version = "0.1.4"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=0344c2530e9e7f87a9a135670b0d69667ac0a6a3#0344c2530e9e7f87a9a135670b0d69667ac0a6a3"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=299864ad8f8d4d48458f5c1fceb7d1e396c6622e#299864ad8f8d4d48458f5c1fceb7d1e396c6622e"
 dependencies = [
  "schemars",
  "serde",
@@ -1928,7 +1928,7 @@ dependencies = [
 [[package]]
 name = "openbutler-update"
 version = "0.1.0"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=0344c2530e9e7f87a9a135670b0d69667ac0a6a3#0344c2530e9e7f87a9a135670b0d69667ac0a6a3"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=299864ad8f8d4d48458f5c1fceb7d1e396c6622e#299864ad8f8d4d48458f5c1fceb7d1e396c6622e"
 dependencies = [
  "ed25519-dalek",
  "flate2",
