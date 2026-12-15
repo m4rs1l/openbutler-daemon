@@ -21,9 +21,17 @@ jobs:
       # Windows runs clippy too: cfg(windows) branches (the console-control
       # shutdown doors, the Run-key writer) never compile on the Ubuntu job.
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+            linker: lld-link.exe
     runs-on: ${{ matrix.os }}
     env:
+      # Windows links with lld-link instead of MSVC link.exe: with
+      # ~140 test binaries the single-threaded PDB linker dominates
+      # the job (measured ∥ rsigma/Space3d writeups). Scoped to the
+      # windows-msvc target, so other legs never see it.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: ${{ matrix.linker }}
       # CI runners have no OS credential store, so the suite uses the
       # file key backend. This used to live in .cargo/config.toml, which
       # also downgraded `cargo run` on developer machines; the workflow

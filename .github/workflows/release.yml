@@ -29,9 +29,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        include:
+          - os: ubuntu-latest
+          - os: windows-latest
+            linker: lld-link.exe
     runs-on: ${{ matrix.os }}
     env:
+      # Same lld-link scoping as ci.yml's check job.
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_LINKER: ${{ matrix.linker }}
       # No credential store on runners: the suite uses the file key
       # backend, scoped to CI here (see ci.yml for the full reasoning).
       OPENBUTLER_KEYS_BACKEND: file
@@ -61,7 +66,11 @@ jobs:
 
   build:
     name: build (${{ matrix.asset }})
-    needs: [verify, sizes]
+    # Builds run beside verify, not after it: they publish nothing,
+    # so the gate stays at the release job (which needs verify +
+    # sizes + build). Overlapping saves the verify duration from
+    # the release wall clock.
+    # (no needs)
     strategy:
       fail-fast: false
       matrix:
@@ -209,7 +218,7 @@ jobs:
           retention-days: 1
 
   release:
-    needs: build
+    needs: [verify, sizes, build]
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
