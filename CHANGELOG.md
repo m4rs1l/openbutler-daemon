@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.4] - 2026-12-15
+
+### Fixed
+
+- Sandbox lifecycle in Restricted mode: the internal network is now
+  ensured before the agent container is created against it. Fresh
+  accounts (and image-drift recreates) previously wedged in Created
+  with "network not found" because start ran before reconcile ever
+  created the network or its proxy.
+- Path resolution through existing parents carries `..` components
+  in a still-missing tail instead of abandoning the resolution, so
+  lexical and resolved spellings of the same path agree again (the
+  macOS /home firmlink whitelist miss).
+- Seatbelt granted roots are canonicalized before quoting so
+  symlinked spellings match the resolved paths the sandbox sees.
+
 ## [0.2.3] - 2026-12-14
 
 ### Added
