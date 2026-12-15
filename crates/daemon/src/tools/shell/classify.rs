@@ -2,7 +2,7 @@
 
 use std::path::{Path, PathBuf};
 
-use super::ExecuteEnvironment;
+use super::ShellEnvironment;
 use super::patterns::{
     cd_regex, install_regexes, path_patterns, piped_shell_regex, remote_regex, url_mask_regex,
 };
@@ -16,7 +16,7 @@ use crate::tool_runtime::workspace_scope::{WorkspaceScope, classify_trusted_path
 /// command text itself against the trusted roots. `State` propagates
 /// from every layer — the state set is never downgraded into an
 /// approval prompt (the invariant: not approvable).
-pub fn command_scope(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> WorkspaceScope {
+pub fn command_scope(command: &str, cwd: &Path, env: &ShellEnvironment) -> WorkspaceScope {
     let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
     let cwd_scope = classify_trusted_path(cwd, &roots, &env.data_dir);
     if cwd_scope != WorkspaceScope::Workspace {
@@ -34,7 +34,7 @@ pub fn command_scope(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> Wor
 /// scope uses: the effective `cd` target plus every path-shaped token,
 /// resolved against it. The gate consults this only when the scope
 /// already said `Outside` - a refusal never reaches it.
-pub fn outside_candidates(command: &str, cwd: &Path, env: &ExecuteEnvironment) -> Vec<PathBuf> {
+pub fn outside_candidates(command: &str, cwd: &Path, env: &ShellEnvironment) -> Vec<PathBuf> {
     let roots = vec![env.workspace_root.clone(), env.scratch_root.clone()];
     let (_, effective) = classify_cd(command, cwd, &roots, &env.data_dir);
     // The cwd itself is the scope layer's own first check (it decides

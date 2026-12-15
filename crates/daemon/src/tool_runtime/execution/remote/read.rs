@@ -179,7 +179,7 @@ impl RemoteExecutorBackend {
                     .and_then(integer_value_opt)
                     .map(|v| v.clamp(1, 100) as usize)
                     .unwrap_or(100);
-                crate::tools::file_read::search_content(
+                crate::tools::read::search_content(
                     &content,
                     path,
                     size_bytes,
@@ -197,7 +197,7 @@ impl RemoteExecutorBackend {
                     requested_limit,
                 )
             }
-            None => crate::tools::file_read::read_lines(
+            None => crate::tools::read::read_lines(
                 ctx,
                 &content,
                 path,

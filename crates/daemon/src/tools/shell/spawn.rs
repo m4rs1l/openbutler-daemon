@@ -8,10 +8,10 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use super::ExecuteEnvironment;
+use super::ShellEnvironment;
 use super::child_output;
 use super::clean_output;
-use super::shell::{self, ResolvedShell};
+use super::resolve::{self, ResolvedShell};
 use super::stop_requested;
 use crate::tool_runtime::tool_output::{
     TOOL_OUTPUT_COMMAND_CHARS, ToolOutputWriter, tool_output_notice, tool_output_root_in,
@@ -161,9 +161,9 @@ fn spawn_reader<R: Read + Send + 'static>(
 fn run_shell_mxc(
     command: &str,
     cwd: &Path,
-    env: &ExecuteEnvironment,
+    env: &ShellEnvironment,
     timeout: Duration,
-    shell: &shell::ResolvedShell,
+    shell: &ResolvedShell,
 ) -> Value {
     use mxc_sdk::v1::policy::{FilesystemPolicy, UiPolicy};
     use mxc_sdk::v1::{ContainerRequest, SpawnOptions, spawn};
@@ -300,7 +300,7 @@ fn run_shell_mxc(
     let mut timed_out = false;
     let mut stopped = false;
     let exit_code = loop {
-        if crate::tools::execute_command::stop_requested(env.stop.as_ref()) && !stopped {
+        if crate::tools::shell::stop_requested(env.stop.as_ref()) && !stopped {
             stopped = true;
             let _ = process.kill();
         }
@@ -430,7 +430,7 @@ fn wrap_spawn(
 /// prints its environment, auto-approved or not. PATH/HOME-class
 /// locators pass through; temp roots point at the granted scratch
 /// tree like MXC.
-fn apply_child_env(builder: &mut Command, env: &ExecuteEnvironment) {
+fn apply_child_env(builder: &mut Command, env: &ShellEnvironment) {
     builder.env_clear();
     for key in [
         "PATH",
@@ -462,7 +462,7 @@ fn apply_child_env(builder: &mut Command, env: &ExecuteEnvironment) {
 pub(super) fn run_shell(
     command: &str,
     cwd: &Path,
-    env: &ExecuteEnvironment,
+    env: &ShellEnvironment,
     timeout: Duration,
 ) -> Value {
     // Defence in depth (spec: self-protected enforcement point 6): the
@@ -471,7 +471,7 @@ pub(super) fn run_shell(
     if let Err(message) = crate::self_protected::refuse_state_path_in(&env.data_dir, cwd) {
         return json!({ "status": "error", "error": message });
     }
-    let shell: ResolvedShell = match shell::resolve_shell(env.command_shell.as_deref()) {
+    let shell: ResolvedShell = match resolve::resolve_shell(env.command_shell.as_deref()) {
         Ok(shell) => shell,
         Err(error) => {
             return json!({

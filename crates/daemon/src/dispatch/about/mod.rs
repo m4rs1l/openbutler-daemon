@@ -30,7 +30,7 @@ pub fn report(host: &Host, data_dir: &Path) -> Result<Value, String> {
         .settings()
         .as_ref()
         .and_then(|loaded| loaded.store.command_shell.clone());
-    let shell = crate::tools::execute_command::shell::resolve_shell(configured.as_deref())
+    let shell = crate::tools::shell::resolve::resolve_shell(configured.as_deref())
         .map(|resolved| resolved.label)
         .unwrap_or_else(|error| format!("unavailable ({error})"));
     let version = env!("CARGO_PKG_VERSION");

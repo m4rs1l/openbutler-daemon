@@ -19,7 +19,7 @@ use crate::tools::file_text::{
 const MAX_REPLACEMENTS: usize = 100;
 const MAX_OCCURRENCE: i64 = 100_000;
 
-pub fn create_file_edit_tool(workspace_root: &Path) -> ToolDefinition {
+pub fn create_edit_tool(workspace_root: &Path) -> ToolDefinition {
     let description = format!(
         "Edit an existing local UTF-8 text file without rewriting it whole. Three modes, exactly \
          one per call. (1) One replacement: `old` and `new`; `old` must match the current content \

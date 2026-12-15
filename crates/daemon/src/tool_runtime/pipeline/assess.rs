@@ -120,7 +120,7 @@ fn scope_gate_scoped(
                         .get("command")
                         .and_then(|value| value.as_str())
                         .unwrap_or("");
-                    let env = crate::tools::execute_command::ExecuteEnvironment {
+                    let env = crate::tools::shell::ShellEnvironment {
                         workspace_root: context.workspace_root.clone(),
                         scratch_root: context.scratch_root.clone(),
                         command_shell: context.command_shell.clone(),
@@ -129,11 +129,11 @@ fn scope_gate_scoped(
                         stop: context.stop.clone(),
                         output_sink: None,
                     };
-                    let cwd = crate::tools::execute_command::resolve_command_directory(
+                    let cwd = crate::tools::shell::resolve_command_directory(
                         context.input.get("cwd"),
                         &context.workspace_root,
                     );
-                    crate::tools::execute_command::outside_candidates(command, &cwd, &env)
+                    crate::tools::shell::outside_candidates(command, &cwd, &env)
                 } else {
                     match context.input.get("path").and_then(|value| value.as_str()) {
                         Some(source) if !source.trim().is_empty() => {

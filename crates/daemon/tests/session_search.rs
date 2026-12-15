@@ -68,7 +68,7 @@ async fn search_finds_an_entry_and_numbers_it_like_session_read() {
     { "kind": "user", "text": "start" },
     { "kind": "reasoning", "text": "the private thought" },
     { "kind": "assistant", "text": "we installed docker with apt" },
-    { "kind": "tool", "command": "execute_command apt install docker", "result": "ok", "tool": "shell" }
+    { "kind": "tool", "command": "shell apt install docker", "result": "ok", "tool": "shell" }
 "#;
     write_session(&root, &id, &session_body(&id, None, entries));
     let tool = create_session_search_tool();
@@ -77,9 +77,10 @@ async fn search_finds_an_entry_and_numbers_it_like_session_read() {
     let matches = result["matches"].as_array().unwrap();
     assert!(!matches.is_empty());
     // Reasoning is not a display entry, so the assistant text is entry 2 and
-    // the tool entry is 3 - the numbering session_read windows use.
-    assert_eq!(matches[0]["entry"], 2);
-    assert_eq!(matches[0]["kind"], "assistant");
+    // the tool entry is 3 - the numbering session_read windows use. The
+    // shorter tool command outranks the assistant sentence for `docker`.
+    assert_eq!(matches[0]["entry"], 3);
+    assert_eq!(matches[0]["kind"], "command");
     assert_eq!(matches[0]["sessionId"], id);
     // A single keyword never runs the phrase tier.
     assert_eq!(matches[0]["tier"], "strict");
@@ -91,11 +92,11 @@ async fn search_finds_an_entry_and_numbers_it_like_session_read() {
     let read = openbutler_daemon::tools::sessions::create_session_read_tool();
     let page = run(
         &read,
-        &context(&root, json!({ "session": id, "offset": 2, "limit": 1 })),
+        &context(&root, json!({ "session": id, "offset": 3, "limit": 1 })),
     )
     .await;
-    assert_eq!(page["entries"][0]["kind"], "assistant");
-    assert_eq!(page["entries"][0]["text"], "we installed docker with apt");
+    assert_eq!(page["entries"][0]["kind"], "tool");
+    assert_eq!(page["entries"][0]["command"], "shell apt install docker");
 }
 
 #[tokio::test]
@@ -270,7 +271,7 @@ async fn tool_output_is_hidden_unless_requested() {
     let root = temp_data_dir("search-outputs");
     let id = session_id(4);
     let entries = r#"
-    { "kind": "tool", "command": "execute_command echo hi", "result": "needleword inside output", "tool": "shell" }
+    { "kind": "tool", "command": "shell echo hi", "result": "needleword inside output", "tool": "shell" }
 "#;
     write_session(&root, &id, &session_body(&id, None, entries));
     let tool = create_session_search_tool();

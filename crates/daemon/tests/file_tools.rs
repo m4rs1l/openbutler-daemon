@@ -13,10 +13,10 @@ use openbutler_daemon::tool_runtime::pipeline::{
     GateDecision, GateReason, ToolCallContext, ToolDefinition, assess,
 };
 use openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope;
-use openbutler_daemon::tools::file_edit::create_file_edit_tool;
-use openbutler_daemon::tools::file_read::{MAX_READ_RESULT_CHARS, create_file_read_tool};
+use openbutler_daemon::tools::edit::create_edit_tool;
 use openbutler_daemon::tools::file_search::{create_glob_tool, create_grep_tool};
-use openbutler_daemon::tools::file_write::create_file_write_tool;
+use openbutler_daemon::tools::read::{MAX_READ_RESULT_CHARS, create_read_tool};
+use openbutler_daemon::tools::write::create_write_tool;
 use serde_json::{Value, json};
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -88,12 +88,12 @@ async fn run(definition: &ToolDefinition, context: &ToolCallContext) -> Value {
 }
 
 #[tokio::test]
-async fn file_read_pages_lines_and_hashes_the_whole_file() {
+async fn read_pages_lines_and_hashes_the_whole_file() {
     let fixture = Fixture::new("read-pages");
     // sha256("abc") is a published constant: the hash must cover the whole
     // file, not the page the caller asked for.
     fixture.write("abc.txt", "abc");
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     let result = run(&tool, &fixture.context(json!({ "path": "abc.txt" }))).await;
     assert_eq!(result["status"], "completed");
     assert_eq!(result["content"], "abc");
@@ -120,12 +120,12 @@ async fn file_read_pages_lines_and_hashes_the_whole_file() {
 }
 
 #[tokio::test]
-async fn file_read_lists_a_directory_with_sizes_and_child_totals() {
+async fn read_lists_a_directory_with_sizes_and_child_totals() {
     let fixture = Fixture::new("read-dir");
     fixture.write("dir/a.txt", "aaa");
     fixture.write("dir/sub/b.txt", "bb");
     std::fs::create_dir_all(fixture.path("dir/empty")).unwrap();
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     let result = run(&tool, &fixture.context(json!({ "path": "dir" }))).await;
     assert_eq!(result["status"], "completed");
     assert_eq!(result["totalEntries"], 3);
@@ -144,10 +144,10 @@ async fn file_read_lists_a_directory_with_sizes_and_child_totals() {
 }
 
 #[tokio::test]
-async fn file_read_pattern_mode_reports_neighbourhoods() {
+async fn read_pattern_mode_reports_neighbourhoods() {
     let fixture = Fixture::new("read-pattern");
     fixture.write("log.txt", "alpha\nbeta\nGamma\ndelta\n");
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     let literal = run(
         &tool,
         &fixture.context(json!({ "path": "log.txt", "pattern": "beta", "context": 1 })),
@@ -175,10 +175,10 @@ async fn file_read_pattern_mode_reports_neighbourhoods() {
 }
 
 #[tokio::test]
-async fn file_read_refuses_binary_content_with_the_source_sentence() {
+async fn read_refuses_binary_content_with_the_source_sentence() {
     let fixture = Fixture::new("read-binary");
     std::fs::write(fixture.path("blob.bin"), [0x68, 0x00, 0x69]).unwrap();
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     let result = run(&tool, &fixture.context(json!({ "path": "blob.bin" }))).await;
     assert_eq!(result["status"], "unsupported");
     assert_eq!(
@@ -188,9 +188,9 @@ async fn file_read_refuses_binary_content_with_the_source_sentence() {
 }
 
 #[tokio::test]
-async fn file_write_creates_replaces_and_reports_the_diff() {
+async fn write_creates_replaces_and_reports_the_diff() {
     let fixture = Fixture::new("write");
-    let tool = create_file_write_tool(&fixture.root);
+    let tool = create_write_tool(&fixture.root);
     let created = run(
         &tool,
         &fixture.context(json!({ "path": "out/hello.txt", "content": "a\nb\n" })),
@@ -217,9 +217,9 @@ async fn file_write_creates_replaces_and_reports_the_diff() {
 }
 
 #[tokio::test]
-async fn file_write_refuses_control_characters_and_writes_nothing() {
+async fn write_refuses_control_characters_and_writes_nothing() {
     let fixture = Fixture::new("write-control");
-    let tool = create_file_write_tool(&fixture.root);
+    let tool = create_write_tool(&fixture.root);
     let result = run(
         &tool,
         &fixture.context(json!({ "path": "bad.txt", "content": "a\u{0}b" })),
@@ -234,10 +234,10 @@ async fn file_write_refuses_control_characters_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn file_edit_replaces_one_exact_occurrence() {
+async fn edit_replaces_one_exact_occurrence() {
     let fixture = Fixture::new("edit-single");
     fixture.write("edit.txt", "x = 1\ny = 2\nx = 1\n");
-    let tool = create_file_edit_tool(&fixture.root);
+    let tool = create_edit_tool(&fixture.root);
     let result = run(
         &tool,
         &fixture.context(json!({ "path": "edit.txt", "old": "x = 1", "new": "x = 3" })),
@@ -252,10 +252,10 @@ async fn file_edit_replaces_one_exact_occurrence() {
 }
 
 #[tokio::test]
-async fn file_edit_refuses_an_ambiguous_multi_edit_and_writes_nothing() {
+async fn edit_refuses_an_ambiguous_multi_edit_and_writes_nothing() {
     let fixture = Fixture::new("edit-ambiguous");
     fixture.write("edit.txt", "x = 1\ny = 2\nx = 1\n");
-    let tool = create_file_edit_tool(&fixture.root);
+    let tool = create_edit_tool(&fixture.root);
     let result = run(
         &tool,
         &fixture.context(json!({
@@ -283,10 +283,10 @@ async fn file_edit_refuses_an_ambiguous_multi_edit_and_writes_nothing() {
 }
 
 #[tokio::test]
-async fn file_edit_range_needs_the_anchor_and_keeps_the_file_untouched() {
+async fn edit_range_needs_the_anchor_and_keeps_the_file_untouched() {
     let fixture = Fixture::new("edit-range");
     fixture.write("range.txt", "one\ntwo\nthree\n");
-    let tool = create_file_edit_tool(&fixture.root);
+    let tool = create_edit_tool(&fixture.root);
     let stale = run(
         &tool,
         &fixture.context(json!({
@@ -318,10 +318,10 @@ async fn file_edit_range_needs_the_anchor_and_keeps_the_file_untouched() {
 }
 
 #[tokio::test]
-async fn file_edit_refuses_an_edit_that_breaks_the_bracket_balance() {
+async fn edit_refuses_an_edit_that_breaks_the_bracket_balance() {
     let fixture = Fixture::new("edit-integrity");
     fixture.write("code.rs", "fn main() {\n    let x = 1;\n}\n");
-    let tool = create_file_edit_tool(&fixture.root);
+    let tool = create_edit_tool(&fixture.root);
     let result = run(
         &tool,
         &fixture.context(json!({ "path": "code.rs", "old": "}", "new": "" })),
@@ -389,7 +389,7 @@ async fn grep_reports_file_line_and_text_and_skips_binary_files() {
 async fn the_scope_gate_asks_for_a_path_outside_the_workspace() {
     let fixture = Fixture::new("scope");
     fixture.write("inside.txt", "x");
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     let outside = fixture.root.parent().unwrap().join("outside.txt");
     assert_eq!(
         (tool.scope)(&fixture.context(json!({ "path": outside }))),
@@ -417,7 +417,7 @@ async fn the_scope_gate_asks_for_a_path_outside_the_workspace() {
         ),
         GateDecision::AutoApproved
     );
-    let writer = create_file_write_tool(&fixture.root);
+    let writer = create_write_tool(&fixture.root);
     assert_eq!(
         assess(
             &writer,
@@ -470,9 +470,9 @@ fn the_model_facing_catalog_carries_every_tool() {
 }
 
 #[tokio::test]
-async fn file_read_raises_the_inline_budget_above_the_pipeline_default() {
+async fn read_raises_the_inline_budget_above_the_pipeline_default() {
     let fixture = Fixture::new("budget");
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
     assert_eq!(tool.max_result_chars, MAX_READ_RESULT_CHARS);
     assert_eq!(MAX_READ_RESULT_CHARS, 64_000);
     // A page larger than the pipeline default comes back whole: the tool
@@ -491,7 +491,7 @@ async fn reading_a_state_file_is_refused() {
     let fixture = Fixture::new("read-state");
     let state = fixture.data.join("openbutler.db");
     std::fs::write(&state, b"not really a database").unwrap();
-    let tool = create_file_read_tool(&fixture.root);
+    let tool = create_read_tool(&fixture.root);
 
     // The resolve-time check does not care about the approval mode:
     // this context is full-access, and the state set is still closed
@@ -524,7 +524,7 @@ async fn reading_a_state_file_is_refused() {
     assert_eq!(ok["status"], "completed", "{ok}");
 
     // A write refuses before anything lands in the state set.
-    let write = create_file_write_tool(&fixture.root);
+    let write = create_write_tool(&fixture.root);
     let target = fixture.data.join("secrets.txt");
     let result = run(
         &write,
@@ -611,7 +611,7 @@ async fn a_hardlink_into_state_is_refused_by_identity_not_by_name() {
     std::fs::write(fixture.data.join("keys.json"), "STATESECRET\n").unwrap();
     std::fs::hard_link(fixture.data.join("keys.json"), fixture.path("innocent.txt")).unwrap();
 
-    let read_tool = create_file_read_tool(&fixture.root);
+    let read_tool = create_read_tool(&fixture.root);
     let context = fixture.context_with(json!({ "path": "innocent.txt" }), ApprovalMode::Workspace);
     let decision = assess(&read_tool, &context);
     assert_eq!(

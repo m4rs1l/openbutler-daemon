@@ -204,11 +204,11 @@ async fn an_unbounded_origin_shell_call_needs_approval() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A file_read decomposes into origin commands: a probe, then the
+/// A read decomposes into origin commands: a probe, then the
 /// base64 read; the daemon shapes the local reader's result from
 /// the fetched bytes.
 #[tokio::test]
-async fn a_file_read_decomposes_into_probe_and_read_commands() {
+async fn a_read_decomposes_into_probe_and_read_commands() {
     use base64::Engine;
     let origin = "machine-read-1";
     let dir = temp_data_dir("remote-read");

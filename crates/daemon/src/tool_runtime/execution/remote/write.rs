@@ -147,16 +147,16 @@ impl RemoteExecutorBackend {
                 "error": "Only UTF-8 text files can be edited.",
             });
         }
-        let (next, mode, details) =
-            match crate::tools::file_edit::apply_edit_modes(&content, &ctx.input) {
-                Ok(applied) => applied,
-                Err(mut failure) => {
-                    if failure.get("path").is_none() {
-                        failure["path"] = json!(clip_path(&path));
-                    }
-                    return failure;
+        let (next, mode, details) = match crate::tools::edit::apply_edit_modes(&content, &ctx.input)
+        {
+            Ok(applied) => applied,
+            Err(mut failure) => {
+                if failure.get("path").is_none() {
+                    failure["path"] = json!(clip_path(&path));
                 }
-            };
+                return failure;
+            }
+        };
         let (size_bytes, sha256) = match validate_text_write(&next) {
             Ok(validated) => validated,
             Err(mut failure) => {

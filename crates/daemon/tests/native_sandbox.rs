@@ -187,14 +187,14 @@ fn the_seatbelt_profile_grants_only_the_roots() {
 /// bwrap, Seatbelt or MXC) sees the command.
 #[test]
 fn the_wrapped_path_still_refuses_a_state_cwd() {
-    use openbutler_daemon::tools::execute_command::{ExecuteEnvironment, execute_command};
+    use openbutler_daemon::tools::shell::{ShellEnvironment, run};
     use serde_json::json;
 
     let data = std::env::temp_dir().join("gate-survival-state");
     let workspace = std::env::temp_dir().join("gate-survival-workspace");
     std::fs::create_dir_all(&data).unwrap();
     std::fs::create_dir_all(&workspace).unwrap();
-    let env = ExecuteEnvironment {
+    let env = ShellEnvironment {
         workspace_root: workspace.clone(),
         scratch_root: std::env::temp_dir().join("gate-survival-scratch"),
         command_shell: None,
@@ -204,7 +204,7 @@ fn the_wrapped_path_still_refuses_a_state_cwd() {
         output_sink: None,
     };
     // The state directory itself as cwd: refused before any spawn.
-    let result = execute_command(
+    let result = run(
         &json!({ "command": "echo hi", "cwd": data.display().to_string() }),
         &env,
         None,

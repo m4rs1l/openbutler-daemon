@@ -81,7 +81,7 @@ fn lex_token_scope(
     data_dir: &str,
 ) -> crate::tool_runtime::workspace_scope::WorkspaceScope {
     use crate::tool_runtime::workspace_scope::WorkspaceScope;
-    use crate::tools::execute_command::classify::strip_variable;
+    use crate::tools::shell::classify::strip_variable;
     let stripped = token.replace('`', "");
     let token = stripped.as_str();
     if token.is_empty() {
@@ -126,11 +126,11 @@ fn command_scope_remote(
     data_dir: &str,
 ) -> crate::tool_runtime::workspace_scope::WorkspaceScope {
     use crate::tool_runtime::workspace_scope::WorkspaceScope;
-    use crate::tools::execute_command::classify::{quoted_path, segment_split, strip_variable};
-    use crate::tools::execute_command::patterns::{
+    use crate::tools::shell::classify::{quoted_path, segment_split, strip_variable};
+    use crate::tools::shell::patterns::{
         cd_regex, install_regexes, path_patterns, piped_shell_regex, remote_regex, url_mask_regex,
     };
-    use crate::tools::execute_command::tokens::path_tokens;
+    use crate::tools::shell::tokens::path_tokens;
 
     let cwd_scope = lex_classify(cwd, roots, data_dir);
     if cwd_scope != WorkspaceScope::Workspace {

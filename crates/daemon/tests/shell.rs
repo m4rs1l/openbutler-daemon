@@ -11,12 +11,10 @@ use std::path::Path;
 
 use common::temp_data_dir;
 use openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope;
-use openbutler_daemon::tools::execute_command::{
-    ExecuteEnvironment, command_scope, execute_command,
-};
+use openbutler_daemon::tools::shell::{ShellEnvironment, command_scope, run};
 use serde_json::Value;
 
-fn environment(workspace: &Path) -> ExecuteEnvironment {
+fn environment(workspace: &Path) -> ShellEnvironment {
     // The data directory sits beside the workspace, never inside it:
     // a root may never overlap the state set (attach refuses the
     // overlap, and the classifier answers `State` for the set).
@@ -27,7 +25,7 @@ fn environment(workspace: &Path) -> ExecuteEnvironment {
         .into_owned();
     let data_dir = std::env::temp_dir().join(format!("{name}-data"));
     let _ = std::fs::create_dir_all(&data_dir);
-    ExecuteEnvironment {
+    ShellEnvironment {
         workspace_root: workspace.to_path_buf(),
         scratch_root: workspace.join("scratch"),
         command_shell: None,
@@ -38,8 +36,8 @@ fn environment(workspace: &Path) -> ExecuteEnvironment {
     }
 }
 
-fn command(input: &str, env: &ExecuteEnvironment) -> Value {
-    execute_command(&serde_json::json!({ "command": input }), env, None, None)
+fn command(input: &str, env: &ShellEnvironment) -> Value {
+    run(&serde_json::json!({ "command": input }), env, None, None)
 }
 
 #[test]
@@ -57,7 +55,7 @@ fn input_validation_matches_the_source_sentences() {
     assert_eq!(command(&long, &env)["status"], "invalid");
     assert_eq!(command("echo\u{0007}hi", &env)["status"], "invalid");
     // Non-string command: the execute path reports the invalid shape.
-    let value = execute_command(&serde_json::json!({ "cwd": "." }), &env, None, None);
+    let value = run(&serde_json::json!({ "cwd": "." }), &env, None, None);
     assert_eq!(value["status"], "invalid");
     assert_eq!(value["error"], "command must be a string.");
 }
@@ -169,7 +167,7 @@ fn a_command_runs_and_its_streams_come_back_cleaned() {
 fn output_cleaning_strips_escapes_and_keeps_the_text() {
     // The cleaning rule is a pure function; the shell test above proves
     // the run path uses it without assuming a POSIX shell on Windows.
-    let cleaned = openbutler_daemon::tools::execute_command::clean_output(
+    let cleaned = openbutler_daemon::tools::shell::clean_output(
         "\u{1b}]0;title\u{7}\u{1b}[31mred\u{1b}[0m\n\u{1b}Aline\ttab\u{0}nul",
     );
     assert_eq!(cleaned, "red\nline\ttabnul", "{cleaned:?}");
@@ -189,7 +187,7 @@ fn the_host_deadline_stops_the_whole_tree() {
     let dir = temp_data_dir("exec-timeout");
     let env = environment(&dir);
     let started = std::time::Instant::now();
-    let value = execute_command(
+    let value = run(
         &serde_json::json!({ "command": "sleep 30" }),
         &env,
         None,
@@ -247,7 +245,7 @@ fn an_overflowing_command_spills_under_tool_output_and_spares_the_data_dir() {
 fn a_state_cwd_is_refused() {
     let dir = temp_data_dir("exec-state-cwd");
     let env = environment(&dir);
-    let value = execute_command(
+    let value = run(
         &serde_json::json!({
             "command": "echo hi",
             "cwd": env.data_dir.display().to_string(),
@@ -274,7 +272,7 @@ fn a_state_token_is_refused() {
     std::fs::write(&state_file, b"x").unwrap();
 
     // The absolute shape.
-    let value = execute_command(
+    let value = run(
         &serde_json::json!({ "command": format!("cat {}", state_file.display()) }),
         &env,
         None,
@@ -294,7 +292,7 @@ fn a_state_token_is_refused() {
         .expect("data name")
         .to_string_lossy()
         .into_owned();
-    let value = execute_command(
+    let value = run(
         &serde_json::json!({
             "command": format!("cat $PWD/../{name}/openbutler.db")
         }),
@@ -398,7 +396,7 @@ fn state_shapes_in_a_command_are_state_not_outside() {
 fn the_data_dir_variable_is_refused_at_execution_too() {
     let dir = temp_data_dir("exec-state-var");
     let env = environment(&dir);
-    let value = execute_command(
+    let value = run(
         &serde_json::json!({
             "command": "cat $OPENBUTLER_DATA_DIR/openbutler.db"
         }),

@@ -133,7 +133,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
         effect_json: "{}",
         max_result_chars: 4096,
         scope: |ctx| {
-            let env = openbutler_daemon::tools::execute_command::ExecuteEnvironment {
+            let env = openbutler_daemon::tools::shell::ShellEnvironment {
                 workspace_root: ctx.workspace_root.clone(),
                 scratch_root: ctx.scratch_root.clone(),
                 command_shell: ctx.command_shell.clone(),
@@ -150,11 +150,11 @@ fn the_whitelist_skips_only_the_outside_prompt() {
                 .get("command")
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let cwd = openbutler_daemon::tools::execute_command::resolve_command_directory(
+            let cwd = openbutler_daemon::tools::shell::resolve_command_directory(
                 ctx.input.get("cwd"),
                 &ctx.workspace_root,
             );
-            openbutler_daemon::tools::execute_command::command_scope(command, &cwd, &env)
+            openbutler_daemon::tools::shell::command_scope(command, &cwd, &env)
         },
         execute: |_| Box::pin(async { serde_json::json!({ "status": "completed" }) }),
     };
@@ -207,7 +207,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
 /// The whitelist is the outside layer's exception list for every tool,
 /// not only the shell: a file tool whose one touched path sits on the
 /// list skips the prompt too (found in live testing - a whitelisted
-/// `read` still asked, because the skip was execute_command-only).
+/// `read` still asked, because the skip was shell-only).
 /// A foreign path still asks; state still refuses.
 #[test]
 fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {

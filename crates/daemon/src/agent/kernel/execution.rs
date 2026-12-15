@@ -453,19 +453,18 @@ impl TurnRunner {
                                 // MXC refuses can never claim the boundary
                                 // the backend alone would suggest.
                                 let context = {
-                                    let boundary =
-                                        match crate::tools::execute_command::shell::resolve_shell(
-                                            request.command_shell.as_deref(),
-                                        ) {
-                                            Ok(resolved) => {
-                                                // The per-shell MXC probe exists
-                                                // only on Windows (the builder is
-                                                // cfg-gated there); elsewhere the
-                                                // plain detection stands and the
-                                                // command line is ignored.
-                                                #[cfg(windows)]
-                                                {
-                                                    match crate::sandbox::native::mxc_window_commandline(
+                                    let boundary = match crate::tools::shell::resolve::resolve_shell(
+                                        request.command_shell.as_deref(),
+                                    ) {
+                                        Ok(resolved) => {
+                                            // The per-shell MXC probe exists
+                                            // only on Windows (the builder is
+                                            // cfg-gated there); elsewhere the
+                                            // plain detection stands and the
+                                            // command line is ignored.
+                                            #[cfg(windows)]
+                                            {
+                                                match crate::sandbox::native::mxc_window_commandline(
                                                     &resolved.executable,
                                                     &resolved.launcher_args,
                                                     "exit 0",
@@ -475,19 +474,19 @@ impl TurnRunner {
                                                     ),
                                                     None => crate::sandbox::native::NativeSandbox::ApprovalGated,
                                                 }
-                                                }
-                                                #[cfg(not(windows))]
-                                                {
-                                                    let _ = &resolved;
-                                                    crate::sandbox::native::NativeSandbox::detect_for_commandline(
+                                            }
+                                            #[cfg(not(windows))]
+                                            {
+                                                let _ = &resolved;
+                                                crate::sandbox::native::NativeSandbox::detect_for_commandline(
                                                     "",
                                                 )
-                                                }
                                             }
-                                            Err(_) => {
-                                                crate::sandbox::native::NativeSandbox::ApprovalGated
-                                            }
-                                        };
+                                        }
+                                        Err(_) => {
+                                            crate::sandbox::native::NativeSandbox::ApprovalGated
+                                        }
+                                    };
                                     context.with_native_boundary(boundary.has_boundary())
                                 };
                                 // The state set is never approvable: refuse

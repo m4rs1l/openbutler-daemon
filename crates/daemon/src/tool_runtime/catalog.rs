@@ -15,10 +15,8 @@ use crate::tool_runtime::pipeline::{
     ToolDefinition,
 };
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
-use crate::tools::execute_command::shell::resolve_shell;
-use crate::tools::execute_command::{
-    ExecuteEnvironment, command_scope, execute_command, resolve_command_directory,
-};
+use crate::tools::shell::resolve::resolve_shell;
+use crate::tools::shell::{ShellEnvironment, command_scope, resolve_command_directory, run};
 
 /// The `question` tool's bounds (question.ts L4-6): UTF-16 units, like
 /// the source's `string.length`.
@@ -29,10 +27,7 @@ const MAX_OPTIONS: usize = 8;
 /// The flagship native tool. The description carries the live workspace and
 /// the resolved shell label; a shell nothing can resolve yields the source's
 /// `unavailable` label without breaking the tool (execute-command.ts L19-24).
-pub fn create_execute_command_tool(
-    workspace_root: &Path,
-    command_shell: Option<&str>,
-) -> ToolDefinition {
+pub fn create_shell_tool(workspace_root: &Path, command_shell: Option<&str>) -> ToolDefinition {
     let shell_label = resolve_shell(command_shell)
         .map(|shell| shell.label)
         .unwrap_or_else(|_| "unavailable".to_owned());
@@ -83,7 +78,7 @@ pub fn create_execute_command_tool(
                 // async worker would starve the runtime for the whole
                 // timeout, so it takes a blocking thread of its own.
                 match tokio::task::spawn_blocking(move || {
-                    execute_command(&input, &environment, Some(&target), Some(timeout))
+                    run(&input, &environment, Some(&target), Some(timeout))
                 })
                 .await
                 {
@@ -226,17 +221,11 @@ pub fn native_definition(
     command_shell: Option<&str>,
 ) -> Option<ToolDefinition> {
     match name {
-        "shell" => Some(create_execute_command_tool(workspace_root, command_shell)),
+        "shell" => Some(create_shell_tool(workspace_root, command_shell)),
         "question" => Some(create_question_tool()),
-        "read" => Some(crate::tools::file_read::create_file_read_tool(
-            workspace_root,
-        )),
-        "write" => Some(crate::tools::file_write::create_file_write_tool(
-            workspace_root,
-        )),
-        "edit" => Some(crate::tools::file_edit::create_file_edit_tool(
-            workspace_root,
-        )),
+        "read" => Some(crate::tools::read::create_read_tool(workspace_root)),
+        "write" => Some(crate::tools::write::create_write_tool(workspace_root)),
+        "edit" => Some(crate::tools::edit::create_edit_tool(workspace_root)),
         "glob" => Some(crate::tools::file_search::create_glob_tool(workspace_root)),
         "grep" => Some(crate::tools::file_search::create_grep_tool(workspace_root)),
         "session_list" => Some(crate::tools::sessions::create_session_list_tool()),
@@ -247,8 +236,8 @@ pub fn native_definition(
 }
 
 /// The execution environment a tool derives from the host context.
-fn environment(context: &ToolCallContext) -> ExecuteEnvironment {
-    ExecuteEnvironment {
+fn environment(context: &ToolCallContext) -> ShellEnvironment {
+    ShellEnvironment {
         workspace_root: context.workspace_root.clone(),
         scratch_root: context.scratch_root.clone(),
         command_shell: context.command_shell.clone(),

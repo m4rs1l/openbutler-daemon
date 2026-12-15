@@ -10,7 +10,7 @@
 mod child_output;
 pub mod classify;
 pub mod patterns;
-pub mod shell;
+pub mod resolve;
 mod spawn;
 pub(crate) mod tokens;
 
@@ -34,7 +34,7 @@ const MAX_COMMAND_CHARS: usize = 10_000;
 /// configured shell, injected so tests never touch the host settings.
 #[derive(Debug, Clone)]
 /// Everything the tool reads from its caller (scope, shell, paths).
-pub struct ExecuteEnvironment {
+pub struct ShellEnvironment {
     pub workspace_root: PathBuf,
     pub scratch_root: PathBuf,
     pub command_shell: Option<String>,
@@ -55,9 +55,9 @@ fn stop_requested(stop: Option<&Arc<AtomicBool>>) -> bool {
 
 /// `execute` for `shell`: never throws — every refusal is a
 /// status object the model reads, exactly like the source.
-pub fn execute_command(
+pub fn run(
     input: &Value,
-    env: &ExecuteEnvironment,
+    env: &ShellEnvironment,
     target: Option<&Path>,
     timeout_seconds: Option<u64>,
 ) -> Value {
@@ -171,7 +171,7 @@ mod spawn_guard_tests {
                 .as_nanos()
         ));
         std::fs::create_dir_all(&dir).expect("dir");
-        let env = ExecuteEnvironment {
+        let env = ShellEnvironment {
             workspace_root: dir.clone(),
             scratch_root: dir.join("scratch"),
             command_shell: None,
@@ -234,7 +234,7 @@ mod spawn_guard_tests {
             dir.file_name().expect("name").to_string_lossy()
         ));
         std::fs::create_dir_all(&data_dir).expect("data dir");
-        let env = ExecuteEnvironment {
+        let env = ShellEnvironment {
             workspace_root: dir.clone(),
             scratch_root: dir.join("scratch"),
             command_shell: None,

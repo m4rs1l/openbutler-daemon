@@ -136,8 +136,8 @@ impl ToolBackend for ContainerBackend {
                 Ok(output) => serde_json::json!({
                     "status": if output.exit_code == 0 { "completed" } else { "failed" },
                     "exitCode": output.exit_code,
-                    "stdout": crate::tools::execute_command::clean_output(&output.stdout),
-                    "stderr": crate::tools::execute_command::clean_output(&output.stderr),
+                    "stdout": crate::tools::shell::clean_output(&output.stdout),
+                    "stderr": crate::tools::shell::clean_output(&output.stderr),
                     "truncated": false,
                 }),
                 Err(error) => serde_json::json!({ "status": "failed", "error": error }),

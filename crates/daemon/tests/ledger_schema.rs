@@ -297,7 +297,7 @@ fn a_v16_database_gains_account_scoped_review_rows() {
                 CREATE TABLE openbutler_approvals (fingerprint TEXT PRIMARY KEY);
                 INSERT INTO openbutler_denials
                     (fingerprint, tool, input_preview, workspace, reason, denied_at_ms)
-                VALUES ('fp1', 'execute_command', 'echo x', '/w', 'no', 1000);
+                VALUES ('fp1', 'shell', 'echo x', '/w', 'no', 1000);
                 INSERT INTO openbutler_approvals (fingerprint) VALUES ('fp1');
                 PRAGMA user_version = 16;",
             )

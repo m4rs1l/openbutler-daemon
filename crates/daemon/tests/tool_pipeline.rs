@@ -15,7 +15,7 @@ mod common;
 use common::temp_data_dir;
 use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::settings::ApprovalMode;
-use openbutler_daemon::tool_runtime::catalog::{create_execute_command_tool, sidecar_tool};
+use openbutler_daemon::tool_runtime::catalog::{create_shell_tool, sidecar_tool};
 use openbutler_daemon::tool_runtime::execution::{ExecutionHost, host_property};
 use openbutler_daemon::tool_runtime::pipeline::{
     ApprovalOutcome, DEFAULT_TOOL_TIMEOUT_SECONDS, GateDecision, GateReason, TOOL_TIMEOUT_FIELD,
@@ -257,7 +257,7 @@ fn gate_decisions_follow_the_source_rules() {
 /// mode — even for a proven reader — the container host is bounded by
 /// construction, and other tools keep their scope-only answer.
 #[test]
-fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
+fn an_unbounded_shell_asks_in_either_scoped_mode() {
     let dir = temp_data_dir("pipeline-unbounded");
 
     // Workspace mode, no boundary: asks.
@@ -574,7 +574,7 @@ fn the_wire_shape_matches_the_registry_s_denotation() {
     let dir = temp_data_dir("pipeline-wire");
     // A shell setting nothing can resolve → the description carries the
     // source's `unavailable` label (execute-command.ts L19-24).
-    let definition = create_execute_command_tool(&dir, Some("not-a-real-shell-xyz"));
+    let definition = create_shell_tool(&dir, Some("not-a-real-shell-xyz"));
     let tool = sidecar_tool(&definition).expect("reserved field absent");
 
     assert_eq!(tool.name, "shell");
@@ -615,7 +615,7 @@ fn the_wire_shape_matches_the_registry_s_denotation() {
             "type": "object",
             "properties": { "_timeoutSeconds": { "type": "string" } }
         }),
-        ..create_execute_command_tool(&dir, None)
+        ..create_shell_tool(&dir, None)
     };
     assert_eq!(
         sidecar_tool(&reserved).expect_err("reserved field rejected"),

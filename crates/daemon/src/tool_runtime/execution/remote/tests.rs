@@ -157,7 +157,7 @@ fn grep_lines_parse_windows_drives() {
 /// origin is released to send its result. Streaming is proven by
 /// ordering against the release signal, not by inspection.
 #[tokio::test]
-async fn execute_command_chunks_reach_the_sink_before_the_result() {
+async fn shell_chunks_reach_the_sink_before_the_result() {
     use crate::tool_call::OutputSink;
     use std::time::Instant;
 

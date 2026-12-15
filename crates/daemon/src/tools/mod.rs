@@ -6,10 +6,10 @@
 //! A tool here holds only its own logic; adding a tool means one folder
 //! in this module and one definition in the catalog.
 
-pub mod execute_command;
-pub mod file_edit;
-pub mod file_read;
+pub mod edit;
 pub mod file_search;
 pub mod file_text;
-pub mod file_write;
+pub mod read;
 pub mod sessions;
+pub mod shell;
+pub mod write;

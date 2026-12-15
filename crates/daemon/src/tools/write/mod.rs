@@ -15,7 +15,7 @@ use crate::tools::file_text::{
     target_scope, validate_text_write, write_text_atomically,
 };
 
-pub fn create_file_write_tool(workspace_root: &Path) -> ToolDefinition {
+pub fn create_write_tool(workspace_root: &Path) -> ToolDefinition {
     let description = format!(
         "Create or replace a local UTF-8 text file with the supplied content; this replaces the \
          entire file. A successful write returns sha256 for the exact UTF-8 bytes written, the \

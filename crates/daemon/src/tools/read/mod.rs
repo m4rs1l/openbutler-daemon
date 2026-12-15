@@ -36,7 +36,7 @@ pub const MAX_READ_RESULT_CHARS: usize = 64_000;
 
 /// Builds the tool. The description carries the live workspace, like the
 /// command tool's does.
-pub fn create_file_read_tool(workspace_root: &Path) -> ToolDefinition {
+pub fn create_read_tool(workspace_root: &Path) -> ToolDefinition {
     let description = format!(
         "Read a directory listing or a bounded range of a local UTF-8 text file. offset is a \
          1-based line/entry number and limit is a line/entry count. Directory entries carry sizes \
