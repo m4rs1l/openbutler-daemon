@@ -807,7 +807,7 @@ async fn hello_below_range_refuses_toward_updating_the_executor() {
     )
     .await;
     assert!(
-        refused.contains("openbutler executor update"),
+        refused.contains("openbutler update"),
         "an executor behind the daemon is sent to update itself: {refused}"
     );
 
