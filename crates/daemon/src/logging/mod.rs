@@ -597,4 +597,62 @@ mod tests {
             format_line(legacy)
         );
     }
+
+    /// The structured logger is the only runtime sink. Direct stderr
+    /// printing may only carry the pre-logger boot failures in
+    /// `main.rs`, the audit
+    /// sink's own failure in `audit.rs`, and the credential store's
+    /// pre-logger failure in `keys.rs` -- everything else goes through
+    /// `Logger` so it lands in the queryable log with a level and
+    /// redaction. This ratchet pins those three counts; adding a site
+    /// anywhere else (or growing one of the three) fails here.
+    #[test]
+    fn eprintln_stays_confined_to_the_boot_and_sink_paths() {
+        // Built, not written, so this test's own source does not count.
+        let needle = ["eprint", "ln!"].concat();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let mut stack = vec![src.clone()];
+        let mut counts: std::collections::BTreeMap<String, usize> =
+            std::collections::BTreeMap::new();
+        while let Some(dir) = stack.pop() {
+            for entry in std::fs::read_dir(&dir).expect("source directory").flatten() {
+                let path = entry.path();
+                if path.is_dir() {
+                    stack.push(path);
+                } else if path.extension().is_some_and(|ext| ext == "rs") {
+                    let text = std::fs::read_to_string(&path).expect("source file");
+                    let rel = path
+                        .strip_prefix(&src)
+                        .expect("file under src")
+                        .components()
+                        .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    counts.insert(rel, text.matches(&needle).count());
+                }
+            }
+        }
+        assert!(
+            counts.len() > 100,
+            "the scan must actually walk the tree ({} files)",
+            counts.len()
+        );
+        let allowed: std::collections::BTreeMap<&str, usize> =
+            [("main.rs", 7), ("audit.rs", 1), ("keys.rs", 1)]
+                .into_iter()
+                .collect();
+        for (rel, count) in &counts {
+            let expected = allowed.get(rel.as_str()).copied().unwrap_or(0);
+            assert_eq!(
+                *count, expected,
+                "{rel}: {count} eprintln sites, expected {expected} -- route runtime diagnostics through Logger instead"
+            );
+        }
+        for rel in allowed.keys() {
+            assert!(
+                counts.contains_key(*rel),
+                "allowlisted file {rel} not scanned"
+            );
+        }
+    }
 }
