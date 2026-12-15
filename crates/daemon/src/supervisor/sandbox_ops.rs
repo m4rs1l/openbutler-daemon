@@ -156,7 +156,9 @@ async fn handle_sandbox_inner(
                 "stderr": output.stderr,
                 "exitCode": output.exit_code,
             });
-            sandbox_audit(data_dir, state, &op, &name, "ok", "");
+            // Exec successes are not audited (failures are, by the
+            // wrapper above): per-command lines would bury the
+            // lifecycle mutations this chain exists to record.
             return Ok(value);
         }
         "connect-network" | "disconnect-network" => {
@@ -252,7 +254,7 @@ async fn handle_sandbox_inner(
                 _ => {
                     let info = transport.inspect(&name).await?;
                     let value = json!({ "op": "inspect", "name": name.clone(), "info": info });
-                    sandbox_audit(data_dir, state, &op, &name, "ok", "");
+                    // Read-only: not audited (failures still are).
                     return Ok(value);
                 }
             }
