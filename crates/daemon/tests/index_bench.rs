@@ -27,11 +27,12 @@ fn measure_a_real_corpus() {
     let root = std::path::PathBuf::from(root);
 
     let cold = Instant::now();
-    let counts = indexing::ensure_indexed(&root).unwrap();
+    let logger = openbutler_daemon::logging::Logger::discarded();
+    let counts = indexing::ensure_indexed(&root, &logger).unwrap();
     let cold_ms = cold.elapsed().as_millis();
 
     let warm = Instant::now();
-    let again = indexing::ensure_indexed(&root).unwrap();
+    let again = indexing::ensure_indexed(&root, &logger).unwrap();
     let warm_ms = warm.elapsed().as_millis();
     assert_eq!(counts.sessions, again.sessions);
     assert_eq!(counts.entries, again.entries);
@@ -62,7 +63,7 @@ fn measure_a_real_corpus() {
             include_outputs: false,
         };
         let started = Instant::now();
-        let result = indexing::search(&root, &request).unwrap();
+        let result = indexing::search(&root, &request, &logger).unwrap();
         let elapsed = started.elapsed().as_millis();
         let first = result.matches.first();
         println!(

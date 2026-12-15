@@ -121,7 +121,7 @@ fn search_sessions(context: &ToolCallContext) -> Value {
         offset: page_offset,
         include_outputs,
     };
-    match crate::index::search(&context.data_dir, &request) {
+    match crate::index::search(&context.data_dir, &request, &context.logger) {
         Ok(result) => match &visible {
             None => {
                 let returned = result.matches.len() as i64;

@@ -165,10 +165,16 @@ impl Host {
     /// emitted during boot are never lost to a panic and never require a
     /// `Some` check at every call site.
     pub fn logger(&self) -> crate::logging::Logger {
-        self.logger
-            .get()
-            .cloned()
-            .unwrap_or_else(crate::logging::Logger::discarded)
+        self.logger.get().cloned().unwrap_or_else(|| {
+            // Before set_logger runs (early boot), records still
+            // land somewhere visible instead of being silently
+            // discarded: the process stderr is this early
+            // logger's only sink.
+            crate::logging::Logger::with_sink(crate::logging::Level::Info, |line| {
+                use std::io::Write as _;
+                let _ = writeln!(std::io::stderr(), "{line}");
+            })
+        })
     }
 
     pub fn clients(&self) -> &crate::dispatch::clients::Clients {

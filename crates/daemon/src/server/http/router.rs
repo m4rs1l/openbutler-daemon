@@ -93,7 +93,13 @@ pub async fn serve_ws(
             })
             .await;
         if let Err(error) = result {
-            eprintln!("openbutlerd: remote listener failed: {error}");
+            task_host.logger().error(
+                "host.listen_failed",
+                serde_json::json!({"error": error.to_string()})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             task_host.request_shutdown();
         }
     });
@@ -357,7 +363,13 @@ async fn run_action(
             envelope_status(status, answer)
         }
         Ok(Err(error)) => {
-            eprintln!("openbutlerd: http dispatch panicked: {error}");
+            state.host.logger().error(
+                "http.dispatch_panicked",
+                serde_json::json!({"error": error.to_string()})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             json_error(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "The host could not answer that request.",

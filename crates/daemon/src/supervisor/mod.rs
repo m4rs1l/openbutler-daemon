@@ -126,13 +126,14 @@ pub async fn serve_listener(
     let host = Arc::new(Host::new());
     // A broken store must not take the door with it: the plane reports
     // what it can (status, lifecycle) on defaults and logs the refusal.
-    if let Err(error) = host.reload_settings(&data_dir) {
-        eprintln!(
-            "openbutlerd: settings are unreadable; serving the control plane on defaults: {error}"
-        );
-    }
     let logger = crate::logging::Logger::for_data_dir(&data_dir);
     host.set_logger(logger.clone());
+    if let Err(error) = host.reload_settings(&data_dir) {
+        logger.error(
+            "host.log",
+            serde_json::json!({"message": format!("settings are unreadable; serving the control plane on defaults: {error}")}).as_object().cloned().unwrap_or_default(),
+        );
+    }
     // The machine credential exists before the first knock can
     // arrive; without one the loopback machine arm stays shut and
     // only named logins ride this plane.
@@ -162,11 +163,18 @@ pub async fn serve_listener(
     // pass simply finds it answering.
     {
         let health_dir = data_dir.clone();
+        let heal_logger = logger.clone();
         tokio::spawn(async move {
             loop {
                 tokio::time::sleep(Duration::from_secs(5)).await;
                 if let Err(error) = heal_once(&health_dir).await {
-                    eprintln!("openbutlerd: supervisor could not bring the host up: {error}");
+                    heal_logger.error(
+                        "supervisor.heal_failed",
+                        serde_json::json!({"error": error})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
                 }
             }
         });

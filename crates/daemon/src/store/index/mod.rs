@@ -83,11 +83,14 @@ pub struct SearchResult {
 
 /// Brings the session index in line with the files on disk and returns the
 /// counts. Cheap when nothing changed: only a `stat` per session.
-pub fn ensure_indexed(data_dir: &Path) -> Result<Counts, IndexError> {
+pub fn ensure_indexed(
+    data_dir: &Path,
+    logger: &crate::logging::Logger,
+) -> Result<Counts, IndexError> {
     // A legacy document still beside the store imports first — the same
     // one-shot the listing does — so search sees every session the
     // picker can, whether it lives as rows or not yet.
-    import_legacy_documents(data_dir);
+    import_legacy_documents(data_dir, logger);
     // The hot path is read-only: one fingerprint row per session.
     // A writable open is taken only when something actually changed - a
     // writable connection on a hundred-thousand-row database costs about two

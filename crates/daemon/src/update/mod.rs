@@ -72,7 +72,24 @@ impl Outcome {
 /// The background pass's own audit line: the daily check the operator
 /// never asked for still reaches the chain, tagged by its source. Public
 /// so the suite pins the words the loop writes.
-pub fn record_check(data_dir: &std::path::Path, outcome: &Outcome) {
+pub fn record_check(
+    data_dir: &std::path::Path,
+    outcome: &Outcome,
+    logger: &crate::logging::Logger,
+) {
+    // Scheduled checks that changed nothing are operational news,
+    // not chain entries: they land in the structured log. Staged,
+    // available, and skipped outcomes stay on the audit chain.
+    if matches!(outcome, Outcome::Disabled | Outcome::UpToDate) {
+        logger.info(
+            "update.checked",
+            serde_json::json!({"code": outcome.audit_facts().1, "source": "scheduled"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
+        return;
+    }
     let (event, code) = outcome.audit_facts();
     crate::audit::note(
         data_dir,
@@ -97,7 +114,7 @@ pub fn enabled(store: &crate::settings::SettingsStore) -> bool {
 /// process exits. The switch is re-read every tick, so `updateEnabled`
 /// takes effect without a restart, and retrieval stays retrieval - the
 /// swap waits for `openbutler daemon update`.
-pub fn spawn(data_dir: PathBuf) {
+pub fn spawn(data_dir: PathBuf, logger: crate::logging::Logger) {
     let current = env!("CARGO_PKG_VERSION").to_owned();
     tokio::spawn(async move {
         // Jitter from the pid: a fleet staggers across the first minute
@@ -112,7 +129,7 @@ pub fn spawn(data_dir: PathBuf) {
                 let outcome = check_once(&data_dir, &current, RELEASES_URL).await;
                 // The chain records this pass like the synchronized one: a
                 // check that nobody asked for is still a check on record.
-                record_check(&data_dir, &outcome);
+                record_check(&data_dir, &outcome, &logger);
             }
             tokio::time::sleep(CHECK_INTERVAL + jitter).await;
         }

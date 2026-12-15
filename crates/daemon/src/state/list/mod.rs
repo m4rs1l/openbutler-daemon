@@ -31,6 +31,7 @@ pub enum WorkspaceFilter {
 pub fn list_sessions(
     data_root: &Path,
     filter: &WorkspaceFilter,
+    logger: &crate::logging::Logger,
 ) -> Result<Vec<SessionSummary>, StateError> {
     for id in directory_ids(data_root)? {
         let legacy = super::paths::session_directory(data_root, &id)?.join(format!("{id}.json"));
@@ -38,8 +39,12 @@ pub fn list_sessions(
             // One-shot: a document beside an imported store retires, a
             // malformed one quarantines — both leave the listing on rows.
             if load_session(data_root, &id).is_none() {
-                eprintln!(
-                    "openbutlerd: legacy session {id} could not be imported; it stays out of the listing"
+                logger.error(
+                    "store.legacy_import_failed",
+                    serde_json::json!({"session": id})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
             }
         }

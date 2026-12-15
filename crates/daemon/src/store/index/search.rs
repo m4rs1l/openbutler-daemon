@@ -286,8 +286,12 @@ fn state_session_ids(data_dir: &Path) -> Result<HashSet<String>, IndexError> {
     Ok(ids)
 }
 
-pub fn search(data_dir: &Path, request: &SearchRequest) -> Result<SearchResult, IndexError> {
-    let counts = ensure_indexed(data_dir)?;
+pub fn search(
+    data_dir: &Path,
+    request: &SearchRequest,
+    logger: &crate::logging::Logger,
+) -> Result<SearchResult, IndexError> {
+    let counts = ensure_indexed(data_dir, logger)?;
     let tokens = tokenize(&request.query);
     if tokens.is_empty() {
         return Ok(SearchResult {

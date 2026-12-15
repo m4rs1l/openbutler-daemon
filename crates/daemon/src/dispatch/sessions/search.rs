@@ -13,6 +13,7 @@ pub(crate) fn search(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> DaemonResponse {
     let payload: SessionSearchPayload = match request.parse() {
         Ok(payload) => payload,
@@ -38,7 +39,7 @@ pub(crate) fn search(
         include_outputs,
     };
     let started = std::time::Instant::now();
-    match crate::index::search(data_dir, &search) {
+    match crate::index::search(data_dir, &search, logger) {
         Ok(result) => {
             let elapsed_ms = started.elapsed().as_millis();
             let mut matches: Vec<SessionSearchMatch> = result

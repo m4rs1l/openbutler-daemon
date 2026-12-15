@@ -15,7 +15,7 @@ use crate::ledger;
 /// Imports any legacy session document still beside the store before the
 /// plan reads rows. One-shot per document: rows win afterwards, the
 /// file retires (or quarantines) exactly as every other reader does.
-pub(super) fn import_legacy_documents(data_dir: &Path) {
+pub(super) fn import_legacy_documents(data_dir: &Path, logger: &crate::logging::Logger) {
     let Ok(entries) = fs::read_dir(crate::records::paths::sessions_directory(data_dir)) else {
         return;
     };
@@ -27,8 +27,12 @@ pub(super) fn import_legacy_documents(data_dir: &Path) {
         if entry.path().join(format!("{id}.json")).is_file()
             && crate::records::load_session(data_dir, &id).is_none()
         {
-            eprintln!(
-                "openbutlerd: legacy session {id} could not be imported before indexing; it will not be indexed"
+            logger.error(
+                "store.legacy_import_failed",
+                serde_json::json!({"session": id})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
             );
         }
     }

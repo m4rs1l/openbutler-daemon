@@ -375,7 +375,7 @@ fn attach_session(
     // The picker rides the answer, so it takes the same scope
     // `session.list` applies: a member's attach carries only its rows.
     let mut saved_sessions =
-        state::list_sessions(data_dir, &WorkspaceFilter::Any).unwrap_or_default();
+        state::list_sessions(data_dir, &WorkspaceFilter::Any, &host.logger()).unwrap_or_default();
     if let Some(ids) = super::owned_session_ids(data_dir, state) {
         saved_sessions.retain(|summary| ids.contains(&summary.id));
     }

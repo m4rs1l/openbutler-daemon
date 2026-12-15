@@ -75,9 +75,9 @@ pub(crate) fn stop(
         requester.as_ref(),
         None,
     );
-    eprintln!(
-        "OpenButler host {} requested over IPC.",
-        if restarting { "restart" } else { "stop" }
+    host.logger().info(
+        "host.log",
+        serde_json::json!({"message": format!("OpenButler host {} requested over IPC.", if restarting { "restart" } else { "stop" })}).as_object().cloned().unwrap_or_default(),
     );
     // The connection performs the request after the ack is written
     // (the source wrote the response, then asked for the stop on

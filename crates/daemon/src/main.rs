@@ -134,7 +134,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             logger.info("host.started", fields);
         }
         if let Some(pid) = openbutler_daemon::start_lock::host_pid(&config::data_dir()).await {
-            eprintln!("openbutlerd: An OpenButler host is already running (pid {pid}).");
+            logger.error(
+                "host.log",
+                serde_json::json!({"message": format!("An Openbutler host is already running (pid {pid}).")}).as_object().cloned().unwrap_or_default(),
+            );
+            logger.flush();
             return ExitCode::FAILURE;
         }
         // Every host provisions its own supervisor on first boot, so no
@@ -148,13 +152,19 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         {
             let entry = openbutler_daemon::autostart::Entry::new(exe);
             if let Err(error) = openbutler_daemon::autostart::install(&entry) {
-                eprintln!("openbutlerd: start-at-sign-in was not registered: {error}");
+                logger.warn(
+                    "host.log",
+                    serde_json::json!({"message": format!("start-at-sign-in was not registered: {error}")}).as_object().cloned().unwrap_or_default(),
+                );
             }
         }
         // The host is up: any earlier operator stop no longer applies -
         // starting is itself the decision to run again.
         if let Err(error) = openbutler_daemon::supervisor::clear_user_stopped(&config::data_dir()) {
-            eprintln!("openbutlerd: {error}");
+            logger.warn(
+                "host.log",
+                serde_json::json!({"message": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            );
         }
         // An armed backup restore swaps the data directory before
         // anything reads it (settings reload below must see the
@@ -162,19 +172,24 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // rather than serving a half-swapped directory as truth.
         match openbutler_daemon::backup::perform_pending_restore(&config::data_dir()) {
             Ok(openbutler_daemon::backup::RestoreOutcome::Restored { pre_restore }) => {
-                eprintln!(
-                    "openbutlerd: backup restore completed; previous state kept at {}",
-                    pre_restore.display()
+                logger.info(
+                    "host.log",
+                    serde_json::json!({"message": format!("backup restore completed; previous state kept at {}", pre_restore.display())}).as_object().cloned().unwrap_or_default(),
                 );
             }
             Ok(openbutler_daemon::backup::RestoreOutcome::Aborted) => {
-                eprintln!(
-                    "openbutlerd: pending backup restore aborted before the swap; previous state kept"
+                logger.warn(
+                    "host.log",
+                    serde_json::json!({"message": "pending backup restore aborted before the swap; previous state kept"}).as_object().cloned().unwrap_or_default(),
                 );
             }
             Ok(openbutler_daemon::backup::RestoreOutcome::None) => {}
             Err(error) => {
-                eprintln!("openbutlerd: backup restore: {error}");
+                logger.error(
+                    "host.backup_restore_failed",
+                    serde_json::json!({"error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
+                logger.flush();
                 return ExitCode::FAILURE;
             }
         }
@@ -187,7 +202,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // Boot validates and loads the live settings copy; a broken store
         // refuses to start rather than running on defaults.
         if let Err(error) = host.reload_settings(&config::data_dir()) {
-            eprintln!("openbutlerd: {error}");
+            logger.error(
+                "host.migration_failed",
+                serde_json::json!({"what": "settings-reload", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            );
+            logger.flush();
             return ExitCode::FAILURE;
         }
         // Keys leave the filesystem: the one-time import walks the file
@@ -195,15 +214,24 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // crash-safe). A failure degrades the run - the file keeps its
         // entries and the next boot retries - it never refuses to start.
         if let Err(error) = openbutler_daemon::keys::migrate_file_secrets(&config::data_dir()) {
-            eprintln!("openbutlerd: key migration: {error}");
+            logger.error(
+                "host.migration_failed",
+                serde_json::json!({"what": "key-migration", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            );
         }
         // Legacy global MCP definitions become the single admin
         // account's per-account file (or drop): one-time, idempotent.
         // A failure is reported, never fatal - the next boot retries.
         match openbutler_daemon::settings::mcp::migrate_global_mcp(&config::data_dir()) {
-            Ok(Some(sentence)) => eprintln!("openbutlerd: {sentence}"),
+            Ok(Some(sentence)) => logger.info(
+                "host.log",
+                serde_json::json!({"message": sentence}).as_object().cloned().unwrap_or_default(),
+            ),
             Ok(None) => {}
-            Err(error) => eprintln!("openbutlerd: mcp migration: {error}"),
+            Err(error) => logger.error(
+                "host.migration_failed",
+                serde_json::json!({"what": "mcp-migration", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            ),
         }
         // (The install-shape marker is retired: installs are identical
         // and capabilities are probed live, never recorded.)
@@ -216,24 +244,35 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             &config::data_dir(),
         ) {
             Ok(true) => {
-                eprintln!(
-                    "openbutlerd: agent computer setting migrated on (existing sandboxes found)"
+                logger.info(
+                    "host.log",
+                    serde_json::json!({"message": "agent computer setting migrated on (existing sandboxes found)"}).as_object().cloned().unwrap_or_default(),
                 );
                 if let Err(error) = host.reload_settings(&config::data_dir()) {
-                    eprintln!("openbutlerd: {error}");
+                    logger.error(
+                        "host.migration_failed",
+                        serde_json::json!({"what": "agent-sandbox-settings-reload", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                    );
+                    logger.flush();
                     return ExitCode::FAILURE;
                 }
             }
             Ok(false) => {}
             Err(error) => {
-                eprintln!("openbutlerd: agent computer migration: {error}");
+                logger.error(
+                    "host.migration_failed",
+                    serde_json::json!({"what": "agent-sandbox-setting", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
             }
         }
         for (account_id, result) in
-            openbutler_daemon::sandbox::lifecycle::heal_agent_computers(&config::data_dir())
+            openbutler_daemon::sandbox::lifecycle::heal_agent_computers(&config::data_dir(), &logger)
         {
             if let Err(error) = result {
-                eprintln!("openbutlerd: agent computer heal failed for {account_id}: {error}");
+                logger.error(
+                    "sandbox.heal_failed",
+                    serde_json::json!({"account": account_id, "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
             }
         }
         // The listener: the flag wins, `--no-listen` suppresses the saved
@@ -256,7 +295,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             Some(spec) => match openbutler_daemon::listen_target::parse_listen_target(&spec) {
                 Ok(target) => Some(format!("{}:{}", target.host, target.port)),
                 Err(error) => {
-                    eprintln!("openbutlerd: {error}");
+                    logger.error(
+                        "host.listen_failed",
+                        serde_json::json!({"error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                    );
+                    logger.flush();
                     return ExitCode::FAILURE;
                 }
             },
@@ -287,16 +330,28 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             match openbutler_daemon::ledger::LedgerWriter::open(&config::data_dir()) {
                 Ok(writer) => writer,
                 Err(error) => {
-                    eprintln!("openbutlerd: {error}");
+                    logger.error(
+                        "ledger.open_failed",
+                        serde_json::json!({"what": "schedule-writer", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                    );
+                    logger.flush();
                     return ExitCode::FAILURE;
                 }
             };
         if let Err(error) = schedule_writer.recover_interrupted_actions() {
-            eprintln!("openbutlerd: {error}");
+            logger.error(
+                "ledger.write_failed",
+                serde_json::json!({"what": "recover-interrupted-actions", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            );
+            logger.flush();
             return ExitCode::FAILURE;
         }
         if let Err(error) = schedule_writer.recover_interrupted_events() {
-            eprintln!("openbutlerd: {error}");
+            logger.error(
+                "ledger.write_failed",
+                serde_json::json!({"what": "recover-interrupted-events", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+            );
+            logger.flush();
             return ExitCode::FAILURE;
         }
         let schedule_writer = Arc::new(std::sync::Mutex::new(schedule_writer));
@@ -311,13 +366,25 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                     .map(|_inserted| ())
                     .map_err(|error| error.to_string())
             }),
-            Arc::new(|message: String| eprintln!("openbutlerd: {message}")),
+            {
+                let runner_logger = logger.clone();
+                Arc::new(move |message: String| {
+                    runner_logger.warn(
+                        "host.log",
+                        serde_json::json!({"message": message}).as_object().cloned().unwrap_or_default(),
+                    )
+                })
+            },
         );
         let stored_schedules = match openbutler_daemon::state::schedules::load(&config::data_dir())
         {
             Ok(schedules) => schedules,
             Err(error) => {
-                eprintln!("openbutlerd: {error}");
+                logger.error(
+                    "host.log",
+                    serde_json::json!({"message": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
+                logger.flush();
                 return ExitCode::FAILURE;
             }
         };
@@ -338,7 +405,7 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // The patch-update check retrieves in the background (jittered
         // first pass, then daily); the swap waits for the operator's
         // `openbutler daemon update`, never for this loop.
-        openbutler_daemon::update::spawn(config::data_dir());
+        openbutler_daemon::update::spawn(config::data_dir(), logger.clone());
         let shutdown = host.subscribe_shutdown();
 
         if let Some(addr) = listen {
@@ -351,7 +418,6 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             .await;
             match bound {
                 Ok(bound) => {
-                    println!("remote listener: {bound}");
                     let mut fields = serde_json::Map::new();
                     fields.insert(
                         "message".to_owned(),
@@ -363,13 +429,16 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
                     // The host keeps running, local only: the door stays shut
                     // and the machine log carries the reason.
                     let message = format!("remote listener not opened on {addr}: {error}");
-                    eprintln!("openbutlerd: {message}");
                     let mut fields = serde_json::Map::new();
                     fields.insert("message".to_owned(), serde_json::json!(message));
                     logger.warn("host.listen_refused", fields);
                 }
                 Err(error) => {
-                    eprintln!("openbutlerd: could not listen on {addr}: {error}");
+                    logger.error(
+                        "host.listen_failed",
+                        serde_json::json!({"error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                    );
+                    logger.flush();
                     return ExitCode::FAILURE;
                 }
             }
@@ -382,7 +451,11 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             result = served => match result {
                 Ok(()) => ExitCode::SUCCESS,
                 Err(error) => {
-                    eprintln!("openbutlerd: could not serve the IPC endpoint: {error}");
+                    logger.error(
+                        "host.listen_failed",
+                        serde_json::json!({"what": "ipc-serve", "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                    );
+                    logger.flush();
                     ExitCode::FAILURE
                 }
             },
@@ -405,7 +478,10 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
             scheduler.as_ref().map(|runner| runner.shutdown())
         };
         if let Some(Err(error)) = scheduler_shutdown {
-            eprintln!("openbutlerd: scheduler shutdown failed: {error}");
+            logger.error(
+                "host.log",
+                serde_json::json!({"message": format!("scheduler shutdown failed: {error}")}).as_object().cloned().unwrap_or_default(),
+            );
         }
         host.drain_http(Duration::from_secs(1)).await;
         host.drain_connections(Duration::from_secs(1)).await;
@@ -418,14 +494,17 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // restored state (or the operator restarts it by hand).
         match openbutler_daemon::backup::execute_armed_restore(&config::data_dir()) {
             Ok(Some(pre_restore)) => {
-                eprintln!(
-                    "openbutlerd: backup restore swapped in; previous state kept at {}",
-                    pre_restore.display()
+                logger.info(
+                    "host.log",
+                    serde_json::json!({"message": format!("backup restore swapped in; previous state kept at {}", pre_restore.display())}).as_object().cloned().unwrap_or_default(),
                 );
             }
             Ok(None) => {}
             Err(error) => {
-                eprintln!("openbutlerd: backup restore swap: {error}");
+                logger.error(
+                    "host.backup_restore_failed",
+                    serde_json::json!({"error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
             }
         }
         code

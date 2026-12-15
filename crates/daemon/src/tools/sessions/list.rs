@@ -80,7 +80,7 @@ fn list_sessions(context: &ToolCallContext) -> Value {
     } else {
         WorkspaceFilter::Any
     };
-    let sessions = match state::list_sessions(&context.data_dir, &filter) {
+    let sessions = match state::list_sessions(&context.data_dir, &filter, &context.logger) {
         Ok(sessions) => sessions,
         Err(error) => {
             return json!({

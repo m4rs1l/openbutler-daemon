@@ -164,6 +164,7 @@ impl Host {
             }
         }
         let flag = Arc::clone(&self.catalog_warm);
+        let logger = self.logger();
         std::thread::spawn(move || {
             let _reset = SharedReset(flag);
             let built = tokio::runtime::Builder::new_current_thread()
@@ -179,7 +180,13 @@ impl Host {
                 Err(error) => Err(error.to_string()),
             };
             if let Err(error) = outcome {
-                eprintln!("openbutlerd: the provider catalog could not be loaded: {error}");
+                logger.error(
+                    "provider.catalog_load_failed",
+                    serde_json::json!({"error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
         });
         true
@@ -201,7 +208,13 @@ impl Host {
         let data_dir = data_dir.to_path_buf();
         runtime.spawn(async move {
             if let Err(error) = crate::schedule::pump::pump_once(&host, &data_dir).await {
-                eprintln!("openbutlerd: schedule pump: {error}");
+                host.logger().error(
+                    "schedule.pump_failed",
+                    serde_json::json!({"error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
         });
     }

@@ -276,12 +276,19 @@ pub fn select_model(
             // Refresh the host copy so the next read sees the
             // remembered list (the source reloads lazily).
             if let Err(error) = host.reload_settings(data_dir) {
-                eprintln!("Could not record the picked model {provider_id}/{model_id}: {error}");
+                host.logger().warn(
+                    "session.model_record_failed",
+                    serde_json::json!({"provider": provider_id, "model": model_id, "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
+                );
             }
         }
-        Err(message) => {
-            eprintln!("Could not record the picked model {provider_id}/{model_id}: {message}")
-        }
+        Err(message) => host.logger().warn(
+            "session.model_record_failed",
+            serde_json::json!({"provider": provider_id, "model": model_id, "error": message})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        ),
     }
     Ok(json!({ "accepted": true }))
 }

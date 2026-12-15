@@ -56,7 +56,12 @@ fn a_rows_only_session_is_searchable() {
         "the save path creates no session directory"
     );
 
-    let result = indexing::search(&root, &request("zebracrossing")).expect("search runs");
+    let result = indexing::search(
+        &root,
+        &request("zebracrossing"),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert!(
         result.total >= 1,
         "a rows-only session must be indexed: {result:?}"
@@ -81,7 +86,12 @@ fn a_migrated_legacy_document_stays_searchable() {
         "the document retired with its bytes"
     );
 
-    let result = indexing::search(&root, &request("migratorytext")).expect("search runs");
+    let result = indexing::search(
+        &root,
+        &request("migratorytext"),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert!(
         result.total >= 1,
         "retirement must not lose the session: {result:?}"
@@ -97,11 +107,21 @@ fn retiring_a_file_after_indexing_keeps_the_hit() {
     let id = session_id(33);
     write_session(&root, &id, &body(&id, "unretired content"));
 
-    let before = indexing::search(&root, &request("unretired")).expect("search runs");
+    let before = indexing::search(
+        &root,
+        &request("unretired"),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert!(before.total >= 1, "the document indexes first: {before:?}");
 
     state::load_session(&root, &id).expect("the import runs");
-    let after = indexing::search(&root, &request("unretired")).expect("search runs");
+    let after = indexing::search(
+        &root,
+        &request("unretired"),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert!(
         after.total >= 1,
         "retirement after indexing must not purge the chunk: {after:?}"
@@ -124,7 +144,12 @@ fn state_rooted_sessions_never_appear_in_search() {
     let record = state::parse_record(&json).expect("fixture record parses");
     state::save_session(&root, &record, true).expect("the rows land");
 
-    let result = indexing::search(&root, &request(needle)).expect("search runs");
+    let result = indexing::search(
+        &root,
+        &request(needle),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert_eq!(
         result.total, 0,
         "a state-rooted session never reaches the results: {result:?}"
@@ -134,7 +159,12 @@ fn state_rooted_sessions_never_appear_in_search() {
     let other = session_id(34);
     let plain = state::parse_record(&body(&other, needle)).expect("fixture record parses");
     state::save_session(&root, &plain, true).expect("the rows land");
-    let result = indexing::search(&root, &request(needle)).expect("search runs");
+    let result = indexing::search(
+        &root,
+        &request(needle),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("search runs");
     assert!(
         result.total >= 1,
         "a normal session with the same text is still found: {result:?}"

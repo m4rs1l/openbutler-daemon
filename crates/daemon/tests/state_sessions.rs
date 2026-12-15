@@ -52,7 +52,12 @@ fn list_reads_headers_orders_and_filters() {
         &pretty_session(custodian, None, "Head", true),
     );
 
-    let unfiltered = state::list_sessions(&root, &WorkspaceFilter::Any).expect("listing");
+    let unfiltered = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Any,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("listing");
     let ids: Vec<&str> = unfiltered.iter().map(|entry| entry.id.as_str()).collect();
     // custodian never appears; drafts (no user message) never appear;
     // newest activity first, ties broken by id ascending: newer and
@@ -62,7 +67,12 @@ fn list_reads_headers_orders_and_filters() {
         [newer.as_str(), other_workspace.as_str(), older.as_str()]
     );
 
-    let rootless = state::list_sessions(&root, &WorkspaceFilter::Rootless).expect("filter");
+    let rootless = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Rootless,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("filter");
     assert_eq!(
         rootless
             .iter()
@@ -71,8 +81,12 @@ fn list_reads_headers_orders_and_filters() {
         [newer.as_str(), older.as_str()]
     );
 
-    let exactly = state::list_sessions(&root, &WorkspaceFilter::Exactly("C:\\other".into()))
-        .expect("exact filter");
+    let exactly = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Exactly("C:\\other".into()),
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("exact filter");
     assert_eq!(exactly.len(), 1);
     assert_eq!(exactly[0].title, "Elsewhere");
 
@@ -97,7 +111,12 @@ fn a_flat_layout_file_is_not_a_session() {
     )
     .unwrap();
 
-    let sessions = state::list_sessions(&root, &WorkspaceFilter::Any).expect("listing");
+    let sessions = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Any,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("listing");
     assert!(
         sessions.is_empty(),
         "one layout only: sessions/<id>/<id>.json"
@@ -127,8 +146,12 @@ fn one_damaged_file_never_blocks_the_list() {
         &pretty_session(&session_id(9), None, "Impostor", true),
     );
 
-    let sessions =
-        state::list_sessions(&root, &WorkspaceFilter::Any).expect("listing survives damage");
+    let sessions = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Any,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("listing survives damage");
     assert_eq!(sessions.len(), 1, "only the intact matching file lists");
     assert_eq!(sessions[0].id, good);
 
@@ -233,7 +256,12 @@ fn state_rooted_sessions_never_appear_in_a_listing() {
         &pretty_session(&normal, None, "Normal", true),
     );
 
-    let list = state::list_sessions(&root, &WorkspaceFilter::Any).expect("listing");
+    let list = state::list_sessions(
+        &root,
+        &WorkspaceFilter::Any,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("listing");
     let ids: Vec<&str> = list.iter().map(|entry| entry.id.as_str()).collect();
     assert!(
         !ids.contains(&state_id.as_str()),

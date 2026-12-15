@@ -13,12 +13,13 @@ pub(crate) fn list(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> DaemonResponse {
     let filter = match state.binding_key.as_deref() {
         Some(key) => WorkspaceFilter::Exactly(key.to_owned()),
         None => WorkspaceFilter::Any,
     };
-    match state::list_sessions(data_dir, &filter) {
+    match state::list_sessions(data_dir, &filter, logger) {
         Ok(mut sessions) => {
             // Ownership scope on the picker: a member sees the
             // rows it owns (and nobody's unowned ones).

@@ -411,21 +411,46 @@ fn audit_query_answers_newest_first_and_walks_oldest_on_ask() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The background loop records its own pass: a daily check the operator
-/// never asked for still lands on the chain with its source, so an
-/// unrecorded pass cannot hide behind a quiet synchronized command.
+/// The background loop records its passes at the right altitude: a
+/// quiet check (up to date, updates disabled) is operational news and
+/// lands in the structured log, while a check that changed something
+/// (here: skipped with a reason) stays on the chain with its source.
 #[test]
-fn the_background_check_records_itself_on_the_chain() {
+fn the_quiet_background_checks_log_instead_of_chaining() {
+    use std::sync::{Arc, Mutex};
+
     let dir = temp_data_dir("audit-background-check");
     let host = Host::new();
     let mut state = bound_state();
     state.trust_machine_identity();
 
-    openbutler_daemon::update::record_check(&dir, &openbutler_daemon::update::Outcome::UpToDate);
+    let lines = Arc::new(Mutex::new(Vec::<String>::new()));
+    let sink_lines = Arc::clone(&lines);
+    let logger = openbutler_daemon::logging::Logger::with_sink(
+        openbutler_daemon::logging::Level::Info,
+        move |line: &str| sink_lines.lock().unwrap().push(line.to_owned()),
+    );
+
+    openbutler_daemon::update::record_check(
+        &dir,
+        &openbutler_daemon::update::Outcome::UpToDate,
+        &logger,
+    );
     openbutler_daemon::update::record_check(
         &dir,
         &openbutler_daemon::update::Outcome::Skipped("release index: HTTP 404".to_owned()),
+        &logger,
     );
+
+    let logged = lines.lock().unwrap();
+    assert_eq!(logged.len(), 1, "only the quiet check logs: {logged:?}");
+    assert!(
+        logged[0].contains("\"event\":\"update.checked\""),
+        "{}",
+        logged[0]
+    );
+    assert!(logged[0].contains("up_to_date"), "{}", logged[0]);
+    drop(logged);
 
     let result = answer(dispatch::handle(
         &host,
@@ -434,16 +459,13 @@ fn the_background_check_records_itself_on_the_chain() {
         &request("audit.query"),
     ));
     let records = result["records"].as_array().unwrap();
-    assert_eq!(records.len(), 2, "both background passes reach the chain");
-    let newest = &records[0];
-    assert_eq!(newest["event"], "audit.update_checked");
-    assert_eq!(newest["source"], "scheduled");
-    assert_eq!(newest["actor"], "self");
-    assert_eq!(newest["target"], "daemon.update");
-    assert_eq!(newest["code"], "release index: HTTP 404");
-    let older = &records[1];
-    assert_eq!(older["code"], "up_to_date");
-    assert_eq!(older["result"], "ok");
+    assert_eq!(records.len(), 1, "only the changed check reaches the chain");
+    let record = &records[0];
+    assert_eq!(record["event"], "audit.update_checked");
+    assert_eq!(record["source"], "scheduled");
+    assert_eq!(record["actor"], "self");
+    assert_eq!(record["target"], "daemon.update");
+    assert_eq!(record["code"], "release index: HTTP 404");
 
     let _ = std::fs::remove_dir_all(&dir);
 }
