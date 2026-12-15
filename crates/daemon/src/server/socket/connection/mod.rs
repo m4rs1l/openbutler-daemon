@@ -24,7 +24,7 @@ use openbutler_protocol::job::{
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES};
 use serde_json::Value;
-use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
+use tokio::io::{AsyncRead, AsyncWrite, AsyncWriteExt};
 use tokio::sync::{mpsc, oneshot, watch};
 
 use crate::auth::AuthService;
@@ -38,7 +38,9 @@ use admission::{
     LeaseVerdict, admit, lease_verdict, negotiate_hello, next_frame, opens_with_admission,
     peek_hello,
 };
-use outbound::{ClientGuard, EventBuffer, Outbound, RosterGuard, reply};
+use outbound::{
+    ClientGuard, ConnectionCloser, DropReason, EventBuffer, Outbound, RosterGuard, reply,
+};
 
 /// Per-socket outbound budget, mirroring `MAX_QUEUED_OUTPUT_BYTES`.
 const MAX_QUEUED_OUTPUT_BYTES: usize = 32 * 1024 * 1024;
@@ -109,6 +111,7 @@ where
         Admission::Local => crate::dispatch::clients::Door::Pipe,
     };
     let roster_id = host.clients().register(sink.clone(), door);
+    let mut closer = ConnectionCloser::new(host.logger(), door.as_str());
     let roster = RosterGuard {
         host: host.clone(),
         id: roster_id,
@@ -200,17 +203,13 @@ where
                 // The roster's sink clone keeps the writer's channel open:
                 // it must leave before the join or the join never returns.
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         }
         if let Some(identity) = &remote_identity {
+            closer.identify(&identity.username, &identity.session.id);
             dispatch_state.set_actor(identity.session.id.clone());
             dispatch_state.set_user(identity.session.user_id.clone());
             // The account's role and keys ride the connection; a store
@@ -236,14 +235,9 @@ where
         if !tail.is_empty() && decoder.append(&tail).is_err() {
             drop(dispatch_state);
             drop(roster);
-            drop_connection(
-                outbound,
-                writer_task,
-                &mut reader,
-                "connection ended",
-                &host.logger(),
-            )
-            .await;
+            closer
+                .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                .await;
             return;
         }
     } else {
@@ -289,14 +283,9 @@ where
             if refused {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await;
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await;
                 return;
             }
             if opens_with_admission(&frame) {
@@ -314,14 +303,9 @@ where
                     // closes the way the remote one does.
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(
-                        outbound,
-                        writer_task,
-                        &mut reader,
-                        "connection ended",
-                        &host.logger(),
-                    )
-                    .await;
+                    closer
+                        .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                        .await;
                     return;
                 };
                 dispatch_state.set_actor(identity.session.id.clone());
@@ -348,6 +332,7 @@ where
             }
         }
         if let Some(identity) = &remote_identity {
+            closer.identify(&identity.username, &identity.session.id);
             // Admission resolved who this connection is: the roster keeps
             // it for the status screen's `session` row.
             host.clients().identify(
@@ -387,7 +372,7 @@ where
                 if changed.is_err() || *close_rx.borrow() {
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(outbound, writer_task, &mut reader, "connection ended", &host.logger()).await;
+                    closer.close(outbound, writer_task, &mut reader, DropReason::Ended).await;
                     return;
                 }
             }
@@ -403,14 +388,14 @@ where
                         if lease_strikes >= 3 {
                             drop(dispatch_state);
                             drop(roster);
-                            drop_connection(outbound, writer_task, &mut reader, "lease unreachable", &host.logger()).await;
+                            closer.close(outbound, writer_task, &mut reader, DropReason::LeaseUnreachable).await;
                             return;
                         }
                     }
                     LeaseVerdict::Invalid => {
                         drop(dispatch_state);
                         drop(roster);
-                        drop_connection(outbound, writer_task, &mut reader, "lease invalid", &host.logger()).await;
+                        closer.close(outbound, writer_task, &mut reader, DropReason::LeaseInvalid).await;
                         return;
                     }
                 }
@@ -527,14 +512,9 @@ where
                 .await;
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await;
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await;
                 return;
             }
             // The ack rides the same envelope every door uses; computed
@@ -564,14 +544,9 @@ where
                 }
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await;
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await;
                 return;
             };
             let outcome = host.origin_registry().subscribe(
@@ -602,14 +577,9 @@ where
                 .await;
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await;
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await;
                 return;
             }
             if outbound.send_confirmed(ack).await.is_err() {
@@ -620,14 +590,9 @@ where
                 }
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await;
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await;
                 return;
             }
             // The pump: commands out, job results in, until the socket
@@ -641,7 +606,7 @@ where
             let mut lease = tokio::time::interval(Duration::from_secs(30));
             lease.tick().await;
             let mut lease_strikes = 0u32;
-            let mut pump_end_reason = "connection ended";
+            let mut pump_end_reason = DropReason::Ended;
             loop {
                 tokio::select! {
                     changed = close_rx.changed() => {
@@ -659,12 +624,12 @@ where
                                     serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                                 );
                                 if lease_strikes >= 3 {
-                                    pump_end_reason = "lease unreachable";
+                                    pump_end_reason = DropReason::LeaseUnreachable;
                                     break;
                                 }
                             }
                             LeaseVerdict::Invalid => {
-                                pump_end_reason = "lease invalid";
+                                pump_end_reason = DropReason::LeaseInvalid;
                                 break;
                             }
                         }
@@ -680,12 +645,12 @@ where
                                     serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                                 );
                                 if lease_strikes >= 3 {
-                                    pump_end_reason = "lease unreachable";
+                                    pump_end_reason = DropReason::LeaseUnreachable;
                                     break;
                                 }
                             }
                             LeaseVerdict::Invalid => {
-                                pump_end_reason = "lease invalid";
+                                pump_end_reason = DropReason::LeaseInvalid;
                                 break;
                             }
                         }
@@ -805,14 +770,9 @@ where
 
             drop(dispatch_state);
             drop(roster);
-            drop_connection(
-                outbound,
-                writer_task,
-                &mut reader,
-                pump_end_reason,
-                &host.logger(),
-            )
-            .await;
+            closer
+                .close(outbound, writer_task, &mut reader, pump_end_reason)
+                .await;
             return;
         }
         pending.push_front(frame);
@@ -820,7 +780,7 @@ where
 
     // The lease created above the executor-door peek guards this loop too.
     let mut lease_strikes = 0u32;
-    let mut main_end_reason = "connection ended";
+    let mut main_end_reason = DropReason::Ended;
     loop {
         let frame = tokio::select! {
             _ = close_rx.changed() => {
@@ -839,12 +799,12 @@ where
                             serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                         );
                         if lease_strikes >= 3 {
-                            main_end_reason = "lease unreachable";
+                            main_end_reason = DropReason::LeaseUnreachable;
                             break;
                         }
                     }
                     LeaseVerdict::Invalid => {
-                        main_end_reason = "lease invalid";
+                        main_end_reason = DropReason::LeaseInvalid;
                         break;
                     }
                 }
@@ -857,14 +817,9 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         }
         let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
@@ -872,14 +827,9 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         };
         match lease_verdict(&auth, &remote_identity).await {
@@ -894,12 +844,12 @@ where
                         .unwrap_or_default(),
                 );
                 if lease_strikes >= 3 {
-                    main_end_reason = "lease unreachable";
+                    main_end_reason = DropReason::LeaseUnreachable;
                     break;
                 }
             }
             LeaseVerdict::Invalid => {
-                main_end_reason = "lease invalid";
+                main_end_reason = DropReason::LeaseInvalid;
                 break;
             }
         }
@@ -959,14 +909,9 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         };
         bytes.push(b'\n');
@@ -977,14 +922,9 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         }
         // A timed-out or panicked dispatch still owns the real state
@@ -999,14 +939,9 @@ where
                 return {
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(
-                        outbound,
-                        writer_task,
-                        &mut reader,
-                        "connection ended",
-                        &host.logger(),
-                    )
-                    .await
+                    closer
+                        .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                        .await
                 };
             }
         }
@@ -1014,14 +949,9 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(
-                    outbound,
-                    writer_task,
-                    &mut reader,
-                    "connection ended",
-                    &host.logger(),
-                )
-                .await
+                closer
+                    .close(outbound, writer_task, &mut reader, DropReason::Ended)
+                    .await
             };
         }
         if outbound.tx.is_closed() {
@@ -1035,50 +965,7 @@ where
     }
     drop(dispatch_state);
     drop(roster);
-    drop_connection(
-        outbound,
-        writer_task,
-        &mut reader,
-        main_end_reason,
-        &host.logger(),
-    )
-    .await;
-}
-
-/// Tears the write side down and waits for the writer to finish.
-async fn drop_connection<R: AsyncRead + Unpin>(
-    outbound: Outbound,
-    mut writer_task: tokio::task::JoinHandle<()>,
-    reader: &mut R,
-    reason: &str,
-    logger: &crate::logging::Logger,
-) {
-    logger.error(
-        "connection.dropped",
-        serde_json::json!({"reason": reason})
-            .as_object()
-            .cloned()
-            .unwrap_or_default(),
-    );
-    drop(outbound);
-    if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
-        .await
-        .is_err()
-    {
-        writer_task.abort();
-        let _ = writer_task.await;
-    }
-    // Drain whatever the peer already sent before the socket drops:
-    // closing with unread received data turns the FIN into a RST and
-    // discards frames the peer has not read on its side yet.
-    let mut buf = [0u8; 4096];
-    let _ = tokio::time::timeout(Duration::from_millis(250), async {
-        loop {
-            match reader.read(&mut buf).await {
-                Ok(0) | Err(_) => break,
-                Ok(_) => {}
-            }
-        }
-    })
-    .await;
+    closer
+        .close(outbound, writer_task, &mut reader, main_end_reason)
+        .await;
 }

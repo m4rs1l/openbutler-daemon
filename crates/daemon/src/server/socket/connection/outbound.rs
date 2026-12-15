@@ -3,12 +3,16 @@
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use openbutler_protocol::DaemonResponse;
+use serde_json::Value;
+use tokio::io::{AsyncRead, AsyncReadExt};
 use tokio::sync::{mpsc, watch};
 
 use super::MAX_QUEUED_OUTPUT_BYTES;
 use crate::dispatch::Host;
+use crate::logging::{Level, Logger};
 
 #[derive(Default)]
 pub(super) struct EventBuffer {
@@ -168,6 +172,117 @@ pub(super) async fn reply(outbound: &Outbound, response: DaemonResponse) -> Resu
     outbound.send(bytes).await
 }
 
+/// Why a connection is being torn down, in the terms the log records.
+/// Typed so the logging policy cannot drift from the call sites: a
+/// stringly-typed reason made every routine local disconnect look
+/// like a dropped client.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum DropReason {
+    /// The peer ended the connection (EOF, close watch, frame cap).
+    Ended,
+    /// Lease re-verification failed transiently three ticks running.
+    LeaseUnreachable,
+    /// The session lease is definitively gone (revoked or disabled).
+    LeaseInvalid,
+}
+
+impl DropReason {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Ended => "connection ended",
+            Self::LeaseUnreachable => "lease unreachable",
+            Self::LeaseInvalid => "lease invalid",
+        }
+    }
+}
+
+/// The level a teardown is recorded at, or `None` for silence.
+///
+/// Lease failures are errors on every door. A routine end is only
+/// worth an info line on the remote door: the local pipe also
+/// carries the supervisor's own health probes (one `status`
+/// request every five seconds), whose closes are not dropped
+/// clients and must not flood the error log.
+fn drop_log_level(reason: DropReason, door: &str) -> Option<Level> {
+    match reason {
+        DropReason::LeaseUnreachable | DropReason::LeaseInvalid => Some(Level::Error),
+        DropReason::Ended if door == "tcp" => Some(Level::Info),
+        DropReason::Ended => None,
+    }
+}
+
+/// Owns one connection's teardown logging policy: the door it
+/// arrived through and, once admission resolves it, the account
+/// and session it spoke for.
+pub(super) struct ConnectionCloser {
+    logger: Logger,
+    door: &'static str,
+    account: Option<String>,
+    session_id: Option<String>,
+}
+
+impl ConnectionCloser {
+    pub(super) fn new(logger: Logger, door: &'static str) -> Self {
+        Self {
+            logger,
+            door,
+            account: None,
+            session_id: None,
+        }
+    }
+
+    pub(super) fn identify(&mut self, username: &str, session_id: &str) {
+        self.account = Some(username.to_owned());
+        self.session_id = Some(session_id.to_owned());
+    }
+
+    /// Tears the write side down and waits for the writer to finish.
+    pub(super) async fn close<R: AsyncRead + Unpin>(
+        &self,
+        outbound: Outbound,
+        mut writer_task: tokio::task::JoinHandle<()>,
+        reader: &mut R,
+        reason: DropReason,
+    ) {
+        if let Some(level) = drop_log_level(reason, self.door) {
+            let mut fields = serde_json::Map::new();
+            fields.insert(
+                "reason".to_owned(),
+                Value::String(reason.as_str().to_owned()),
+            );
+            fields.insert("door".to_owned(), Value::String(self.door.to_owned()));
+            if let Some(account) = &self.account {
+                fields.insert("account".to_owned(), Value::String(account.clone()));
+            }
+            if let Some(session) = &self.session_id {
+                fields.insert("session".to_owned(), Value::String(session.clone()));
+            }
+            self.logger.log(level, "connection.dropped", fields);
+        }
+        drop(outbound);
+        if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
+            .await
+            .is_err()
+        {
+            writer_task.abort();
+            let _ = writer_task.await;
+        }
+        // Drain whatever the peer already sent before the socket drops:
+        // closing with unread received data turns the FIN into a RST and
+        // discards frames the peer has not read on its side yet.
+        let mut buf = [0u8; 4096];
+        let _ = tokio::time::timeout(Duration::from_millis(250), async {
+            loop {
+                match reader.read(&mut buf).await {
+                    Ok(0) | Err(_) => break,
+                    Ok(_) => {}
+                }
+            }
+        })
+        .await;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -178,8 +293,9 @@ mod tests {
     use tokio::sync::{mpsc, watch};
 
     use super::super::MAX_QUEUED_OUTPUT_BYTES;
-    use super::{EventBuffer, Outbound};
+    use super::{DropReason, EventBuffer, Outbound, drop_log_level};
     use crate::dispatch::fanout::EventSink;
+    use crate::logging::Level;
 
     #[tokio::test]
     async fn attach_events_are_buffered_until_the_response_and_snapshot_are_sent() {
@@ -224,5 +340,36 @@ mod tests {
         };
         assert!(!outbound.try_send(vec![0; 2]));
         assert!(*closed.borrow());
+    }
+
+    #[test]
+    fn routine_local_disconnects_stay_silent() {
+        assert_eq!(drop_log_level(DropReason::Ended, "pipe"), None);
+    }
+
+    #[test]
+    fn routine_remote_disconnects_are_info() {
+        assert_eq!(drop_log_level(DropReason::Ended, "tcp"), Some(Level::Info));
+    }
+
+    #[test]
+    fn lease_failures_are_errors_on_every_door() {
+        for door in ["tcp", "pipe"] {
+            assert_eq!(
+                drop_log_level(DropReason::LeaseUnreachable, door),
+                Some(Level::Error)
+            );
+            assert_eq!(
+                drop_log_level(DropReason::LeaseInvalid, door),
+                Some(Level::Error)
+            );
+        }
+    }
+
+    #[test]
+    fn drop_reason_spellings_are_stable() {
+        assert_eq!(DropReason::Ended.as_str(), "connection ended");
+        assert_eq!(DropReason::LeaseUnreachable.as_str(), "lease unreachable");
+        assert_eq!(DropReason::LeaseInvalid.as_str(), "lease invalid");
     }
 }
