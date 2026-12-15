@@ -174,64 +174,69 @@ impl SessionStore {
             return Ok(None);
         }
         let mut connection = self.open()?;
-        let transaction = connection
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|error| self.database_error(error))?;
-        let records = self.read_records(&transaction)?;
-        let mut found = None;
-        for record in &records {
-            if record.expires_at_ms <= now_ms {
-                continue;
-            }
-            let candidate = hash_token(&record.salt, token);
-            if candidate.len() == record.hash.len() && ct_eq(&candidate, &record.hash) {
-                found = Some(VerifiedSession {
-                    id: record.id.clone(),
-                    user_id: record.user_id.clone(),
-                    expires_at_ms: record.expires_at_ms,
-                });
-                break;
-            }
-        }
-        let Some(session) = found else {
-            transaction
-                .commit()
+        // Read phase under a DEFERRED transaction: verification runs
+        // on every connection lease tick and per frame, so it must
+        // never take the write lock the turn's own saves need. The
+        // last-seen refresh below is a single autocommit UPDATE that
+        // takes the write lock only for the write itself. (An
+        // IMMEDIATE transaction here starved under turn write load,
+        // and its transient errors dropped live connections.)
+        let (session, refresh) = {
+            let transaction = connection
+                .transaction_with_behavior(TransactionBehavior::Deferred)
                 .map_err(|error| self.database_error(error))?;
-            return Ok(None);
-        };
-        // The account itself must still be live: a disabled or removed
-        // account keeps no valid session even when its session row
-        // survived the disable. Legacy rows without an account link
-        // predate per-account sessions and carry no state to check.
-        if !session.user_id.is_empty() {
-            let enabled: Option<i64> = transaction
-                .query_row(
-                    "SELECT enabled FROM users WHERE id = ?1",
-                    [&session.user_id],
-                    |row| row.get(0),
-                )
-                .optional()
-                .map_err(|error| self.database_error(error))?;
-            if enabled != Some(1) {
-                transaction
-                    .commit()
-                    .map_err(|error| self.database_error(error))?;
+            let records = self.read_records(&transaction)?;
+            let mut found = None;
+            for record in &records {
+                if record.expires_at_ms <= now_ms {
+                    continue;
+                }
+                let candidate = hash_token(&record.salt, token);
+                if candidate.len() == record.hash.len() && ct_eq(&candidate, &record.hash) {
+                    found = Some(VerifiedSession {
+                        id: record.id.clone(),
+                        user_id: record.user_id.clone(),
+                        expires_at_ms: record.expires_at_ms,
+                    });
+                    break;
+                }
+            }
+            let Some(session) = found else {
                 return Ok(None);
+            };
+            // The account itself must still be live: a disabled or removed
+            // account keeps no valid session even when its session row
+            // survived the disable. Legacy rows without an account link
+            // predate per-account sessions and carry no state to check.
+            if !session.user_id.is_empty() {
+                let enabled: Option<i64> = transaction
+                    .query_row(
+                        "SELECT enabled FROM users WHERE id = ?1",
+                        [&session.user_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(|error| self.database_error(error))?;
+                if enabled != Some(1) {
+                    return Ok(None);
+                }
             }
-        }
-        if let Some(record) = records.iter().find(|record| record.id == session.id)
-            && now_ms.saturating_sub(record.last_seen_at_ms) >= LAST_SEEN_REFRESH_MS
-        {
-            transaction
+            let refresh = records
+                .iter()
+                .find(|record| record.id == session.id)
+                .is_some_and(|record| {
+                    now_ms.saturating_sub(record.last_seen_at_ms) >= LAST_SEEN_REFRESH_MS
+                });
+            (session, refresh)
+        };
+        if refresh {
+            connection
                 .execute(
                     "UPDATE device_sessions SET last_seen_at_ms = ? WHERE id = ?",
-                    params![self.db_timestamp(now_ms)?, record.id],
+                    params![self.db_timestamp(now_ms)?, session.id],
                 )
                 .map_err(|error| self.database_error(error))?;
         }
-        transaction
-            .commit()
-            .map_err(|error| self.database_error(error))?;
         Ok(Some(session))
     }
 
