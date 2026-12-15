@@ -22,6 +22,26 @@ use crate::sandbox::{
     internal_network_name, labels, proxy_name,
 };
 
+/// The control-plane ops the lifecycle drives. Production is
+/// [`SandboxClient`]; tests record the op sequence with a fake so
+/// ordering rules (network before create) are pinned without a
+/// Docker engine.
+pub(crate) trait SandboxOps {
+    fn sandbox_op_sync(
+        &self,
+        payload: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String>;
+}
+
+impl SandboxOps for SandboxClient {
+    fn sandbox_op_sync(
+        &self,
+        payload: serde_json::Map<String, serde_json::Value>,
+    ) -> Result<serde_json::Value, String> {
+        SandboxClient::sandbox_op_sync(self, payload)
+    }
+}
+
 /// How long `docker info` may take before the engine counts as not
 /// answering: a healthy daemon replies at once, a wedged one never.
 const ENGINE_INFO_TIMEOUT: Duration = Duration::from_secs(5);
@@ -272,7 +292,7 @@ fn op_payload_named(op: &str, name: &str) -> serde_json::Map<String, serde_json:
 /// The networks one container is attached to, read back through
 /// the inspect op (the reconcile decisions read this, never a
 /// cached guess).
-fn attached_networks(client: &SandboxClient, name: &str) -> Result<Vec<String>, String> {
+fn attached_networks<O: SandboxOps>(client: &O, name: &str) -> Result<Vec<String>, String> {
     let value = client.sandbox_op_sync(op_payload_named("inspect", name))?;
     let info_text = value
         .get("info")
@@ -288,8 +308,8 @@ fn attached_networks(client: &SandboxClient, name: &str) -> Result<Vec<String>, 
         .unwrap_or_default())
 }
 
-fn network_op(
-    client: &SandboxClient,
+fn network_op<O: SandboxOps>(
+    client: &O,
     op: &str,
     name: &str,
     network: Option<&str>,
@@ -322,7 +342,7 @@ fn write_proxy_config(tree: &Path, allowlist: &[String]) -> Result<(), String> {
 
 /// Stops the account's proxy container when it exists; absence is
 /// the goal state, so every error is swallowed here.
-fn stop_proxy(client: &SandboxClient, account_id: &str) {
+fn stop_proxy<O: SandboxOps>(client: &O, account_id: &str) {
     let _ = client.sandbox_op_sync(op_payload_named("stop", &proxy_name(account_id)));
 }
 
@@ -330,8 +350,8 @@ fn stop_proxy(client: &SandboxClient, account_id: &str) {
 /// container created when absent (attached to the internal
 /// network plus the bridge), restarted when present so a
 /// rewritten configuration takes effect.
-fn ensure_proxy(
-    client: &SandboxClient,
+fn ensure_proxy<O: SandboxOps>(
+    client: &O,
     data_dir: &Path,
     account_id: &str,
     allowlist: &[String],
@@ -387,8 +407,8 @@ fn ensure_proxy(
 /// with its persisted network mode. The create path already
 /// encodes the mode for fresh boxes; this covers flips on live
 /// ones and heal-time drift.
-fn reconcile_network(
-    client: &SandboxClient,
+fn reconcile_network<O: SandboxOps>(
+    client: &O,
     data_dir: &Path,
     account_id: &str,
     state: &crate::settings::sandbox::SandboxState,
@@ -485,14 +505,34 @@ fn op_payload(op: &str, account_id: &str) -> serde_json::Map<String, serde_json:
 /// `on` is the caller's resolved feature state — the caller decides,
 /// this fn only provisions.
 pub fn ensure_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(), String> {
+    let client = SandboxClient::new();
+    ensure_account_with(data_dir, account_id, on, &client)
+}
+
+fn ensure_account_with<O: SandboxOps>(
+    data_dir: &Path,
+    account_id: &str,
+    on: bool,
+    client: &O,
+) -> Result<(), String> {
     if !on {
         return Ok(());
     }
     let tree = ensure_tree(data_dir, account_id)?;
-    let client = SandboxClient::new();
     let state =
         crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
     let request = request_for(account_id, &tree, &state);
+    // The internal network must exist before the container is
+    // created against it: Docker resolves the endpoint at start
+    // time, so create-then-start against a missing network wedges
+    // the box in Created on every boot (reconcile below would have
+    // created it, but start never reached it).
+    if state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted {
+        let net = internal_network_name(account_id);
+        client
+            .sandbox_op_sync(op_payload_named("ensure-network", &net))
+            .map_err(|error| lifecycle_error("ensure-network", account_id, error))?;
+    }
     // Idempotent on the plane's side too (409 is the reuse path), so a
     // retried create is never a failure. The container exists AND runs
     // from this moment (owner hard rule: never on first use) - a
@@ -510,7 +550,7 @@ pub fn ensure_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(),
     client
         .sandbox_op_sync(start_payload)
         .map_err(|error| lifecycle_error("start", account_id, error))?;
-    reconcile_network(&client, data_dir, account_id, &state)
+    reconcile_network(client, data_dir, account_id, &state)
 }
 
 /// The account was removed: its container and tree go with it. The
@@ -565,4 +605,66 @@ pub fn stop_account(_data_dir: &Path, account_id: &str, on: bool) -> Result<(), 
         .sandbox_op_sync(op_payload("stop", account_id))
         .map(|_| ())
         .map_err(|error| lifecycle_error("stop", account_id, error))
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used)]
+
+    use super::ensure_account_with;
+    use serde_json::{Map, Value};
+    use std::sync::Mutex;
+
+    /// Records every op payload and answers success uniformly:
+    /// inspect reports no networks, everything else is a no-op.
+    struct RecordingOps {
+        ops: Mutex<Vec<Map<String, Value>>>,
+    }
+
+    impl super::SandboxOps for RecordingOps {
+        fn sandbox_op_sync(&self, payload: Map<String, Value>) -> Result<Value, String> {
+            self.ops.lock().unwrap().push(payload);
+            Ok(serde_json::json!({ "info": "{}" }))
+        }
+    }
+
+    fn op_names(ops: &RecordingOps) -> Vec<String> {
+        ops.ops
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|payload| payload.get("op").and_then(Value::as_str).map(str::to_owned))
+            .collect()
+    }
+
+    /// Restricted fresh account: the internal network is ensured
+    /// BEFORE the agent container is created against it (regression:
+    /// create+start ran first and wedged the box in Created with
+    /// "network not found" when reconcile never got to run).
+    #[test]
+    fn restricted_ensure_creates_the_network_before_the_container() {
+        let dir = std::env::temp_dir().join(format!("ob-lifecycle-order-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tree = super::account_tree(&dir);
+        let ops = RecordingOps {
+            ops: Mutex::new(Vec::new()),
+        };
+        ensure_account_with(&dir, "usr-order01", true, &ops).expect("ensure restricted");
+        let names = op_names(&ops);
+        let network_at = names
+            .iter()
+            .position(|op| op == "ensure-network")
+            .expect("network ensured");
+        let create_at = names
+            .iter()
+            .position(|op| op == "create")
+            .expect("container created");
+        assert!(
+            network_at < create_at,
+            "ensure-network precedes create: {names:?}"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&tree);
+    }
 }
