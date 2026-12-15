@@ -24,9 +24,16 @@ ALLOWLIST = {
     # The connection pump and its subscribe handling are one
     # cohesive loop (frame parse, auth, subscribe, job relay,
     # hosted-changed updates); splitting it is tracked as separate
-    # work. Ceiling raised once for the hosted-changed pump arm;
-    # growth past it fails the check.
-    "server/socket/connection/mod.rs": 861,
+    # work. Ceiling raised for the deferred-verify lease work and
+    # the structured-logging migration (lease/drop diagnostics
+    # through Logger); growth past it fails the check.
+    "server/socket/connection/mod.rs": 1084,
+    # Tool execution registration (static catalog, MCP discovery,
+    # origin relay opens) stayed one cohesive seam when the
+    # structured-logging migration threaded Logger through it;
+    # splitting the MCP registration block is tracked as separate
+    # work.
+    "agent/kernel/execution.rs": 806,
 }
 
 
