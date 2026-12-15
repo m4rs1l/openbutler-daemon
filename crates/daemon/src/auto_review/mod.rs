@@ -139,6 +139,7 @@ mod tests {
             mcp: None,
             output_sink: None,
             origin_registry: std::sync::Arc::new(crate::executor::OriginRegistry::default()),
+            logger: crate::logging::Logger::discarded(),
         }
     }
 

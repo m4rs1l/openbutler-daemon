@@ -141,8 +141,12 @@ impl TurnRunner {
         let mut usage_ledger = match LedgerWriter::open(&self.data_root) {
             Ok(writer) => Some(writer),
             Err(error) => {
-                eprintln!(
-                    "openbutlerd: usage ledger unavailable; this turn's usage will not be recorded: {error}"
+                self.logger().error(
+                    "ledger.open_failed",
+                    serde_json::json!({"what": "turn", "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
                 None
             }
@@ -184,7 +188,13 @@ impl TurnRunner {
                     report,
                 };
                 if let Err(error) = writer.record_usage(&input.row()) {
-                    eprintln!("Usage accounting failed: {error}");
+                    self.logger().error(
+                        "ledger.write_failed",
+                        serde_json::json!({"what": "usage-record", "error": error.to_string()})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
                 }
             }
             if drained.outcome != TurnOutcome::Completed {

@@ -69,6 +69,7 @@ pub(crate) async fn read_stdout(
     stdout: ChildStdout,
     tx: mpsc::Sender<Result<SidecarEvent, DoorError>>,
     line_cap: usize,
+    logger: crate::logging::Logger,
 ) {
     let mut reader = BufReader::new(stdout);
     let mut buffer: Vec<u8> = Vec::new();
@@ -121,7 +122,13 @@ pub(crate) async fn read_stdout(
                     }
                 }
                 Decoded::Unknown(kind) => {
-                    eprintln!("openbutler sidecar: ignoring unknown event type `{kind}`");
+                    logger.warn(
+                        "sidecar.protocol_violation",
+                        serde_json::json!({"detail": format!("unknown event type `{kind}`")})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
                 }
                 Decoded::Violation(error) => {
                     let _ = tx.send(Err(error)).await;
@@ -137,6 +144,7 @@ pub(crate) async fn read_stdout(
 pub(crate) async fn handshake(
     events: &mut mpsc::Receiver<Result<SidecarEvent, DoorError>>,
     config: &DoorConfig,
+    logger: &crate::logging::Logger,
 ) -> Result<SidecarReady, DoorError> {
     let deadline = tokio::time::Instant::now() + config.spawn_timeout;
     loop {
@@ -154,7 +162,13 @@ pub(crate) async fn handshake(
             Some(Err(error)) => return Err(error),
             Some(Ok(SidecarEvent::Ready(ready))) => return Ok(ready),
             Some(Ok(_)) => {
-                eprintln!("openbutler sidecar: event before the handshake was ignored");
+                logger.warn(
+                    "sidecar.protocol_violation",
+                    serde_json::json!({"detail": "event before the handshake was ignored"})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
         }
     }

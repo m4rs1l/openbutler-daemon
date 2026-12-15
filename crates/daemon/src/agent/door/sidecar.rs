@@ -90,6 +90,7 @@ impl DoorExecutor {
                     crate::executor::relay::register_door(&door);
                     if let Some(host) = self.host.upgrade() {
                         crate::executor::relay::register_registry(host.origin_registry());
+                        crate::executor::relay::register_logger(host.logger());
                     }
                     *guard = Some(door.clone());
                     door

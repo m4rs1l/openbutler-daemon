@@ -40,9 +40,10 @@ impl ContainerBackend {
     pub fn with_docker(
         account_id: impl Into<String>,
         data_dir: &std::path::Path,
+        logger: &crate::logging::Logger,
     ) -> Result<Self, String> {
         let account_id = account_id.into();
-        let state = crate::settings::sandbox::load_account_sandbox(data_dir, &account_id)
+        let state = crate::settings::sandbox::load_account_sandbox(data_dir, &account_id, logger)
             .unwrap_or_default();
         let proxy_env = if state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted
         {

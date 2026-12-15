@@ -82,25 +82,40 @@ pub fn register_name(server_id: &str, tool: &str) -> String {
 /// that failed to connect are logged and skipped; a tool whose
 /// schema is not an object or whose registered name collides is
 /// skipped the same way — one bad server never fails the turn.
-pub fn register(listed: Vec<McpListedServer>) -> Vec<RegisteredMcpTool> {
+pub fn register(
+    listed: Vec<McpListedServer>,
+    logger: &crate::logging::Logger,
+) -> Vec<RegisteredMcpTool> {
     let mut seen: HashSet<String> = HashSet::new();
     let mut out = Vec::new();
     for server in listed {
         if let Some(error) = &server.error {
-            eprintln!("openbutlerd: MCP server {} unavailable: {error}", server.id);
+            logger.warn(
+                "mcp.server_unavailable",
+                serde_json::json!({"server": server.id, "error": error})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             continue;
         }
         for tool in server.tools {
             if !tool.input_schema.is_object() {
-                eprintln!(
-                    "openbutlerd: MCP tool {}/{} skipped: input schema is not an object",
-                    server.id, tool.name
+                logger.warn(
+                    "mcp.tool_skipped",
+                    serde_json::json!({"server": server.id, "tool": tool.name, "reason": "schema-not-object"}).as_object().cloned().unwrap_or_default(),
                 );
                 continue;
             }
             let namespaced = register_name(&server.id, &tool.name);
             if !seen.insert(namespaced.clone()) {
-                eprintln!("openbutlerd: MCP tool {namespaced} skipped: name collision");
+                logger.warn(
+                    "mcp.tool_skipped",
+                    serde_json::json!({"tool": namespaced, "reason": "name-collision"})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 continue;
             }
             let description = match tool.description.as_deref().map(str::trim) {
@@ -213,14 +228,17 @@ mod tests {
     fn register_skips_failures_collisions_and_bad_schemas() {
         let mut bad_schema = tool("broken");
         bad_schema.input_schema = json!("not-an-object");
-        let registered = register(vec![
-            McpListedServer {
-                id: "dead".to_owned(),
-                tools: vec![],
-                error: Some("spawn failed".to_owned()),
-            },
-            listed("echo", vec![tool("echo"), tool("echo"), bad_schema]),
-        ]);
+        let registered = register(
+            vec![
+                McpListedServer {
+                    id: "dead".to_owned(),
+                    tools: vec![],
+                    error: Some("spawn failed".to_owned()),
+                },
+                listed("echo", vec![tool("echo"), tool("echo"), bad_schema]),
+            ],
+            &crate::logging::Logger::discarded(),
+        );
         assert_eq!(registered.len(), 1, "one clean registration survives");
         assert_eq!(registered[0].namespaced, "daemon__echo__echo");
         assert_eq!(registered[0].definition.provider_id, "mcp");

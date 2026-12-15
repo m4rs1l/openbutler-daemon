@@ -93,6 +93,16 @@ impl TurnRunner {
     /// per-call gating and approval, the run, and the recorded pair
     /// for every call — denial included, so the next request is valid
     /// whatever happened.
+    /// The host's structured logger, discarded only before the
+    /// host has one (early boot): backend diagnostics raised in
+    /// this loop land in the structured log, never bare stderr.
+    pub(crate) fn logger(&self) -> crate::logging::Logger {
+        self.host
+            .upgrade()
+            .map(|host| host.logger())
+            .unwrap_or_else(crate::logging::Logger::discarded)
+    }
+
     /// Discovers one account's MCP tools through the sidecar pool
     /// and registers them for this turn. No definitions, no answer
     /// or a dead sidecar all mean an empty registration — the static
@@ -108,14 +118,23 @@ impl TurnRunner {
         crate::tool_runtime::execution::mcp::RegisteredMcpTool,
         std::sync::Arc<crate::tool_runtime::pipeline::McpCallContext>,
     )> {
-        let mut servers =
-            match crate::settings::mcp::resolved_definitions(&self.data_root, account_id) {
-                Ok(servers) => servers,
-                Err(error) => {
-                    eprintln!("openbutlerd: MCP definitions for {account_id} unreadable: {error}");
-                    return Vec::new();
-                }
-            };
+        let mut servers = match crate::settings::mcp::resolved_definitions(
+            &self.data_root,
+            account_id,
+            &self.logger(),
+        ) {
+            Ok(servers) => servers,
+            Err(error) => {
+                self.logger().error(
+                    "mcp.definitions_unreadable",
+                    serde_json::json!({"account": account_id, "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
+                return Vec::new();
+            }
+        };
         // OAuth servers carry no credential in their definition: the
         // daemon resolves a fresh bearer per turn (refreshing when
         // due) and injects it as the Authorization header. The
@@ -127,16 +146,22 @@ impl TurnRunner {
             let server_id = definition.id.clone();
             let data_root = self.data_root.clone();
             let account = account_id.to_owned();
+            let logger = self.logger();
             let resolved = tokio::task::spawn_blocking(move || {
-                crate::dispatch::oauth::ensure_access_token(&data_root, &account, &server_id)
+                crate::dispatch::oauth::ensure_access_token(
+                    &data_root, &account, &server_id, &logger,
+                )
             })
             .await;
             match resolved {
                 Ok(Ok(Some(token))) => {
                     if definition.headers.contains_key("Authorization") {
-                        eprintln!(
-                            "openbutlerd: OAuth token replaces the configured Authorization header for MCP server {}",
-                            definition.id
+                        self.logger().warn(
+                            "oauth.header_replaced",
+                            serde_json::json!({"server": definition.id})
+                                .as_object()
+                                .cloned()
+                                .unwrap_or_default(),
                         );
                     }
                     definition
@@ -144,21 +169,30 @@ impl TurnRunner {
                         .insert("Authorization".to_owned(), format!("Bearer {token}"));
                 }
                 Ok(Ok(None)) => {
-                    eprintln!(
-                        "openbutlerd: MCP server {} needs OAuth but the account has no token; authorize it first",
-                        definition.id
+                    self.logger().warn(
+                        "oauth.token_unavailable",
+                        serde_json::json!({"server": definition.id})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
                     );
                 }
                 Ok(Err(error)) => {
-                    eprintln!(
-                        "openbutlerd: OAuth token for MCP server {} could not be resolved: {error}",
-                        definition.id
+                    self.logger().error(
+                        "oauth.token_unavailable",
+                        serde_json::json!({"server": definition.id, "error": error})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
                     );
                 }
                 Err(error) => {
-                    eprintln!(
-                        "openbutlerd: OAuth token task for MCP server {} failed: {error}",
-                        definition.id
+                    self.logger().error(
+                        "oauth.token_unavailable",
+                        serde_json::json!({"server": definition.id, "error": error.to_string()})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
                     );
                 }
             }
@@ -184,8 +218,12 @@ impl TurnRunner {
                     binding.account_id.is_empty() || binding.account_id == account_id
                 });
                 if !bound_to_account {
-                    eprintln!(
-                        "openbutlerd: origin {origin} is claimed by another account; its hosted MCP servers are not offered"
+                    self.logger().warn(
+                        "mcp.origin_refused",
+                        serde_json::json!({"origin": origin, "account": account_id})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
                     );
                 } else {
                     for info in &handle.hosted_servers {
@@ -222,9 +260,9 @@ impl TurnRunner {
                                         })
                                     }
                                     Err(error) => {
-                                        eprintln!(
-                                            "openbutlerd: hosted MCP server {} on {origin} unavailable: {error}",
-                                            info.id
+                                        self.logger().warn(
+                                            "mcp.server_unavailable",
+                                            serde_json::json!({"server": info.id, "origin": origin, "error": error}).as_object().cloned().unwrap_or_default(),
                                         );
                                     }
                                 }
@@ -267,11 +305,17 @@ impl TurnRunner {
         let listed = match self.door.mcp_list(account_id, (*servers).clone()).await {
             Ok(listed) => listed,
             Err(error) => {
-                eprintln!("openbutlerd: MCP discovery failed for {account_id}: {error}");
+                self.logger().error(
+                    "mcp.discovery_failed",
+                    serde_json::json!({"account": account_id, "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 return Vec::new();
             }
         };
-        crate::tool_runtime::execution::mcp::register(listed)
+        crate::tool_runtime::execution::mcp::register(listed, &self.logger())
             .into_iter()
             .map(|registered| {
                 let call = std::sync::Arc::new(crate::tool_runtime::pipeline::McpCallContext {
@@ -558,9 +602,9 @@ impl TurnRunner {
                                                             .clone(),
                                                     },
                                                 ) {
-                                                eprintln!(
-                                                    "openbutlerd: could not record the denial for {}: {error}",
-                                                    definition.name
+                                                self.logger().error(
+                                                    "ledger.write_failed",
+                                                    serde_json::json!({"what": "denial-record", "tool": definition.name.to_string(), "error": error.to_string()}).as_object().cloned().unwrap_or_default(),
                                                 );
                                             }
                                             push_notice(
@@ -656,7 +700,9 @@ impl TurnRunner {
                                                 // progress) feed the live
                                                 // entry; the rest never
                                                 // call it.
-                                                let context = context.with_output_sink(Some(sink));
+                                                let context = context
+                                                    .with_output_sink(Some(sink))
+                                                    .with_logger(self.logger());
                                                 let live_buffer = Some(buffer);
                                                 running_entry = Some(start_tool_entry(
                                                     state,

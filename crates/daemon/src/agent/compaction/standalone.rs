@@ -81,11 +81,16 @@ impl TurnRunner {
         // `recordUsage`): best effort — a failed write logs and the
         // compaction continues, exactly as the source's sink does
         // (`if (!sink) return` when the writer cannot open).
+        let usage_logger = self.logger();
         let usage_ledger = Mutex::new(match LedgerWriter::open(&self.data_root) {
             Ok(writer) => Some(writer),
             Err(error) => {
-                eprintln!(
-                    "openbutlerd: usage ledger unavailable; this compaction's usage will not be recorded: {error}"
+                self.logger().error(
+                    "ledger.open_failed",
+                    serde_json::json!({"what": "compaction", "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
                 None
             }
@@ -114,7 +119,13 @@ impl TurnRunner {
                 if let Some(writer) = guard.as_mut()
                     && let Err(error) = writer.record_usage(&input.row())
                 {
-                    eprintln!("Usage accounting failed: {error}");
+                    usage_logger.error(
+                        "ledger.write_failed",
+                        serde_json::json!({"what": "usage-record", "error": error.to_string()})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
+                    );
                 }
             }
         };

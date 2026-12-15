@@ -167,6 +167,10 @@ pub struct ToolCallContext {
     /// an absent subscription then reads offline, never a stranger
     /// host's pump.
     pub origin_registry: Arc<crate::executor::OriginRegistry>,
+    /// The host's structured logger for backend diagnostics raised
+    /// while this call runs (ledger failures, MCP skips). Discarded
+    /// outside a driven turn.
+    pub logger: crate::logging::Logger,
 }
 
 impl ToolCallContext {
@@ -241,6 +245,7 @@ impl ToolCallContext {
             output_sink: None,
             stop: None,
             origin_registry: Arc::new(crate::executor::OriginRegistry::default()),
+            logger: crate::logging::Logger::discarded(),
         })
     }
 
@@ -265,6 +270,13 @@ impl ToolCallContext {
     /// batch loop wires its publish path in for `execute_command`).
     pub fn with_output_sink(mut self, sink: Option<Arc<dyn OutputSink>>) -> Self {
         self.output_sink = sink;
+        self
+    }
+
+    /// Attaches the host's structured logger (the batch loop wires
+    /// its own in for driven turns).
+    pub fn with_logger(mut self, logger: crate::logging::Logger) -> Self {
+        self.logger = logger;
         self
     }
 

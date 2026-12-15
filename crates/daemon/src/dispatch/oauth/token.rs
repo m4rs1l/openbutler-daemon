@@ -118,6 +118,7 @@ pub fn ensure_access_token(
     data_dir: &Path,
     account_id: &str,
     server_id: &str,
+    logger: &crate::logging::Logger,
 ) -> Result<Option<String>, String> {
     let key = token_key(account_id, server_id, false);
     let Some(raw) = store_get(data_dir, &key)? else {
@@ -132,8 +133,12 @@ pub fn ensure_access_token(
         return Ok(Some(record.access_token));
     }
     let Some(refresh_token) = record.refresh_token.clone() else {
-        eprintln!(
-            "openbutlerd: OAuth token for MCP server {server_id} is expired and carries no refresh token; sending it stale"
+        logger.warn(
+            "oauth.token_unavailable",
+            serde_json::json!({"server": server_id, "reason": "expired-no-refresh"})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
         );
         return Ok(Some(record.access_token));
     };
@@ -156,8 +161,12 @@ pub fn ensure_access_token(
     ) {
         Ok(granted) => granted,
         Err(failure) if failure.code.as_deref() == Some("invalid_grant") => {
-            eprintln!(
-                "openbutlerd: OAuth refresh token for MCP server {server_id} was rejected (invalid_grant); dropping the stored token"
+            logger.warn(
+                "oauth.refresh_rejected",
+                serde_json::json!({"server": server_id})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
             );
             store_delete(data_dir, &key)?;
             return Ok(None);

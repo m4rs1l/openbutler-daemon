@@ -57,6 +57,7 @@ pub struct RelayHub {
     /// reader tasks past the owner's own teardown.
     door: Mutex<Option<std::sync::Weak<DoorInner>>>,
     sessions: Mutex<HashMap<String, Session>>,
+    logger: Mutex<Option<crate::logging::Logger>>,
 }
 
 static HUB: OnceLock<RelayHub> = OnceLock::new();
@@ -67,6 +68,7 @@ pub fn hub() -> &'static RelayHub {
         registry: Mutex::new(None),
         door: Mutex::new(None),
         sessions: Mutex::new(HashMap::new()),
+        logger: Mutex::new(None),
     })
 }
 
@@ -100,6 +102,18 @@ pub fn clear_registry() {
     *slot = None;
 }
 
+/// Registers the host logger the relay diagnostics land in.
+/// Called beside [`register_door`] at door spawn; unset means
+/// discarded (relay sites only fire during live turns, by when
+/// the production door has registered).
+pub fn register_logger(logger: crate::logging::Logger) {
+    let mut slot = hub()
+        .logger
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    *slot = Some(logger);
+}
+
 pub fn register_door(door: &SidecarDoor) {
     let mut slot = hub()
         .door
@@ -123,6 +137,14 @@ fn relay_frame<T: serde::Serialize>(
 }
 
 impl RelayHub {
+    fn logger(&self) -> crate::logging::Logger {
+        self.logger
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .clone()
+            .unwrap_or_else(crate::logging::Logger::discarded)
+    }
+
     fn door(&self) -> Option<SidecarDoor> {
         let weak = self
             .door
@@ -342,8 +364,12 @@ impl RelayHub {
             && let Some(boundary) = &boundary
             && boundary == "none"
         {
-            eprintln!(
-                "openbutlerd: hosted session {session_id} runs without a sandbox boundary on its origin"
+            self.logger().warn(
+                "relay.boundary_none",
+                serde_json::json!({"session": session_id})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
             );
         }
         let waiter = {
@@ -375,7 +401,13 @@ impl RelayHub {
             })
             .await
         {
-            eprintln!("openbutlerd: hosted relay to the sidecar failed: {error}");
+            self.logger().warn(
+                "relay.forward_failed",
+                serde_json::json!({"session": session_id, "error": error.to_string()})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -508,6 +540,7 @@ mod tests {
             registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            logger: Mutex::new(None),
         });
         let (handle, mut rx) = fake_handle();
         let opener = {
@@ -550,6 +583,7 @@ mod tests {
             registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            logger: Mutex::new(None),
         });
         let (handle, mut rx) = fake_handle();
         let registry = Arc::new(crate::executor::registry::OriginRegistry::default());
@@ -614,6 +648,7 @@ mod tests {
             registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            logger: Mutex::new(None),
         });
         let (handle, mut rx) = fake_handle();
         let opener = {
@@ -677,6 +712,7 @@ mod tests {
             registry: Mutex::new(None),
             door: Mutex::new(None),
             sessions: Mutex::new(HashMap::new()),
+            logger: Mutex::new(None),
         });
         let (handle, mut rx) = fake_handle();
         let opener = {

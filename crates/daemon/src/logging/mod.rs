@@ -193,7 +193,19 @@ impl Logger {
     pub fn enabled(&self) -> bool {
         self.state.enabled.load(Ordering::Relaxed)
     }
+}
 
+impl std::fmt::Debug for Logger {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("Logger")
+            .field("source", &self.source)
+            .field("enabled", &self.enabled())
+            .finish_non_exhaustive()
+    }
+}
+
+impl Logger {
     /// Sets the global threshold (`logs.set-level` without a category).
     pub fn set_level_global(&self, level: Level) {
         self.state.global.store(level.order(), Ordering::Relaxed);

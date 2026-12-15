@@ -366,7 +366,14 @@ async fn begin_discovers_registers_and_completes_then_refresh_rotates() {
     let refreshed = tokio::task::spawn_blocking({
         let dir = dir.clone();
         let alice = alice.clone();
-        move || ensure_access_token(&dir, &alice, "github")
+        move || {
+            ensure_access_token(
+                &dir,
+                &alice,
+                "github",
+                &openbutler_daemon::logging::Logger::discarded(),
+            )
+        }
     })
     .await
     .expect("ensure join")
@@ -539,7 +546,12 @@ fn definitions_round_trip_the_oauth_block_and_stdio_refuses_it() {
         }
         other => panic!("expected the HTTP definition, got {other:?}"),
     }
-    let definitions = resolved_definitions(&dir, &alice).expect("definitions resolve");
+    let definitions = resolved_definitions(
+        &dir,
+        &alice,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("definitions resolve");
     assert_eq!(definitions.len(), 1);
     assert!(definitions[0].oauth, "the def marker rides to the sidecar");
 

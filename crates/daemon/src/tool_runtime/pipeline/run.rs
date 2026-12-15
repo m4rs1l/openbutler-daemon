@@ -174,7 +174,8 @@ fn resolve_backend(
             // As at the gate: the local branch needs the record's
             // provenance, not just the origin string.
             RouteDecision::Local if context.local_ok => {
-                resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
+                resolve_for(context.host, &context.account_id, &context.logger)
+                    .map_err(BackendFailure::Unavailable)
             }
             RouteDecision::Local => Err(BackendFailure::OriginUnreachable),
             RouteDecision::Remote(handle) => {
@@ -191,7 +192,8 @@ fn resolve_backend(
             RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),
         }
     } else {
-        resolve_for(context.host, &context.account_id).map_err(BackendFailure::Unavailable)
+        resolve_for(context.host, &context.account_id, &context.logger)
+            .map_err(BackendFailure::Unavailable)
     }
 }
 
@@ -235,7 +237,13 @@ pub async fn run_tool_call(
         // The worst path (the call failed *and* the ledger write):
         // never silent — the run still carries the tool result.
         if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message)) {
-            eprintln!("openbutlerd: ledger action write: {error}");
+            context.logger.error(
+                "ledger.write_failed",
+                serde_json::json!({"what": "action-write", "error": error.to_string()})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         return CallOutcome {
             result,
@@ -284,7 +292,13 @@ pub async fn run_tool_call(
             let result = json!({ "status": "failed", "error": message });
             if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message))
             {
-                eprintln!("openbutlerd: ledger action write: {error}");
+                context.logger.error(
+                    "ledger.write_failed",
+                    serde_json::json!({"what": "action-write", "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
             return CallOutcome {
                 result,
@@ -303,7 +317,13 @@ pub async fn run_tool_call(
         // The worst path (the call failed *and* the ledger write):
         // never silent — the run still carries the tool result.
         if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message)) {
-            eprintln!("openbutlerd: ledger action write: {error}");
+            context.logger.error(
+                "ledger.write_failed",
+                serde_json::json!({"what": "action-write", "error": error.to_string()})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
         }
         return CallOutcome {
             result,
@@ -336,7 +356,13 @@ pub async fn run_tool_call(
             // never silent — the run still carries the tool result.
             if let Err(error) = write(ToolActionState::Failed, Some(result.clone()), Some(message))
             {
-                eprintln!("openbutlerd: ledger action write: {error}");
+                context.logger.error(
+                    "ledger.write_failed",
+                    serde_json::json!({"what": "action-write", "error": error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
             }
             CallOutcome {
                 result,

@@ -166,9 +166,14 @@ impl SidecarDoor {
             }
         };
         let (events_tx, mut events_rx) = mpsc::channel::<Result<SidecarEvent, DoorError>>(64);
-        tokio::spawn(codec::read_stdout(stdout, events_tx, config.line_cap));
+        tokio::spawn(codec::read_stdout(
+            stdout,
+            events_tx,
+            config.line_cap,
+            self.inner.log.clone(),
+        ));
 
-        let ready = match codec::handshake(&mut events_rx, &config).await {
+        let ready = match codec::handshake(&mut events_rx, &config, &self.inner.log).await {
             Ok(ready) => ready,
             Err(error) => {
                 let _ = writer.kill().await;

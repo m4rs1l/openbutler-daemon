@@ -149,7 +149,7 @@ pub trait ToolBackend: Send + Sync {
 /// control-plane transport, and a host without an engine (or an
 /// account-less local session) keeps the unavailable refusal.
 pub fn resolve(host: ExecutionHost) -> Result<Box<dyn ToolBackend>, ExecutionError> {
-    resolve_for(host, "")
+    resolve_for(host, "", &crate::logging::Logger::discarded())
 }
 
 /// [`resolve`] with the call's account: the container backend names the
@@ -159,8 +159,9 @@ pub fn resolve(host: ExecutionHost) -> Result<Box<dyn ToolBackend>, ExecutionErr
 pub fn resolve_for(
     host: ExecutionHost,
     account_id: &str,
+    logger: &crate::logging::Logger,
 ) -> Result<Box<dyn ToolBackend>, ExecutionError> {
-    resolve_for_in(host, account_id, &crate::config::data_dir())
+    resolve_for_in(host, account_id, &crate::config::data_dir(), logger)
 }
 
 /// [`resolve_for`] over an explicit data directory (the tests drive the
@@ -169,6 +170,7 @@ pub fn resolve_for_in(
     host: ExecutionHost,
     account_id: &str,
     data_dir: &std::path::Path,
+    logger: &crate::logging::Logger,
 ) -> Result<Box<dyn ToolBackend>, ExecutionError> {
     match host {
         ExecutionHost::Client => Ok(Box::new(LocalBackend)),
@@ -178,7 +180,7 @@ pub fn resolve_for_in(
                 return Err(ExecutionError::BackendUnavailable(host));
             }
             Ok(Box::new(
-                ContainerBackend::with_docker(account_id, data_dir)
+                ContainerBackend::with_docker(account_id, data_dir, logger)
                     .map_err(|_| ExecutionError::BackendUnavailable(host))?,
             ))
         }
@@ -231,8 +233,13 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").unwrap();
-        let backend =
-            resolve_for_in(ExecutionHost::Container, "alice", &dir).expect("feature on resolves");
+        let backend = resolve_for_in(
+            ExecutionHost::Container,
+            "alice",
+            &dir,
+            &crate::logging::Logger::discarded(),
+        )
+        .expect("feature on resolves");
         assert_eq!(backend.host(), ExecutionHost::Container);
 
         std::fs::write(
@@ -240,9 +247,14 @@ mod tests {
             "daemon:\n  agentSandbox: false\n",
         )
         .unwrap();
-        let error = resolve_for_in(ExecutionHost::Container, "alice", &dir)
-            .err()
-            .expect("feature off refuses");
+        let error = resolve_for_in(
+            ExecutionHost::Container,
+            "alice",
+            &dir,
+            &crate::logging::Logger::discarded(),
+        )
+        .err()
+        .expect("feature off refuses");
         assert_eq!(
             error.to_string(),
             "The container execution backend is not available on this host yet."
