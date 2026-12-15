@@ -118,6 +118,25 @@ impl OriginRegistry {
         inner.slots.get(origin).cloned()
     }
 
+    /// Replaces the hosted-server list a live subscription reported
+    /// (the origin's definition file changed mid-subscription).
+    /// Unknown origins are a no-op: the next subscribe carries the
+    /// fresh list anyway. Handles already cloned out keep their
+    /// snapshot; the next `get` reads the new list.
+    pub fn update_hosted(&self, origin: &str, servers: Vec<HostedServerInfo>) -> bool {
+        let mut inner = self
+            .inner
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        match inner.slots.get_mut(origin) {
+            Some(handle) => {
+                handle.hosted_servers = servers;
+                true
+            }
+            None => false,
+        }
+    }
+
     /// The account bound to `origin`, if claimed.
     pub fn binding(&self, origin: &str) -> Option<OriginBinding> {
         let inner = self
@@ -170,4 +189,55 @@ pub fn drain_waiters(handle: &OriginHandle) {
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .drain();
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used)]
+
+    use super::*;
+
+    fn handle(servers: Vec<HostedServerInfo>) -> OriginHandle {
+        let (tx, _rx) = mpsc::unbounded_channel();
+        OriginHandle {
+            to_origin: tx,
+            pending: Arc::new(Mutex::new(HashMap::new())),
+            outputs: Arc::new(Mutex::new(HashMap::new())),
+            shell: String::new(),
+            platform: String::new(),
+            sandbox: String::new(),
+            hosted_servers: servers,
+        }
+    }
+
+    fn info(id: &str) -> HostedServerInfo {
+        HostedServerInfo {
+            id: id.to_owned(),
+            transport: "stdio".to_owned(),
+            config_hash: "hash".to_owned(),
+            url: None,
+        }
+    }
+
+    /// A mid-subscription definition change replaces the reported
+    /// list in place: the next `get` reads the new set, unknown
+    /// origins stay a no-op (their next subscribe carries it).
+    #[test]
+    fn hosted_update_replaces_the_reported_list_in_place() {
+        let registry = OriginRegistry::default();
+        let binding = OriginBinding {
+            account_id: "acct".to_owned(),
+            session_id: "ses".to_owned(),
+        };
+        assert_eq!(
+            registry.subscribe("org-1", handle(vec![info("echo")]), binding),
+            SubscribeOutcome::Fresh
+        );
+        assert!(registry.update_hosted("org-1", vec![info("echo2")]));
+        assert_eq!(
+            registry.get("org-1").expect("slot").hosted_servers,
+            vec![info("echo2")]
+        );
+        assert!(!registry.update_hosted("org-unknown", vec![info("echo")]));
+    }
 }

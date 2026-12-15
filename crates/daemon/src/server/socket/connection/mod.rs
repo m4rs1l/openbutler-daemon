@@ -18,8 +18,8 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use openbutler_protocol::job::{
-    EXECUTOR_SUBSCRIBE, HOST_CLOSED, HOST_DATA, HOST_OPENED, HostClosed, HostData, HostOpened,
-    HostedServerInfo, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult,
+    EXECUTOR_HOSTED_CHANGED, EXECUTOR_SUBSCRIBE, HOST_CLOSED, HOST_DATA, HOST_OPENED, HostClosed,
+    HostData, HostOpened, HostedServerInfo, JOB_OUTPUT, JOB_RESULT, JobOutput, JobResult,
 };
 use openbutler_protocol::payload::check_json_budget;
 use openbutler_protocol::{FrameDecoder, MAX_ADMISSION_FRAME_BYTES, MAX_DAEMON_FRAME_BYTES};
@@ -632,6 +632,34 @@ where
                                             .forward_closed(&closed.session_id, closed.error)
                                             .await;
                                     }
+                                }
+                                EXECUTOR_HOSTED_CHANGED => {
+                                    // The origin's definition file changed
+                                    // mid-subscription: replace its
+                                    // reported list in place (same lenient
+                                    // parse and id filter as subscribe).
+                                    // Running sessions keep their set;
+                                    // the next turn reads the new list.
+                                    let servers: Vec<HostedServerInfo> = request
+                                        .payload
+                                        .get("hostedServers")
+                                        .map(|value| {
+                                            serde_json::from_value::<Vec<HostedServerInfo>>(
+                                                value.clone(),
+                                            )
+                                            .unwrap_or_default()
+                                        })
+                                        .unwrap_or_default()
+                                        .into_iter()
+                                        .filter(|server| {
+                                            !server.id.is_empty()
+                                                && server.id.len() <= 59
+                                                && server.id.chars().all(|c| {
+                                                    c.is_ascii_alphanumeric() || c == '_' || c == '-'
+                                                })
+                                        })
+                                        .collect();
+                                    host.origin_registry().update_hosted(&origin, servers);
                                 }
                                 _ => {}
                             }
