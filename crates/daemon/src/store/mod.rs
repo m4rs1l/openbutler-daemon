@@ -5,6 +5,7 @@
 //! repository answers rows.
 
 pub(crate) mod catalog;
+pub(crate) mod command_rules;
 pub(crate) mod device_sessions;
 pub(crate) mod executor_origins;
 pub mod index;

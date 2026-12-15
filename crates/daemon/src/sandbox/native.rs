@@ -129,6 +129,31 @@ pub fn bwrap_shell_argv(
     workspace_root: &Path,
     scratch_root: &Path,
 ) -> Vec<String> {
+    bwrap_shell_argv_mode(program, args, cwd, workspace_root, scratch_root, false)
+}
+
+/// The read-only variant for a `read-only` sandbox session: the
+/// workspace binds read-only (`--ro-bind`) instead of read-write,
+/// scratch stays writable. Everything else — system mounts, tmpfs,
+/// unshared namespaces — is the workspace-write shape.
+pub fn bwrap_readonly_shell_argv(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    workspace_root: &Path,
+    scratch_root: &Path,
+) -> Vec<String> {
+    bwrap_shell_argv_mode(program, args, cwd, workspace_root, scratch_root, true)
+}
+
+fn bwrap_shell_argv_mode(
+    program: &str,
+    args: &[String],
+    cwd: &Path,
+    workspace_root: &Path,
+    scratch_root: &Path,
+    readonly_workspace: bool,
+) -> Vec<String> {
     // Path text built from components: bwrap argv is slash-shaped
     // on every platform (the golden test pins it off-Linux too).
     fn slash_text(path: &Path) -> String {
@@ -180,7 +205,11 @@ pub fn bwrap_shell_argv(
         "/dev",
         "--tmpfs",
         "/tmp",
-        "--bind-try",
+        if readonly_workspace {
+            "--ro-bind"
+        } else {
+            "--bind-try"
+        },
         &workspace_text,
         &workspace_text,
         "--bind-try",
@@ -368,6 +397,23 @@ fn detect_platform(_probe: &Probe) -> Option<NativeSandbox> {
 /// Pure, so the golden test pins it on every platform; the spawn runs
 /// it through `sandbox-exec -p` on macOS only.
 pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
+    seatbelt_profile_mode(workspace_root, scratch_root, true)
+}
+
+/// The read-only variant for a `read-only` sandbox session: the
+/// workspace allow is read-only — a deny-write stance for the tree,
+/// since Seatbelt has no explicit deny-write grant beyond omitting
+/// the write allow deny-default already implies — while scratch
+/// stays read-write. The baseline and system reads are unchanged.
+pub fn seatbelt_readonly_profile(workspace_root: &Path, scratch_root: &Path) -> String {
+    seatbelt_profile_mode(workspace_root, scratch_root, false)
+}
+
+fn seatbelt_profile_mode(
+    workspace_root: &Path,
+    scratch_root: &Path,
+    workspace_writable: bool,
+) -> String {
     // SBPL strings are double-quoted: a path carrying a quote, a
     // backslash or a newline must not break out of its literal and
     // inject rules (the profile language is last-match-wins, so an
@@ -387,6 +433,17 @@ pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
             .replace('\n', "\\n")
             .replace('\r', "\\r")
             .replace('\t', "\\t")
+    };
+    let workspace_rule = if workspace_writable {
+        format!(
+            "(allow file-read* file-write*\n (subpath \"{}\"))",
+            quote(workspace_root)
+        )
+    } else {
+        format!(
+            "(allow file-read*\n (subpath \"{}\"))",
+            quote(workspace_root)
+        )
     };
     format!(
         r#"(version 1)
@@ -423,13 +480,11 @@ pub fn seatbelt_profile(workspace_root: &Path, scratch_root: &Path) -> String {
  (literal "/dev/zero")
  (literal "/dev/random")
  (literal "/dev/urandom"))
-;; the granted roots, read-write; nothing else is writable
-(allow file-read* file-write*
- (subpath "{workspace}"))
+;; the granted roots; nothing else is writable
+{workspace_rule}
 (allow file-read* file-write*
  (subpath "{scratch}"))
 "#,
-        workspace = quote(workspace_root),
         scratch = quote(scratch_root),
     )
 }

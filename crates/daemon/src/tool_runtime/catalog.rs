@@ -245,6 +245,7 @@ fn environment(context: &ToolCallContext) -> ShellEnvironment {
         data_dir: context.data_dir.clone(),
         stop: context.stop.clone(),
         output_sink: context.output_sink.clone(),
+        sandbox_mode: context.policy.sandbox_mode,
     }
 }
 

@@ -3,7 +3,7 @@
 //! the sandbox itself proves the state directory does not exist inside.
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
-use openbutler_daemon::sandbox::native::bwrap_shell_argv;
+use openbutler_daemon::sandbox::native::{bwrap_readonly_shell_argv, bwrap_shell_argv};
 use std::path::{Path, PathBuf};
 
 fn argv(cwd: &Path, workspace: &Path, scratch: &Path) -> Vec<String> {
@@ -54,6 +54,41 @@ fn the_wrapped_argv_is_pinned() {
     // The command tail survives.
     let tail = &result[result.len() - 3..];
     assert_eq!(tail, ["/bin/sh", "-c", "echo hi"]);
+}
+
+#[test]
+fn the_readonly_argv_binds_the_workspace_read_only() {
+    let workspace = PathBuf::from("/home/u/project");
+    let scratch = PathBuf::from("/tmp/openbutler/scratch");
+    let result = bwrap_readonly_shell_argv(
+        "/bin/sh",
+        &["-c".to_owned(), "echo hi".to_owned()],
+        &workspace,
+        &workspace,
+        &scratch,
+    );
+    // The workspace binds read-only; scratch stays writable.
+    assert!(
+        result
+            .windows(3)
+            .any(|w| w == ["--ro-bind", "/home/u/project", "/home/u/project"]),
+        "{result:?}"
+    );
+    assert!(
+        result.windows(3).any(|w| w
+            == [
+                "--bind-try",
+                "/tmp/openbutler/scratch",
+                "/tmp/openbutler/scratch"
+            ]),
+        "scratch stays writable: {result:?}"
+    );
+    assert!(
+        !result
+            .windows(3)
+            .any(|w| w == ["--bind-try", "/home/u/project", "/home/u/project"]),
+        "the workspace is never writable here: {result:?}"
+    );
 }
 
 #[test]

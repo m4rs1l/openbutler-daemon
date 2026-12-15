@@ -120,6 +120,19 @@ fn sha256_hex(bytes: &[u8]) -> String {
         .collect()
 }
 
+/// The per-job wrap instruction for one effective sandbox axis:
+/// workspace-write wraps under the origin's probed backend,
+/// danger-full-access runs plain, read-only asks for read-only
+/// bindings. The one mapping every remote call sets its `JobRun`
+/// from.
+pub fn job_sandbox_for(mode: crate::settings::SandboxMode) -> JobSandbox {
+    match mode {
+        crate::settings::SandboxMode::ReadOnly => JobSandbox::ReadOnly,
+        crate::settings::SandboxMode::DangerFullAccess => JobSandbox::Plain,
+        crate::settings::SandboxMode::WorkspaceWrite => JobSandbox::Wrap,
+    }
+}
+
 /// The backend behind `RouteDecision::Remote`: decomposable tools
 /// travel as commands on the origin's pump; daemon-world tools
 /// keep their local implementation.

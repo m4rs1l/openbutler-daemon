@@ -46,6 +46,12 @@ pub struct ShellEnvironment {
     /// Live output forwarding (the kernel's publish sink for this
     /// call); `None` for scope-only probes and direct callers.
     pub output_sink: Option<Arc<dyn crate::tool_call::OutputSink>>,
+    /// The effective sandbox axis for this call (the session's
+    /// resolved `sandboxMode`): spawn picks the wrap from it —
+    /// workspace-write wraps as probed, danger-full-access spawns
+    /// plain, read-only binds the workspace read-only where the
+    /// backend supports it.
+    pub sandbox_mode: crate::settings::SandboxMode,
 }
 
 /// Whether the owner has asked the running turn to stop.
@@ -179,6 +185,7 @@ mod spawn_guard_tests {
             data_dir: dir.clone(),
             stop: None,
             output_sink: None,
+            sandbox_mode: crate::settings::SandboxMode::WorkspaceWrite,
         };
         // Bypass every resolver: the spawn gets the state directory
         // itself as its cwd (defence in depth, enforcement point 6).
@@ -242,6 +249,7 @@ mod spawn_guard_tests {
             data_dir: data_dir.clone(),
             stop: None,
             output_sink: Some(sink.clone()),
+            sandbox_mode: crate::settings::SandboxMode::WorkspaceWrite,
         };
         let started = Instant::now();
         let value = run_shell(

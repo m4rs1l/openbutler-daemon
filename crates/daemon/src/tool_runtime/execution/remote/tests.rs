@@ -3,7 +3,7 @@
 use super::grep::parse_grep_line;
 use super::scope::resolve_abs;
 use super::*;
-use crate::settings::PolicyTriple;
+use crate::settings::{PolicyTriple, SandboxMode};
 use crate::tool_runtime::catalog::native_definition;
 use openbutler_protocol::job::{JobOutput, JobResult};
 use std::sync::{Arc, Mutex};
@@ -288,4 +288,29 @@ async fn shell_chunks_reach_the_sink_before_the_result() {
         .expect("second chunk recorded")
         .0;
     assert!(first_at < second_at, "chunks stay in arrival order");
+}
+
+/// The effective sandbox axis maps to the per-job wrap instruction
+/// the wire carries, word for word (`wrap` / `plain` / `read-only`).
+#[test]
+fn the_job_sandbox_literal_follows_the_effective_axis() {
+    assert_eq!(
+        job_sandbox_for(SandboxMode::WorkspaceWrite),
+        JobSandbox::Wrap
+    );
+    assert_eq!(
+        job_sandbox_for(SandboxMode::DangerFullAccess),
+        JobSandbox::Plain
+    );
+    assert_eq!(job_sandbox_for(SandboxMode::ReadOnly), JobSandbox::ReadOnly);
+    let word = |mode: SandboxMode| {
+        serde_json::to_value(job_sandbox_for(mode))
+            .expect("encodes")
+            .as_str()
+            .expect("word")
+            .to_owned()
+    };
+    assert_eq!(word(SandboxMode::WorkspaceWrite), "wrap");
+    assert_eq!(word(SandboxMode::DangerFullAccess), "plain");
+    assert_eq!(word(SandboxMode::ReadOnly), "read-only");
 }

@@ -274,7 +274,9 @@ fn seconds(value: Option<&Value>, flag: &str) -> Result<Option<u64>, String> {
 
 fn sandbox_label(mode: crate::settings::SandboxMode) -> &'static str {
     match mode {
-        crate::settings::SandboxMode::ReadOnly => "Read-only",
+        crate::settings::SandboxMode::ReadOnly => {
+            "Read-only (gate-level; bound where the backend supports it)"
+        }
         crate::settings::SandboxMode::WorkspaceWrite => "Workspace write",
         crate::settings::SandboxMode::DangerFullAccess => "Danger full access",
     }

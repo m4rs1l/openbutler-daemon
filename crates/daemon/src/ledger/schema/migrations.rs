@@ -256,6 +256,11 @@ pub(super) fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), Le
     ensure_column(connection, "users", "sandbox_mode", "TEXT")?;
     ensure_column(connection, "users", "approval_policy", "TEXT")?;
     ensure_column(connection, "users", "approvals_reviewer", "TEXT")?;
+    // v22: per-account command-prefix rules for the approval gate
+    // (`command_rules`, created by the schema batch above like every
+    // table). The empty account id is the host scope a machine
+    // session's calls evaluate against; a named account's rows are
+    // that account's own.
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

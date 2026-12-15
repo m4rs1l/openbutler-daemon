@@ -196,15 +196,33 @@ fn run_shell_mxc(
 
     let system_root = std::env::var("SystemRoot").unwrap_or_else(|_| "C:\\Windows".to_owned());
     let mut request = ContainerRequest::new(cmdline);
-    request.filesystem = Some(FilesystemPolicy {
-        readwrite_paths: vec![
-            env.workspace_root.display().to_string(),
-            env.scratch_root.display().to_string(),
-        ],
-        readonly_paths: vec![format!("{system_root}\\System32")],
-        denied_paths: Vec::new(),
-        clear_policy_on_exit: None,
-    });
+    // The effective sandbox axis picks the grants: read-only binds
+    // the workspace read-only and leaves only scratch writable;
+    // workspace-write grants both roots (danger never reaches this
+    // path — it spawns plain, below).
+    request.filesystem = Some(
+        if env.sandbox_mode == crate::settings::SandboxMode::ReadOnly {
+            FilesystemPolicy {
+                readwrite_paths: vec![env.scratch_root.display().to_string()],
+                readonly_paths: vec![
+                    env.workspace_root.display().to_string(),
+                    format!("{system_root}\\System32"),
+                ],
+                denied_paths: Vec::new(),
+                clear_policy_on_exit: None,
+            }
+        } else {
+            FilesystemPolicy {
+                readwrite_paths: vec![
+                    env.workspace_root.display().to_string(),
+                    env.scratch_root.display().to_string(),
+                ],
+                readonly_paths: vec![format!("{system_root}\\System32")],
+                denied_paths: Vec::new(),
+                clear_policy_on_exit: None,
+            }
+        },
+    );
     // MXC refuses Win32-prefixed paths (\\?\): hand it the plain form.
     let working_directory = cwd.display().to_string();
     let working_directory = working_directory
@@ -378,7 +396,15 @@ fn wrap_spawn(
     cwd: &std::path::Path,
     workspace_root: &std::path::Path,
     scratch_root: &std::path::Path,
+    sandbox_mode: crate::settings::SandboxMode,
 ) -> (String, Vec<String>, std::path::PathBuf) {
+    // The effective sandbox axis picks the wrap: danger-full-access
+    // is the explicit choice of no boundary — plain spawn, the
+    // probed backend notwithstanding. Read-only takes the
+    // read-only bindings below; workspace-write is the probed wrap.
+    if sandbox_mode == crate::settings::SandboxMode::DangerFullAccess {
+        return (executable.to_owned(), arguments, cwd.to_path_buf());
+    }
     // The boundary wrap (spec phase 5): wherever this machine probes
     // a native layer — whatever else the install carries — the shell
     // runs inside it: the granted roots bind, the state directory
@@ -394,13 +420,23 @@ fn wrap_spawn(
 
     #[cfg(target_os = "linux")]
     if backend == NativeSandbox::Bwrap {
-        let argv = crate::sandbox::native::bwrap_shell_argv(
-            executable,
-            &arguments,
-            cwd,
-            workspace_root,
-            scratch_root,
-        );
+        let argv = if sandbox_mode == crate::settings::SandboxMode::ReadOnly {
+            crate::sandbox::native::bwrap_readonly_shell_argv(
+                executable,
+                &arguments,
+                cwd,
+                workspace_root,
+                scratch_root,
+            )
+        } else {
+            crate::sandbox::native::bwrap_shell_argv(
+                executable,
+                &arguments,
+                cwd,
+                workspace_root,
+                scratch_root,
+            )
+        };
         let sandbox_cwd = std::path::PathBuf::from(
             argv.iter()
                 .position(|arg| arg == "--chdir")
@@ -413,7 +449,11 @@ fn wrap_spawn(
 
     #[cfg(target_os = "macos")]
     if backend == NativeSandbox::Seatbelt {
-        let profile = crate::sandbox::native::seatbelt_profile(workspace_root, scratch_root);
+        let profile = if sandbox_mode == crate::settings::SandboxMode::ReadOnly {
+            crate::sandbox::native::seatbelt_readonly_profile(workspace_root, scratch_root)
+        } else {
+            crate::sandbox::native::seatbelt_profile(workspace_root, scratch_root)
+        };
         let argv = crate::sandbox::native::seatbelt_shell_argv(&profile, executable, &arguments);
         return ("sandbox-exec".to_owned(), argv, cwd.to_path_buf());
     }
@@ -498,6 +538,7 @@ pub(super) fn run_shell(
         cwd,
         &env.workspace_root,
         &env.scratch_root,
+        env.sandbox_mode,
     );
     #[cfg(windows)]
     let (program, arguments, spawn_cwd) = {
@@ -507,7 +548,14 @@ pub(super) fn run_shell(
             &shell.launcher_args,
             "exit 0",
         );
-        if NativeSandbox::detect() == NativeSandbox::Mxc
+        // Danger-full-access is the explicit choice of no boundary:
+        // the MXC wrap is skipped entirely and the plain spawn below
+        // runs. Read-only and workspace-write both enter MXC when
+        // this (backend, shell) pair demonstrably spawns; on a host
+        // without the backend the plain spawn is the honest
+        // no-boundary shape the gate already accounts for.
+        if env.sandbox_mode != crate::settings::SandboxMode::DangerFullAccess
+            && NativeSandbox::detect() == NativeSandbox::Mxc
             && mxc_probe_line
                 .as_deref()
                 .is_some_and(crate::sandbox::native::mxc_operational_for)

@@ -59,11 +59,20 @@ pub(super) fn assess_scoped_inner(
     if let Some(refusal) = read_only_refusal(definition, context) {
         return refusal;
     }
-    // Command-rule evaluation point (Task 4): prefix rules slot in
-    // here, before the scope answer; until they land, no rule
-    // matches and the layer is a no-op.
-    match evaluate_rules(definition, context) {
-        RulesDecision::NoMatch => {}
+    // Command rules, for `shell` only, before the scope answer: the
+    // effective account's prefix rules (see `tool_runtime::rules`).
+    // `forbidden` refuses here, in the hard-refusal position;
+    // `prompt` surfaces in the rules category — refused outright
+    // when granular turns that category off, run under `never`
+    // (no prompt ever surfaces there), and otherwise asked as a
+    // manual review so the reviewer routing downstream is exactly
+    // the unbounded-shell prompt's; `allow` skips the prompt for
+    // this call without widening the sandbox boundary the spawn
+    // still runs under.
+    if definition.name == "shell"
+        && let Some(decision) = rules_decision(context)
+    {
+        return decision;
     }
     // `shell` is the one tool whose effect text alone cannot
     // prove: shell grammar and interpreter code can reach past any
@@ -196,17 +205,36 @@ fn effect_change(definition: &ToolDefinition) -> Option<&'static str> {
     }
 }
 
-/// What the command-rule layer decided for one call. Task 4 grows
-/// this into allow/prompt/forbidden prefix rules; this phase lands
-/// the single evaluation point every call already passes through,
-/// and no rules exist yet, so nothing matches.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum RulesDecision {
-    NoMatch,
-}
-
-fn evaluate_rules(_definition: &ToolDefinition, _context: &ToolCallContext) -> RulesDecision {
-    RulesDecision::NoMatch
+/// The command-rule layer's gate answer for one `shell` call, or
+/// `None` when no rule matches and the ordinary flow decides. Rules
+/// load for the call's effective account (the context's account, or
+/// the host scope for a machine session) from the store.
+fn rules_decision(context: &ToolCallContext) -> Option<GateDecision> {
+    use crate::tool_runtime::rules::RulesOutcome;
+    let command = context.input.get("command")?.as_str().unwrap_or("");
+    let rules = crate::tool_runtime::rules::load_for(context);
+    if rules.is_empty() {
+        return None;
+    }
+    match crate::tool_runtime::rules::evaluate(&rules, command) {
+        RulesOutcome::NoMatch => None,
+        RulesOutcome::Allow => Some(GateDecision::AutoApproved),
+        RulesOutcome::Prompt => match context.policy.approval_policy {
+            ApprovalPolicy::Never => Some(GateDecision::AutoApproved),
+            ApprovalPolicy::OnRequest => Some(GateDecision::NeedsApproval {
+                gate_reason: GateReason::ManualReview,
+            }),
+            ApprovalPolicy::Granular(granular) if granular.rules => {
+                Some(GateDecision::NeedsApproval {
+                    gate_reason: GateReason::ManualReview,
+                })
+            }
+            ApprovalPolicy::Granular(_) => Some(GateDecision::Refused {
+                message: crate::tool_runtime::rules::GRANULAR_RULES_REFUSAL.to_owned(),
+            }),
+        },
+        RulesOutcome::Forbidden { message } => Some(GateDecision::Refused { message }),
+    }
 }
 
 /// Whether this call executes inside a real boundary: the container
@@ -261,6 +289,7 @@ fn scope_gate_scoped(
                         data_dir: context.data_dir.clone(),
                         stop: context.stop.clone(),
                         output_sink: None,
+                        sandbox_mode: context.policy.sandbox_mode,
                     };
                     let cwd = crate::tools::shell::resolve_command_directory(
                         context.input.get("cwd"),

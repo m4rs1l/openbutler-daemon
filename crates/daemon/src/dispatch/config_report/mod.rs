@@ -292,10 +292,14 @@ fn render(report: &Value) -> Vec<Value> {
 }
 
 /// The host seed triple's human labels, composed here from the
-/// stored axes; the client renders them as-is.
+/// stored axes; the client renders them as-is. The read-only label
+/// states the depth honestly: the gate refuses writes in every home,
+/// and an OS-level read-only bound exists only where the execution
+/// backend supports one — the container home never claims more than
+/// gate-level.
 fn sandbox_label(mode: &str) -> &'static str {
     match mode {
-        "read-only" => "Read-only",
+        "read-only" => "Read-only (gate-level; bound where the backend supports it)",
         "danger-full-access" => "Danger full access",
         _ => "Workspace write (default)",
     }

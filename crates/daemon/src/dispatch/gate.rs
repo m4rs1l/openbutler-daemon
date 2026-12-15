@@ -47,6 +47,7 @@ const PRE_ATTACH: &[&str] = &[
     "user.enable",
     "user.passwd",
     "mcp.manage",
+    "rules.manage",
     "oauth.begin",
     "oauth.complete",
     "sandbox.network",

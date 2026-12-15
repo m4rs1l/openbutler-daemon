@@ -50,6 +50,7 @@ fn a_missing_database_is_created_with_every_table() {
     assert_eq!(user_version(&connection), SCHEMA_VERSION);
     let tables = all_tables(&connection);
     for expected in [
+        "command_rules",
         "openbutler_events",
         "openbutler_actions",
         "openbutler_action_transitions",
@@ -450,7 +451,7 @@ fn a_v20_database_gains_the_policy_axis_columns() {
 
     let connection = ledger::open_writable(&root).unwrap();
     assert_eq!(user_version(&connection), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 21);
+    assert_eq!(SCHEMA_VERSION, 22);
     for (table, column) in [
         ("users", "sandbox_mode"),
         ("users", "approval_policy"),

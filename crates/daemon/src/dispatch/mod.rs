@@ -31,6 +31,7 @@ mod model_list;
 mod notifications;
 pub mod oauth;
 pub mod rate;
+mod rules;
 pub mod sandbox_network;
 pub(crate) mod schedule;
 mod session_control;
@@ -259,6 +260,38 @@ fn route(
                     data_dir,
                     state,
                     "audit.mcp_changed",
+                    target,
+                    if result.is_ok() { "ok" } else { "failed" },
+                    command,
+                );
+            }
+            match result {
+                Ok(payload) => success(request, payload),
+                Err(error) => failure(request, error),
+            }
+        }
+        "rules.manage" => {
+            // Per-account command rules: the identity key is the
+            // gate (catalog), the handler owns the account rules —
+            // own account for a scoped caller, any named account (or
+            // the host scope unnamed) for the machine identity.
+            // Mutations land in the audit chain like mcp.manage's.
+            let result = rules::manage(data_dir, state, request);
+            let command = request
+                .payload
+                .get("command")
+                .and_then(Value::as_str)
+                .unwrap_or("list");
+            if matches!(command, "add" | "remove") {
+                let target = request
+                    .payload
+                    .get("ruleId")
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                audit_event(
+                    data_dir,
+                    state,
+                    "audit.rules_changed",
                     target,
                     if result.is_ok() { "ok" } else { "failed" },
                     command,

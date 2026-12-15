@@ -144,6 +144,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
                     .clone()
                     .or_else(|| Some(Arc::new(AtomicBool::new(false)))),
                 output_sink: None,
+                sandbox_mode: ctx.policy.sandbox_mode,
             };
             let command = ctx
                 .input

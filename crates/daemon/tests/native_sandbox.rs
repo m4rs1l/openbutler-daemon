@@ -182,6 +182,35 @@ fn the_seatbelt_profile_grants_only_the_roots() {
     assert_eq!(&argv[2..], ["/bin/sh", "-c", "echo hi"]);
 }
 
+/// The read-only Seatbelt variant: the workspace allow is read-only
+/// (deny-write by omission under deny-default), scratch stays
+/// read-write, and the baseline is unchanged.
+#[test]
+fn the_readonly_seatbelt_profile_never_writes_the_workspace() {
+    use openbutler_daemon::sandbox::native::{seatbelt_profile, seatbelt_readonly_profile};
+
+    let profile =
+        seatbelt_readonly_profile(Path::new("/Users/u/proj"), Path::new("/tmp/ob-scratch"));
+    assert!(
+        profile.contains("(allow file-read*\n (subpath \"/Users/u/proj\"))"),
+        "workspace is read-only: {profile}"
+    );
+    assert!(
+        !profile.contains("(allow file-read* file-write*\n (subpath \"/Users/u/proj\"))"),
+        "no write allow on the workspace: {profile}"
+    );
+    assert!(
+        profile.contains("(allow file-read* file-write*\n (subpath \"/tmp/ob-scratch\"))"),
+        "scratch stays writable: {profile}"
+    );
+    // The writable profile keeps both roots read-write (unchanged).
+    let writable = seatbelt_profile(Path::new("/Users/u/proj"), Path::new("/tmp/ob-scratch"));
+    assert!(
+        writable.contains("(allow file-read* file-write*\n (subpath \"/Users/u/proj\"))"),
+        "{writable}"
+    );
+}
+
 /// Review Focus 4: the wrap adds a layer, it never bypasses the
 /// pipeline gates - a state cwd is refused before any backend (local,
 /// bwrap, Seatbelt or MXC) sees the command.
@@ -202,6 +231,7 @@ fn the_wrapped_path_still_refuses_a_state_cwd() {
         data_dir: data.clone(),
         stop: None,
         output_sink: None,
+        sandbox_mode: openbutler_daemon::settings::SandboxMode::WorkspaceWrite,
     };
     // The state directory itself as cwd: refused before any spawn.
     let result = run(

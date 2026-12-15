@@ -13,6 +13,19 @@ use openbutler_protocol::session::ExecutionHost;
 
 use super::{GateDecision, ToolCallContext, ToolDefinition};
 
+/// Whether an origin's declared sandbox word names a real boundary.
+/// The hello words are the probed backends (`mxc` / `bwrap` /
+/// `seatbelt`) and, per executed job shape, their read-only
+/// compounds (`mxc-read-only`, `bwrap-read-only`,
+/// `seatbelt-read-only`, plain `read-only`) — every `*-read-only`
+/// word is a bound execution. `plain`, `none` and the undeclared
+/// empty word are unbounded: the executor ran without a boundary,
+/// which under a danger session is the user's explicit choice the
+/// gate already honors on the sandbox axis, never a missing probe.
+pub(crate) fn origin_is_bounded(sandbox: &str) -> bool {
+    matches!(sandbox, "mxc" | "bwrap" | "seatbelt" | "read-only") || sandbox.ends_with("-read-only")
+}
+
 /// The gate with routing folded in: a remote workspace's
 /// decomposable calls classify lexically against the declared
 /// root, and an origin that never answers fails the job here —
@@ -56,7 +69,7 @@ pub async fn assess_routed(
                 // the origin's own declared sandbox (hello), consumed
                 // here — an origin that declared none is unbounded
                 // exactly like a local host without one.
-                let bounded = matches!(handle.sandbox.as_str(), "mxc" | "bwrap" | "seatbelt");
+                let bounded = origin_is_bounded(&handle.sandbox);
                 let scope =
                     crate::tool_runtime::execution::remote::remote_scope(&definition.name, context);
                 Ok(super::assess::assess_scoped_inner(
@@ -71,6 +84,37 @@ pub async fn assess_routed(
                 // hook over daemon state, exactly as a local call.
                 Ok(super::assess::assess(definition, context))
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::origin_is_bounded;
+
+    #[test]
+    fn probed_backends_are_bounded() {
+        for word in ["mxc", "bwrap", "seatbelt"] {
+            assert!(origin_is_bounded(word), "{word} must read bounded");
+        }
+    }
+
+    #[test]
+    fn read_only_compounds_are_bounded() {
+        for word in [
+            "read-only",
+            "mxc-read-only",
+            "bwrap-read-only",
+            "seatbelt-read-only",
+        ] {
+            assert!(origin_is_bounded(word), "{word} must read bounded");
+        }
+    }
+
+    #[test]
+    fn plain_none_and_undeclared_are_unbounded() {
+        for word in ["plain", "none", ""] {
+            assert!(!origin_is_bounded(word), "{word} must read unbounded");
         }
     }
 }

@@ -11,5 +11,6 @@ pub mod catalog;
 pub mod execution;
 pub mod format;
 pub mod pipeline;
+pub mod rules;
 pub mod tool_output;
 pub mod workspace_scope;

@@ -33,11 +33,40 @@ fn environment(workspace: &Path) -> ShellEnvironment {
         data_dir,
         stop: None,
         output_sink: None,
+        sandbox_mode: openbutler_daemon::settings::SandboxMode::WorkspaceWrite,
     }
 }
 
 fn command(input: &str, env: &ShellEnvironment) -> Value {
     run(&serde_json::json!({ "command": input }), env, None, None)
+}
+
+/// Danger-full-access spawns plain: the probed wrap is skipped\n/// entirely, so a write outside the granted roots lands. (On a host\n/// with no backend at all every mode spawns plain — the assertion\n/// pins the danger outcome, never a backend's absence.)
+#[test]
+fn danger_full_access_spawns_without_the_wrap() {
+    let dir = temp_data_dir("exec-danger");
+    let outside = std::env::temp_dir().join(format!("ob-danger-outside-{}", std::process::id()));
+    let _ = std::fs::remove_file(&outside);
+    let mut env = environment(&dir);
+    env.sandbox_mode = openbutler_daemon::settings::SandboxMode::DangerFullAccess;
+
+    #[cfg(windows)]
+    let write = format!(
+        "Set-Content -LiteralPath \"{}\" -Value \"x\"",
+        outside.display()
+    );
+    #[cfg(not(windows))]
+    let write = format!("printf x > '{}'", outside.display());
+
+    let value = command(&write, &env);
+    assert_eq!(value["status"], "completed", "{value}");
+    assert_eq!(
+        std::fs::read_to_string(&outside).unwrap_or_default().trim(),
+        "x",
+        "the plain spawn wrote outside the workspace"
+    );
+    let _ = std::fs::remove_file(&outside);
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]

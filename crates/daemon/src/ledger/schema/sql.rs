@@ -261,6 +261,17 @@ pub fn schema_sql() -> String {
             model_count INTEGER NOT NULL,
             tool_capable_count INTEGER NOT NULL
         );
+        CREATE TABLE IF NOT EXISTS command_rules (
+            rule_id TEXT PRIMARY KEY,
+            account_id TEXT NOT NULL,
+            pattern_json TEXT NOT NULL,
+            decision TEXT NOT NULL CHECK (decision IN ('allow', 'prompt', 'forbidden')),
+            justification TEXT NOT NULL DEFAULT '',
+            position INTEGER NOT NULL,
+            created_at_ms INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS command_rules_account_position_idx
+            ON command_rules(account_id, position);
         CREATE TABLE IF NOT EXISTS openbutler_sessions (
             session_id TEXT PRIMARY KEY,
             workspace_root TEXT,
