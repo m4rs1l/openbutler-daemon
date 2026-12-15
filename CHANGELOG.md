@@ -5,6 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.5] - 2026-12-15
+
+### Fixed
+
+- Restricted sandbox egress now enforces the allowlist: the
+  generated 3proxy configuration no longer puts a `flush` between
+  the ACL rules and the proxy service, which detached the rules
+  from the service and let every destination through.
+- Path resolution through existing parents carries `..`
+  components in a still-missing tail instead of abandoning the
+  resolution, so lexical and resolved spellings agree again.
+- Seatbelt granted roots are canonicalized before quoting so
+  symlinked spellings match the resolved paths the sandbox sees.
+
+### Added
+
+- Origin executors report hosted-definition changes live
+  (`executor.hosted-changed`): a definition added or removed on
+  the client machine reaches the next session without an
+  executor restart.
+
 ## [0.2.4] - 2026-12-15
 
 ### Fixed
