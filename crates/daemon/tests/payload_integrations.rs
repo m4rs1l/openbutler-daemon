@@ -36,12 +36,14 @@ fn integration_sentences_survive_typed_parsing() {
     let error = refusal(dispatch::handle(&host, &dir, &mut state, &request));
     assert_eq!(error, "limit must be a whole number.");
 
-    // permissions.set-mode: the closed set (missing mode refuses).
-    let request = DaemonRequest::new("p-1", "permissions.set-mode");
+    // settings.set-policy: the sandbox axis closed set (the successor of
+    // the removed permissions.set-mode surface).
+    let request = DaemonRequest::new("p-1", "settings.set-policy")
+        .with("sandboxMode", serde_json::json!("bogus"));
     let error = refusal(dispatch::handle(&host, &dir, &mut state, &request));
     assert_eq!(
         error,
-        "mode must be workspace, auto-review, or full-access."
+        "sandboxMode must be read-only, workspace-write, or danger-full-access."
     );
 
     // schedule.manage: the envelope object gate.
