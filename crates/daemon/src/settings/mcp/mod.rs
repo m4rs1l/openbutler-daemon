@@ -349,11 +349,13 @@ fn remove(
 pub fn resolved_definitions(
     data_dir: &Path,
     account_id: &str,
+    logger: &crate::logging::Logger,
 ) -> Result<Vec<openbutler_protocol::sidecar::McpServerDef>, String> {
     let servers = load_account_mcp(data_dir, account_id)?;
     let container_home = crate::sandbox::lifecycle::agent_computer_on(data_dir);
     let sandbox_state =
-        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
+        crate::settings::sandbox::load_account_sandbox(data_dir, account_id, logger)
+            .unwrap_or_default();
     let mut out = Vec::new();
     for (id, server) in servers {
         match server {
@@ -364,13 +366,17 @@ pub fn resolved_definitions(
                 cwd,
             } => {
                 if !container_home {
-                    eprintln!(
-                        "openbutlerd: MCP server {id} skipped: the agent computer is off (stdio servers run inside it)"
+                    logger.warn(
+                        "mcp.server_unavailable",
+                        serde_json::json!({"server": id, "reason": "agent-computer-off"})
+                            .as_object()
+                            .cloned()
+                            .unwrap_or_default(),
                     );
                     continue;
                 }
                 let mut resolved_env: Vec<(String, String)> =
-                    resolve_refs(&env).into_iter().collect();
+                    resolve_refs(&env, logger).into_iter().collect();
                 // Restricted egress: the proxy variables ride the
                 // same -e channel as every other resolved env.
                 if sandbox_state.network == crate::settings::sandbox::SandboxNetworkMode::Restricted
@@ -437,7 +443,7 @@ pub fn resolved_definitions(
                 env: BTreeMap::new(),
                 cwd: None,
                 url: Some(url),
-                headers: resolve_refs(&headers),
+                headers: resolve_refs(&headers, logger),
                 oauth: oauth.is_some(),
                 relay_session_id: None,
                 relay_url: None,
@@ -471,13 +477,20 @@ fn translate_cwd(data_dir: &Path, account_id: &str, cwd: Option<&str>) -> String
     }
 }
 
-fn resolve_refs(refs: &BTreeMap<String, String>) -> BTreeMap<String, String> {
+fn resolve_refs(
+    refs: &BTreeMap<String, String>,
+    logger: &crate::logging::Logger,
+) -> BTreeMap<String, String> {
     refs.iter()
         .filter_map(|(name, variable)| match std::env::var(variable) {
             Ok(value) => Some((name.clone(), value)),
             Err(_) => {
-                eprintln!(
-                    "openbutlerd: MCP environment variable {variable} is not set; omitting {name}"
+                logger.warn(
+                    "mcp.server_unavailable",
+                    serde_json::json!({"server": variable, "reason": "env-var-unset", "name": name})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
                 None
             }

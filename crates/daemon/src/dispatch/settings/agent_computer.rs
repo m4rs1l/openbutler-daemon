@@ -12,7 +12,7 @@ pub(crate) fn agent_computer(
     state: &DispatchState,
     request: &DaemonRequest,
 ) -> DaemonResponse {
-    match crate::settings::agent_computer::handle(host, data_dir, request) {
+    match crate::settings::agent_computer::handle(host, data_dir, request, &host.logger()) {
         Ok(payload) => {
             audit_event(
                 data_dir,

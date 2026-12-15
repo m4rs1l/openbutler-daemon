@@ -66,6 +66,7 @@ pub fn handle(
     host: &dyn SettingsReloader,
     data_dir: &Path,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> Result<Value, String> {
     let payload: SetAgentComputerPayload = request.parse().map_err(|error| error.to_string())?;
     match payload.op {
@@ -74,7 +75,9 @@ pub fn handle(
                 return Err(crate::sandbox::UNAVAILABLE.to_owned());
             }
             persist(host, data_dir, true)?;
-            let results = run_all(data_dir, |id| lifecycle::ensure_account(data_dir, id, true))?;
+            let results = run_all(data_dir, |id| {
+                lifecycle::ensure_account(data_dir, id, true, logger)
+            })?;
             Ok(answer("on", "container running", results))
         }
         AgentComputerOp::Disable => {

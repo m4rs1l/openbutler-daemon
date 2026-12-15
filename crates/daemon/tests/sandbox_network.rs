@@ -112,7 +112,9 @@ fn a_member_manages_only_their_own_sandbox() {
     );
     assert_eq!(result["network"], "restricted");
     assert_eq!(
-        load_account_sandbox(&dir, &bob).expect("state").network,
+        load_account_sandbox(&dir, &bob, &openbutler_daemon::logging::Logger::discarded())
+            .expect("state")
+            .network,
         SandboxNetworkMode::Restricted
     );
 

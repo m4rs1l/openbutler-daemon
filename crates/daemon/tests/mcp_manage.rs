@@ -502,8 +502,12 @@ fn stdio_definitions_wrap_docker_exec_when_the_sandbox_is_on() {
     );
     write_sandbox_setting(&dir, true);
 
-    let defs =
-        openbutler_daemon::settings::mcp::resolved_definitions(&dir, &alice).expect("resolved");
+    let defs = openbutler_daemon::settings::mcp::resolved_definitions(
+        &dir,
+        &alice,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("resolved");
     assert_eq!(defs.len(), 1);
     let def = &defs[0];
     assert_eq!(def.command.as_deref(), Some("docker"));
@@ -552,7 +556,11 @@ fn stdio_definitions_drop_when_the_sandbox_is_off() {
     );
     // No agentSandbox setting: the feature is off, so the stdio
     // definition resolves to nothing instead of a host spawn.
-    let defs =
-        openbutler_daemon::settings::mcp::resolved_definitions(&dir, &alice).expect("resolved");
+    let defs = openbutler_daemon::settings::mcp::resolved_definitions(
+        &dir,
+        &alice,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("resolved");
     assert!(defs.is_empty(), "no host fallback: {defs:?}");
 }

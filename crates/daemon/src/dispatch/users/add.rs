@@ -11,6 +11,7 @@ pub(crate) fn add_account(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> DaemonResponse {
     // Feature on: docker and the control plane must answer
     // BEFORE the account exists, so an account never stands
@@ -42,7 +43,7 @@ pub(crate) fn add_account(
                 // never silent - the account itself stands.
                 if let Some(account_id) = payload.get("id").and_then(Value::as_str)
                     && let Err(error) =
-                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
+                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on, logger)
                 {
                     audit_event(
                         data_dir,

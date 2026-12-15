@@ -63,14 +63,25 @@ fn the_account_tree_exists_at_account_creation() {
     std::fs::create_dir_all(&dir).expect("temp dir");
 
     // Feature off: nothing is created, the disk stays untouched.
-    ensure_account(&dir, "usr-test0001", false).expect("feature off");
+    ensure_account(
+        &dir,
+        "usr-test0001",
+        false,
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .expect("feature off");
     assert!(!account_tree(&dir).exists(), "feature off creates no tree");
 
     // Feature on: the tree (and the agent's root inside it) exists
     // before any container answers - cold start belongs to account
     // creation.
     std::fs::write(dir.join("settings.yaml"), "daemon:\n  agentSandbox: true\n").expect("settings");
-    let result = ensure_account(&dir, "usr-test0001", true);
+    let result = ensure_account(
+        &dir,
+        "usr-test0001",
+        true,
+        &openbutler_daemon::logging::Logger::discarded(),
+    );
     let tree = account_tree(&dir).join("usr-test0001");
     assert!(
         account_root(&tree).is_dir(),

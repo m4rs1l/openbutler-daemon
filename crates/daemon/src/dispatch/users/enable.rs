@@ -11,6 +11,7 @@ pub(crate) fn enable_account(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> DaemonResponse {
     let username = request
         .get("username")
@@ -58,7 +59,7 @@ pub(crate) fn enable_account(
                 if on
                     && let Ok(account_id) = &account_id
                     && let Err(error) =
-                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on)
+                        crate::sandbox::lifecycle::ensure_account(data_dir, account_id, on, logger)
                 {
                     audit_event(
                         data_dir,

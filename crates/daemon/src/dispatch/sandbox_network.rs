@@ -67,6 +67,7 @@ pub fn handle(
     data_dir: &Path,
     state: &DispatchState,
     request: &DaemonRequest,
+    logger: &crate::logging::Logger,
 ) -> Result<Value, String> {
     let payload: SandboxNetworkPayload = request.parse().map_err(|error| error.to_string())?;
     let account_id = resolve_account(
@@ -76,7 +77,7 @@ pub fn handle(
         state.is_machine_identity(),
     )?;
     let username = username_of(data_dir, &account_id);
-    let mut sandbox = load_account_sandbox(data_dir, &account_id)?;
+    let mut sandbox = load_account_sandbox(data_dir, &account_id, logger)?;
 
     let outcome: Result<String, String> = (|| match payload.command.as_str() {
         "get" => Ok(summarize(&username, &sandbox)),
@@ -91,7 +92,7 @@ pub fn handle(
             };
             sandbox.network = mode;
             save_account_sandbox(data_dir, &account_id, &sandbox)?;
-            crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id)
+            crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id, logger)
                 .map_err(|error| format!("saved, but applying the change failed: {error}"))?;
             Ok(format!(
                 "Sandbox network for {username} is now {}.",
@@ -112,7 +113,7 @@ pub fn handle(
             }
             save_account_sandbox(data_dir, &account_id, &sandbox)?;
             if sandbox.network == SandboxNetworkMode::Restricted {
-                crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id)
+                crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id, logger)
                     .map_err(|error| format!("saved, but applying the change failed: {error}"))?;
             }
             Ok(format!("Allowed {domain} for {username}'s sandbox."))
@@ -131,7 +132,7 @@ pub fn handle(
             }
             save_account_sandbox(data_dir, &account_id, &sandbox)?;
             if sandbox.network == SandboxNetworkMode::Restricted {
-                crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id)
+                crate::sandbox::lifecycle::apply_account_network(data_dir, &account_id, logger)
                     .map_err(|error| format!("saved, but applying the change failed: {error}"))?;
             }
             Ok(format!(

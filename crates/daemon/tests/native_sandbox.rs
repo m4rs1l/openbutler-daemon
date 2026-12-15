@@ -223,9 +223,13 @@ async fn a_native_install_refuses_container_calls_without_probing() {
 
     // The test machine's marker file is absent (or the CI runner has
     // no docker shape), so the refusal must come from the shape rule.
-    let error = resolve_for(ExecutionHost::Container, "alice")
-        .err()
-        .expect("a non-docker install must refuse the container host");
+    let error = resolve_for(
+        ExecutionHost::Container,
+        "alice",
+        &openbutler_daemon::logging::Logger::discarded(),
+    )
+    .err()
+    .expect("a non-docker install must refuse the container host");
     assert_eq!(
         error.to_string(),
         "The container execution backend is not available on this host yet."

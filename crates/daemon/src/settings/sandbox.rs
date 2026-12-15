@@ -115,7 +115,11 @@ fn write_allowlist_file(
 /// Present file is the truth, parsed line by line: blanks and
 /// `#` comments skip, invalid lines skip loudly, duplicates
 /// collapse to their first occurrence.
-fn load_allowlist_unlocked(data_dir: &Path, account_id: &str) -> Result<Vec<String>, String> {
+fn load_allowlist_unlocked(
+    data_dir: &Path,
+    account_id: &str,
+    logger: &crate::logging::Logger,
+) -> Result<Vec<String>, String> {
     let path = allowlist_file(data_dir, account_id);
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
@@ -139,9 +143,12 @@ fn load_allowlist_unlocked(data_dir: &Path, account_id: &str) -> Result<Vec<Stri
                 }
             }
             None => {
-                eprintln!(
-                    "openbutlerd: sandbox allowlist line in {} skipped: not a domain name",
-                    path.display()
+                logger.warn(
+                    "settings.allowlist_skipped",
+                    serde_json::json!({"path": path.display().to_string(), "line": line})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
             }
         }
@@ -176,7 +183,11 @@ pub fn normalize_domain(raw: &str) -> Option<String> {
     Some(trimmed)
 }
 
-fn load_unlocked(data_dir: &Path, account_id: &str) -> Result<SandboxState, String> {
+fn load_unlocked(
+    data_dir: &Path,
+    account_id: &str,
+    logger: &crate::logging::Logger,
+) -> Result<SandboxState, String> {
     let path = account_file(data_dir, account_id);
     let network = {
         let text = match std::fs::read_to_string(&path) {
@@ -222,16 +233,20 @@ fn load_unlocked(data_dir: &Path, account_id: &str) -> Result<SandboxState, Stri
             }
         }
     };
-    let allowlist = load_allowlist_unlocked(data_dir, account_id)?;
+    let allowlist = load_allowlist_unlocked(data_dir, account_id, logger)?;
     Ok(SandboxState { network, allowlist })
 }
 
 /// The account's sandbox state, read under the settings transaction
 /// lock. A missing file is the default state (off + seeded list).
-pub fn load_account_sandbox(data_dir: &Path, account_id: &str) -> Result<SandboxState, String> {
+pub fn load_account_sandbox(
+    data_dir: &Path,
+    account_id: &str,
+    logger: &crate::logging::Logger,
+) -> Result<SandboxState, String> {
     let _lock = super::transaction::acquire(data_dir, super::transaction::default_wait())
         .map_err(|error| error.to_string())?;
-    load_unlocked(data_dir, account_id)
+    load_unlocked(data_dir, account_id, logger)
 }
 
 fn save_unlocked(data_dir: &Path, account_id: &str, state: &SandboxState) -> Result<(), String> {
@@ -402,7 +417,8 @@ mod tests {
             uuid::Uuid::new_v4().simple()
         ));
         std::fs::create_dir_all(&dir).expect("dir");
-        let state = load_account_sandbox(&dir, "usr-1").expect("default load");
+        let state = load_account_sandbox(&dir, "usr-1", &crate::logging::Logger::discarded())
+            .expect("default load");
         assert_eq!(state.network, SandboxNetworkMode::Restricted);
         assert_eq!(state.allowlist, default_allowlist());
         // First load materializes the account's own editable copy.
@@ -418,7 +434,8 @@ mod tests {
         assert!(!allowlist_add(&mut edited, "example.com"));
         assert!(allowlist_remove(&mut edited, "example.com"));
         save_account_sandbox(&dir, "usr-1", &edited).expect("save");
-        let loaded = load_account_sandbox(&dir, "usr-1").expect("reload");
+        let loaded = load_account_sandbox(&dir, "usr-1", &crate::logging::Logger::discarded())
+            .expect("reload");
         assert_eq!(loaded, edited);
 
         // The file is the truth: a direct edit is picked up on the
@@ -427,7 +444,8 @@ mod tests {
         let mut on_disk = std::fs::read_to_string(&txt_path).expect("txt read");
         on_disk.push_str("edited.example.org\n");
         std::fs::write(&txt_path, on_disk).expect("txt edit");
-        let after_edit = load_account_sandbox(&dir, "usr-1").expect("reload after edit");
+        let after_edit = load_account_sandbox(&dir, "usr-1", &crate::logging::Logger::discarded())
+            .expect("reload after edit");
         assert!(
             after_edit
                 .allowlist

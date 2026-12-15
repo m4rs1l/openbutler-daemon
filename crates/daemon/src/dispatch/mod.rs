@@ -156,11 +156,11 @@ fn route(
         // Unattached: the whole picker (L3303). An attached
         // connection lists only the workspace it is bound to (L3584
         // lists the attachment's controller — one workspace).
-        "session.list" => sessions::list(data_dir, state, request),
+        "session.list" => sessions::list(data_dir, state, request, &host.logger()),
         // Search over the derived index. No binding: the question is about
         // every saved session on this machine, not only the one this
         // connection happens to have open.
-        "session.search" => sessions::search(data_dir, state, request),
+        "session.search" => sessions::search(data_dir, state, request, &host.logger()),
         // Disk-authoritative reads: the saved record is the whole truth in
         // this build — there is no live session to prefer.
         "session.load" => sessions::load(host, data_dir, state, request),
@@ -268,10 +268,12 @@ fn route(
                 Err(error) => failure(request, error),
             }
         }
-        "sandbox.network" => match sandbox_network::handle(data_dir, state, request) {
-            Ok(payload) => success(request, payload),
-            Err(error) => failure(request, error),
-        },
+        "sandbox.network" => {
+            match sandbox_network::handle(data_dir, state, request, &host.logger()) {
+                Ok(payload) => success(request, payload),
+                Err(error) => failure(request, error),
+            }
+        }
         "oauth.begin" => oauth::begin(data_dir, state, request),
         "oauth.complete" => oauth::complete(data_dir, state, request),
         "settings.setup.review" => settings::setup_review(request),
@@ -352,7 +354,7 @@ fn route(
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
         },
-        "user.add" => users::add_account(data_dir, state, request),
+        "user.add" => users::add_account(data_dir, state, request, &host.logger()),
         "user.passwd" if state.user().is_empty() => failure(request, SIGN_IN_FIRST.to_owned()),
         "user.passwd" => match users::passwd(data_dir, request, state.user()) {
             Ok(payload) => {
@@ -373,7 +375,7 @@ fn route(
         },
         "user.remove" => users::remove_account(data_dir, state, request),
         "user.disable" => users::disable_account(data_dir, state, request),
-        "user.enable" => users::enable_account(data_dir, state, request),
+        "user.enable" => users::enable_account(data_dir, state, request, &host.logger()),
         "workspace.acknowledge-root" => attach::acknowledge_root(data_dir, state, request),
         "keys.add" => keys::add_arm(host, data_dir, state, request),
         "keys.remove" => keys::remove_arm(host, data_dir, state, request),

@@ -181,7 +181,10 @@ pub(crate) fn plane_reachable() -> Result<(), String> {
 /// Boot heal: with the feature on, every account's container exists
 /// and runs. One row per account; the caller logs failures — heal
 /// never fails the boot. Off: no rows, nothing dialed.
-pub fn heal_agent_computers(data_dir: &Path) -> Vec<(String, Result<(), String>)> {
+pub fn heal_agent_computers(
+    data_dir: &Path,
+    logger: &crate::logging::Logger,
+) -> Vec<(String, Result<(), String>)> {
     if !agent_computer_on(data_dir) {
         return Vec::new();
     }
@@ -189,7 +192,12 @@ pub fn heal_agent_computers(data_dir: &Path) -> Vec<(String, Result<(), String>)
         return Vec::new();
     };
     rows.into_iter()
-        .map(|row| (row.id.clone(), ensure_account(data_dir, &row.id, true)))
+        .map(|row| {
+            (
+                row.id.clone(),
+                ensure_account(data_dir, &row.id, true, logger),
+            )
+        })
         .collect()
 }
 
@@ -476,12 +484,16 @@ fn reconcile_network<O: SandboxOps>(
 /// running container (the dispatch door for mode changes; with
 /// the feature off it is a no-op and the boot heal applies the
 /// state when the feature comes on).
-pub fn apply_account_network(data_dir: &Path, account_id: &str) -> Result<(), String> {
+pub fn apply_account_network(
+    data_dir: &Path,
+    account_id: &str,
+    logger: &crate::logging::Logger,
+) -> Result<(), String> {
     if !agent_computer_on(data_dir) {
         return Ok(());
     }
-    let state =
-        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
+    let state = crate::settings::sandbox::load_account_sandbox(data_dir, account_id, logger)
+        .unwrap_or_default();
     let client = SandboxClient::new();
     reconcile_network(&client, data_dir, account_id, &state)
 }
@@ -504,9 +516,14 @@ fn op_payload(op: &str, account_id: &str) -> serde_json::Map<String, serde_json:
 /// The account was created: its container exists now (feature on).
 /// `on` is the caller's resolved feature state — the caller decides,
 /// this fn only provisions.
-pub fn ensure_account(data_dir: &Path, account_id: &str, on: bool) -> Result<(), String> {
+pub fn ensure_account(
+    data_dir: &Path,
+    account_id: &str,
+    on: bool,
+    logger: &crate::logging::Logger,
+) -> Result<(), String> {
     let client = SandboxClient::new();
-    ensure_account_with(data_dir, account_id, on, &client)
+    ensure_account_with(data_dir, account_id, on, &client, logger)
 }
 
 fn ensure_account_with<O: SandboxOps>(
@@ -514,13 +531,14 @@ fn ensure_account_with<O: SandboxOps>(
     account_id: &str,
     on: bool,
     client: &O,
+    logger: &crate::logging::Logger,
 ) -> Result<(), String> {
     if !on {
         return Ok(());
     }
     let tree = ensure_tree(data_dir, account_id)?;
-    let state =
-        crate::settings::sandbox::load_account_sandbox(data_dir, account_id).unwrap_or_default();
+    let state = crate::settings::sandbox::load_account_sandbox(data_dir, account_id, logger)
+        .unwrap_or_default();
     let request = request_for(account_id, &tree, &state);
     // The internal network must exist before the container is
     // created against it: Docker resolves the endpoint at start
@@ -650,7 +668,14 @@ mod tests {
         let ops = RecordingOps {
             ops: Mutex::new(Vec::new()),
         };
-        ensure_account_with(&dir, "usr-order01", true, &ops).expect("ensure restricted");
+        ensure_account_with(
+            &dir,
+            "usr-order01",
+            true,
+            &ops,
+            &crate::logging::Logger::discarded(),
+        )
+        .expect("ensure restricted");
         let names = op_names(&ops);
         let network_at = names
             .iter()
