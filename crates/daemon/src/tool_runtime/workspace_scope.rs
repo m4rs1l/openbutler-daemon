@@ -180,10 +180,11 @@ mod tests {
     /// fell back, and the two spellings never matched.)
     #[test]
     fn a_parent_component_in_a_missing_tail_still_resolves() {
-        let resolved = super::resolve_through_existing_parents(std::path::Path::new(
+        let Some(resolved) = super::resolve_through_existing_parents(std::path::Path::new(
             "/definitely/missing/../keep",
-        ))
-        .expect("a lexical tail resolves");
+        )) else {
+            panic!("a lexical tail resolves");
+        };
         assert!(
             resolved.ends_with("keep"),
             "the tail survives resolution: {resolved:?}"
