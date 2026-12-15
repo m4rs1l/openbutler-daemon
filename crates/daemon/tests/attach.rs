@@ -2288,3 +2288,101 @@ fn the_custodian_cannot_be_opened_through_attach() {
     );
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Policy axes carried on attach stamp the session (fresh at
+/// creation, re-stamped on a continued attach) and the runtime
+/// view reports the stamped triple on every later attach.
+#[test]
+fn attach_stamps_policy_axes_and_re_stamps_on_continue() {
+    let dir = temp_data_dir("attach-policy-stamp");
+    let host = Host::new();
+    let mut state = common::signed_in_state();
+    let fresh = success_result(call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "p1",
+            &[
+                ("clientKind", json!("terminal")),
+                ("newChatSession", json!(true)),
+                ("providerId", json!("mock")),
+                ("modelId", json!("test-model")),
+                ("sandboxMode", json!("read-only")),
+                ("approvalPolicy", json!("never")),
+                ("approvalsReviewer", json!("auto-review")),
+            ],
+        ),
+    ));
+    assert_eq!(
+        fresh["runtime"]["sandboxMode"],
+        json!("read-only"),
+        "{fresh}"
+    );
+    assert_eq!(
+        fresh["runtime"]["approvalPolicy"],
+        json!("never"),
+        "{fresh}"
+    );
+    assert_eq!(
+        fresh["runtime"]["approvalsReviewer"],
+        json!("auto-review"),
+        "{fresh}"
+    );
+    let id = fresh["snapshot"]["session"]["id"]
+        .as_str()
+        .expect("session id")
+        .to_owned();
+
+    // A continued attach carrying a new axis re-stamps it; axes it
+    // does not carry keep their stamped values.
+    let restamped = success_result(call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "p2",
+            &[
+                ("clientKind", json!("terminal")),
+                ("chatSessionId", json!(id)),
+                ("sandboxMode", json!("danger-full-access")),
+            ],
+        ),
+    ));
+    assert_eq!(
+        restamped["runtime"]["sandboxMode"],
+        json!("danger-full-access"),
+        "{restamped}"
+    );
+    assert_eq!(
+        restamped["runtime"]["approvalPolicy"],
+        json!("never"),
+        "{restamped}"
+    );
+
+    // A plain continued attach finds the stamp exactly as left.
+    let again = success_result(call(
+        &host,
+        &dir,
+        &mut state,
+        request(
+            "p3",
+            &[
+                ("clientKind", json!("terminal")),
+                ("chatSessionId", json!(id)),
+            ],
+        ),
+    ));
+    assert_eq!(
+        again["runtime"]["sandboxMode"],
+        json!("danger-full-access"),
+        "{again}"
+    );
+    assert_eq!(
+        again["runtime"]["approvalsReviewer"],
+        json!("auto-review"),
+        "{again}"
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}

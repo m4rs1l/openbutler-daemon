@@ -103,6 +103,15 @@ pub fn attach_chat(
             stamp_workspace(data_dir, state, &resolved)?;
             selection = Some(resolved);
         }
+        if let Some(mode) = payload.sandbox_mode {
+            draft.meta.sandbox_mode = Some(mode);
+        }
+        if let Some(policy) = payload.approval_policy {
+            draft.meta.approval_policy = Some(policy);
+        }
+        if let Some(reviewer) = payload.approvals_reviewer {
+            draft.meta.approvals_reviewer = Some(reviewer);
+        }
         let id = draft.meta.id.clone();
         state::save_session(data_dir, &draft, true).map_err(|error| error.to_string())?;
         id
@@ -121,6 +130,13 @@ pub fn attach_chat(
     {
         return Err(super::SESSION_NOT_YOURS.to_owned());
     }
+    stamp_policy_axes(
+        data_dir,
+        &chat_session_id,
+        payload.sandbox_mode,
+        payload.approval_policy,
+        payload.approvals_reviewer,
+    )?;
     attach_session(
         host,
         data_dir,
@@ -262,6 +278,48 @@ fn stamp_workspace(
         root: record.root,
         root_warning_ack: record.root_warning_acknowledged_at,
     })
+}
+
+/// Persists attach-carried policy axes onto an existing session
+/// record (the continued-chat half of decisions 1/4 in the policy
+/// design: flags re-stamp the session and the stamp then wins at
+/// every later resolution). Absent axes keep their stamped values;
+/// a record that changes nothing writes nothing.
+fn stamp_policy_axes(
+    data_dir: &std::path::Path,
+    session_id: &str,
+    sandbox_mode: Option<openbutler_protocol::runtime::SandboxMode>,
+    approval_policy: Option<openbutler_protocol::runtime::ApprovalPolicy>,
+    approvals_reviewer: Option<openbutler_protocol::runtime::ApprovalsReviewer>,
+) -> Result<(), String> {
+    if sandbox_mode.is_none() && approval_policy.is_none() && approvals_reviewer.is_none() {
+        return Ok(());
+    }
+    crate::state::update_session(data_dir, session_id, true, |record| {
+        let mut changed = false;
+        if let Some(mode) = sandbox_mode
+            && record.meta.sandbox_mode != Some(mode)
+        {
+            record.meta.sandbox_mode = Some(mode);
+            changed = true;
+        }
+        if let Some(policy) = &approval_policy
+            && record.meta.approval_policy.as_ref() != Some(policy)
+        {
+            record.meta.approval_policy = Some(*policy);
+            changed = true;
+        }
+        if let Some(reviewer) = approvals_reviewer
+            && record.meta.approvals_reviewer != Some(reviewer)
+        {
+            record.meta.approvals_reviewer = Some(reviewer);
+            changed = true;
+        }
+        Ok(changed)
+    })
+    .map_err(|error| error.to_string())?
+    .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
+    Ok(())
 }
 
 /// The tail every attach variant shares (L3451-3472): open the record,
