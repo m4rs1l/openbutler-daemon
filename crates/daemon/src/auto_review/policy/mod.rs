@@ -37,14 +37,14 @@ const WRITING_FLAGS: [&str; 4] = ["-exec", "-delete", "--in-place", "--output"];
 /// Judges one call. A tool this engine does not know is never proven safe.
 pub fn judge(tool: &str, input: &Value) -> Judgement {
     match tool {
-        "execute_command" => judge_command(input),
+        "shell" => judge_command(input),
         // Read-only file tools cannot change state, and the gate has
         // already proven the path inside the workspace.
-        "file_read" | "glob" | "grep" | "session_list" | "session_read" | "session_search" => {
+        "read" | "glob" | "grep" | "session_list" | "session_read" | "session_search" => {
             Judgement::Proven
         }
         // A writer always goes to the reviewer, then the owner.
-        "file_write" | "file_edit" => Judgement::Escalate,
+        "write" | "edit" => Judgement::Escalate,
         _ => Judgement::Escalate,
     }
 }
@@ -92,7 +92,7 @@ mod tests {
     use serde_json::json;
 
     fn call(command: &str) -> Judgement {
-        judge("execute_command", &json!({ "command": command }))
+        judge("shell", &json!({ "command": command }))
     }
 
     #[test]
@@ -130,9 +130,9 @@ mod tests {
     fn an_empty_or_malformed_command_is_escalated() {
         assert_eq!(call(""), Judgement::Escalate);
         assert_eq!(call("   "), Judgement::Escalate);
-        assert_eq!(judge("execute_command", &json!({})), Judgement::Escalate);
+        assert_eq!(judge("shell", &json!({})), Judgement::Escalate);
         assert_eq!(
-            judge("execute_command", &json!({ "command": 7 })),
+            judge("shell", &json!({ "command": 7 })),
             Judgement::Escalate
         );
     }

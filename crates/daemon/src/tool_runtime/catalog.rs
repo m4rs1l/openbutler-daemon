@@ -39,15 +39,15 @@ pub fn create_execute_command_tool(
     let description = format!(
         "Run a shell command in the active workspace ({}) by default. Use cwd for another \
          directory. Shell: {shell_label}. Shell commands can create, replace, and append to files \
-         independently of file_write, including files already read or written in this session. \
-         After a command that edits a file, file_read.sha256 reports its current on-disk hash. \
+         independently of write, including files already read or written in this session. \
+         After a command that edits a file, read.sha256 reports its current on-disk hash. \
          Out-of-workspace working directories and common explicit paths use the configured \
          permission mode.",
         workspace_root.display()
     );
     ToolDefinition {
         provider_id: "host".into(),
-        name: "execute_command".into(),
+        name: "shell".into(),
         description,
         parameters: json!({
             "type": "object",
@@ -226,15 +226,15 @@ pub fn native_definition(
     command_shell: Option<&str>,
 ) -> Option<ToolDefinition> {
     match name {
-        "execute_command" => Some(create_execute_command_tool(workspace_root, command_shell)),
+        "shell" => Some(create_execute_command_tool(workspace_root, command_shell)),
         "question" => Some(create_question_tool()),
-        "file_read" => Some(crate::tools::file_read::create_file_read_tool(
+        "read" => Some(crate::tools::file_read::create_file_read_tool(
             workspace_root,
         )),
-        "file_write" => Some(crate::tools::file_write::create_file_write_tool(
+        "write" => Some(crate::tools::file_write::create_file_write_tool(
             workspace_root,
         )),
-        "file_edit" => Some(crate::tools::file_edit::create_file_edit_tool(
+        "edit" => Some(crate::tools::file_edit::create_file_edit_tool(
             workspace_root,
         )),
         "glob" => Some(crate::tools::file_search::create_glob_tool(workspace_root)),

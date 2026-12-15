@@ -402,10 +402,7 @@ async fn chat(
                 let command = "node -e \"const fs=require('fs');process.stdout.write('first-line\\n');(function p(){if(fs.existsSync('release-second-line')){process.stdout.write('second-line\\n')}else{setTimeout(p,25)}})()\"";
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
-                    tool_call_chunk(
-                        "execute_command",
-                        &json!({ "command": command }).to_string()
-                    ),
+                    tool_call_chunk("shell", &json!({ "command": command }).to_string()),
                     finish_chunk("tool_calls"),
                 ))
             } else {
@@ -431,10 +428,7 @@ async fn chat(
             if chats <= 2 {
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
-                    tool_call_chunk(
-                        "execute_command",
-                        &json!({ "command": "echo batch-ok" }).to_string()
-                    ),
+                    tool_call_chunk("shell", &json!({ "command": "echo batch-ok" }).to_string()),
                     finish_chunk("tool_calls"),
                 ))
             } else {
@@ -448,7 +442,7 @@ async fn chat(
         // The chat answers at once; the review that follows hangs on the gate.
         "auto_review_hold" => sse(&format!(
             "{}{}data: [DONE]\n\n",
-            tool_calls_chunk(&[("execute_command", "{\"command\":\"echo held\"}")]),
+            tool_calls_chunk(&[("shell", "{\"command\":\"echo held\"}")]),
             finish_chunk("tool_calls"),
         )),
         // The answer waits for the test, so the stop lands before the step is
@@ -457,7 +451,7 @@ async fn chat(
             mock.gate.notified().await;
             sse(&format!(
                 "{}{}data: [DONE]\n\n",
-                tool_calls_chunk(&[("execute_command", "{\"command\":\"echo stopped\"}")]),
+                tool_calls_chunk(&[("shell", "{\"command\":\"echo stopped\"}")]),
                 finish_chunk("tool_calls"),
             ))
         }
@@ -475,9 +469,9 @@ async fn chat(
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
                     tool_calls_chunk(&[
-                        ("execute_command", "{\"command\":\"echo one\"}"),
-                        ("execute_command", "{\"command\":\"echo two\"}"),
-                        ("execute_command", "{\"command\":\"echo three\"}"),
+                        ("shell", "{\"command\":\"echo one\"}"),
+                        ("shell", "{\"command\":\"echo two\"}"),
+                        ("shell", "{\"command\":\"echo three\"}"),
                     ]),
                     finish_chunk("tool_calls"),
                 ))
@@ -501,7 +495,7 @@ async fn chat(
                 };
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
-                    tool_call_chunk("execute_command", arguments),
+                    tool_call_chunk("shell", arguments),
                     finish_chunk("tool_calls"),
                 ))
             } else {
@@ -527,10 +521,7 @@ async fn chat(
                 };
                 sse(&format!(
                     "{}{}data: [DONE]\n\n",
-                    tool_call_chunk(
-                        "execute_command",
-                        &json!({ "command": command }).to_string()
-                    ),
+                    tool_call_chunk("shell", &json!({ "command": command }).to_string()),
                     finish_chunk("tool_calls"),
                 ))
             } else {
@@ -558,7 +549,7 @@ async fn chat(
                             "index": index,
                             "id": id,
                             "function": {
-                                "name": "execute_command",
+                                "name": "shell",
                                 "arguments": json!({ "command": command }).to_string()
                             }
                         }]
@@ -574,7 +565,7 @@ async fn chat(
                         "index": 3,
                         "id": "call_b4",
                         "function": {
-                            "name": "execute_command",
+                            "name": "shell",
                             "arguments": json!({ "command": slow }).to_string()
                         }
                     }]
@@ -584,7 +575,7 @@ async fn chat(
                         "index": 4,
                         "id": "call_b5",
                         "function": {
-                            "name": "execute_command",
+                            "name": "shell",
                             "arguments": json!({ "command": "echo five" }).to_string()
                         }
                     }]
@@ -1616,7 +1607,7 @@ async fn the_batch_loop_executes_the_tool_and_pairs_both_messages() {
     let bodies = mock.bodies.lock().unwrap().clone();
     assert_eq!(bodies.len(), 2, "one tool step needs a second request");
     assert!(bodies[1].contains("\"tool_calls\""), "assistant tool part");
-    assert!(bodies[1].contains("execute_command"));
+    assert!(bodies[1].contains("shell"));
     assert!(
         bodies[1].contains("call_batch"),
         "ids pair across both roles"
@@ -1640,7 +1631,7 @@ async fn the_batch_loop_executes_the_tool_and_pairs_both_messages() {
     else {
         unreachable!()
     };
-    assert_eq!(tool.as_deref(), Some("execute_command"));
+    assert_eq!(tool.as_deref(), Some("shell"));
     assert!(result.contains("batch-ok"), "result text: {result}");
     assert!(!result.contains("not executed"), "the settle text is gone");
     assert_eq!(*running, Some(false), "the entry settles as not running");
@@ -1651,7 +1642,7 @@ async fn the_batch_loop_executes_the_tool_and_pairs_both_messages() {
     assert_eq!(record.conversation[1]["role"], "assistant");
     let call_part = &record.conversation[1]["content"][0];
     assert_eq!(call_part["type"], "tool-call");
-    assert_eq!(call_part["toolName"], "execute_command");
+    assert_eq!(call_part["toolName"], "shell");
     assert_eq!(call_part["toolCallId"], "call_batch");
     assert_eq!(call_part["input"]["command"], "echo batch-ok");
     assert_eq!(record.conversation[2]["role"], "tool");
@@ -3401,9 +3392,7 @@ async fn a_turn_with_a_workspace_carries_the_tool_catalog() {
         .and_then(Value::as_array)
         .unwrap_or_else(|| panic!("a workspace turn carries tools: {body}"));
     assert!(
-        tools
-            .iter()
-            .any(|tool| tool["function"]["name"] == "execute_command"),
+        tools.iter().any(|tool| tool["function"]["name"] == "shell"),
         "the catalog reaches the provider: {body}"
     );
 
@@ -4088,7 +4077,7 @@ async fn a_turn_calls_an_origin_http_mcp_tool_through_the_relay() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-/// Live tool output: a long `execute_command` publishes its
+/// Live tool output: a long `shell` publishes its
 /// running entry with the first line while the command still
 /// sleeps, and the settled entry carries both lines at the end.
 /// The agent receives only the final result either way.

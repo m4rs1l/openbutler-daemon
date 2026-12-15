@@ -1,4 +1,4 @@
-//! `file_write`: create or replace one UTF-8 text file.
+//! `write`: create or replace one UTF-8 text file.
 //!
 //! Source: legacy `src/tools/file-write.ts` (read 2026-11-28). The memory
 //! index/document rules in that file belong to the memory system, which
@@ -19,15 +19,15 @@ pub fn create_file_write_tool(workspace_root: &Path) -> ToolDefinition {
     let description = format!(
         "Create or replace a local UTF-8 text file with the supplied content; this replaces the \
          entire file. A successful write returns sha256 for the exact UTF-8 bytes written, the \
-         line counts, and added/removed line stats; file_read.sha256 reports the current on-disk \
+         line counts, and added/removed line stats; read.sha256 reports the current on-disk \
          file hash. Relative paths resolve against the session workspace ({}). Writes are atomic: \
          a temporary file is renamed over the target, so a crash cannot leave a half-written file. \
-         Writes go through the active permission mode; prefer file_edit for targeted changes.",
+         Writes go through the active permission mode; prefer edit for targeted changes.",
         workspace_root.display()
     );
     ToolDefinition {
         provider_id: "host".into(),
-        name: "file_write".into(),
+        name: "write".into(),
         description,
         parameters: json!({
             "type": "object",

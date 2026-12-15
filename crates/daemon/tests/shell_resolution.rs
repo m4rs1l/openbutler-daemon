@@ -1,4 +1,4 @@
-//! Shell resolution for `execute_command`: one setting, three shapes,
+//! Shell resolution for `shell`: one setting, three shapes,
 //! platform probes injected so the resolver never consults the host to
 //! be checked.
 //!

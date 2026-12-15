@@ -13,7 +13,7 @@ pub(super) fn compaction_tools(
         .map(PathBuf::from)
         .unwrap_or_else(|| data_root.to_path_buf());
     let mut tools = serde_json::Map::new();
-    for name in ["execute_command", "question"] {
+    for name in ["shell", "question"] {
         let Some(definition) = native_definition(name, &workspace, command_shell) else {
             continue;
         };

@@ -39,7 +39,7 @@ fn unreachable_scope(_context: &ToolCallContext) -> WorkspaceScope {
 fn echo_tool() -> ToolDefinition {
     ToolDefinition {
         provider_id: "host".into(),
-        name: "execute_command".into(),
+        name: "shell".into(),
         description: "echo stand-in".to_owned(),
         parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
@@ -295,7 +295,7 @@ async fn a_file_read_decomposes_into_probe_and_read_commands() {
 
     let backend = openbutler_daemon::tool_runtime::execution::RemoteExecutorBackend::new(handle);
     let definition = openbutler_daemon::tool_runtime::catalog::native_definition(
-        "file_read",
+        "read",
         &dir.join("workspace"),
         None,
     )
@@ -870,7 +870,7 @@ fn remote_scope_reads_the_command_text_like_the_local_hook() {
             None,
         )
         .expect("plain input carries no timeout field");
-        remote_scope("execute_command", &ctx)
+        remote_scope("shell", &ctx)
     };
     assert_eq!(
         scope_of(json!({ "command": "echo hi" })),

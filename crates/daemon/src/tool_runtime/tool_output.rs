@@ -168,7 +168,7 @@ pub fn tool_output_notice(path: &Path, total_chars: usize, dropped_chars: usize)
         String::new()
     };
     format!(
-        "The full output ({}) characters) is saved at {}. Read it with file_read using offset/limit, or search it with grep; do not re-run the command to see the rest.{}",
+        "The full output ({}) characters) is saved at {}. Read it with read using offset/limit, or search it with grep; do not re-run the command to see the rest.{}",
         format_number(total_chars),
         path.display(),
         saved

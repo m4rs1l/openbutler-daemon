@@ -3,7 +3,7 @@
 //! Port of legacy `agent-session.ts` `formatToolResult` (L3051) and
 //! `formatExecOutput` (L3304) — the branch order is theirs: host-tool
 //! displayers first (they arrive with their tools), then `error`,
-//! then `message`, then the generic execution shape. `execute_command`
+//! then `message`, then the generic execution shape. `shell`
 //! rides the execution branch by having `stdout`/`stderr`.
 //!
 //! The transcript keeps `text || 'No output'` (the source's rule at

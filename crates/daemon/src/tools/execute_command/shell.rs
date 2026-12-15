@@ -1,4 +1,4 @@
-//! The shell `execute_command` launches, resolved by rules that hold on
+//! The `shell` tool launches, resolved by rules that hold on
 //! any machine: PATH, PATHEXT, `$SHELL` and environment-stated install
 //! roots only — no location found on this computer is recorded here.
 //!

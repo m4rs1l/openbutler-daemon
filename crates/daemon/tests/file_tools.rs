@@ -438,11 +438,11 @@ fn the_model_facing_catalog_carries_every_tool() {
 
     let root = PathBuf::from(".");
     for name in [
-        "execute_command",
+        "shell",
         "question",
-        "file_read",
-        "file_write",
-        "file_edit",
+        "read",
+        "write",
+        "edit",
         "glob",
         "grep",
         "session_list",

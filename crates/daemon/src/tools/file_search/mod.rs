@@ -34,7 +34,7 @@ pub fn create_glob_tool(workspace_root: &Path) -> ToolDefinition {
          the file name at any depth, for example `*.ts` or `src/**/test_*.py`. Recursion skips \
          `.git` and `node_modules` and never follows symlinks. Results are capped by \
          `max_results` and a `truncated` flag reports when the cap was hit. Use it to locate \
-         files; use grep to search their content and file_read to read them. Paths resolve \
+         files; use grep to search their content and read to open them. Paths resolve \
          against the session workspace ({}).",
         workspace_root.display()
     );
@@ -90,7 +90,7 @@ pub fn create_grep_tool(workspace_root: &Path) -> ToolDefinition {
          (`*.ts`, `src/**/*.js`, a name without `/` matches at any depth). Matching is \
          case-sensitive in both modes. Results are capped by `max_results` and a `truncated` flag \
          reports when the cap was hit. Treat matches as pointers and read the cited range with \
-         file_read before relying on surrounding context or editing. Paths resolve against the \
+         read before relying on surrounding context or editing. Paths resolve against the \
          session workspace ({}).",
         workspace_root.display()
     );

@@ -261,7 +261,7 @@ mod tests {
     #[test]
     fn a_denial_is_listed_and_approved_once() {
         let dir = dir("once");
-        let entry = denial("execute_command", "echo batch-ok");
+        let entry = denial("shell", "echo batch-ok");
         record_denial(&dir, entry.clone()).unwrap();
         assert_eq!(list_denials(&dir, None), vec![entry.clone()]);
 
@@ -286,7 +286,7 @@ mod tests {
     #[test]
     fn a_denial_lands_in_the_database_not_a_document() {
         let dir = dir("db-denials");
-        record_denial(&dir, denial("execute_command", "echo x")).unwrap();
+        record_denial(&dir, denial("shell", "echo x")).unwrap();
         assert!(!dir.join("auto-review-denials.json").exists());
         assert_eq!(list_denials(&dir, None).len(), 1, "the denial is a row now");
     }
@@ -296,7 +296,7 @@ mod tests {
     #[test]
     fn a_legacy_denials_document_imports_once_and_retires() {
         let dir = dir("legacy-denials");
-        let entry = denial("execute_command", "echo legacy");
+        let entry = denial("shell", "echo legacy");
         let document = serde_json::json!({ "version": 1, "denials": [entry] });
         std::fs::write(
             dir.join("auto-review-denials.json"),
@@ -326,7 +326,7 @@ mod tests {
     #[test]
     fn a_denial_belongs_to_its_account() {
         let dir = dir("account-scope");
-        let mut entry = denial("execute_command", "echo batch-ok");
+        let mut entry = denial("shell", "echo batch-ok");
         entry.user_id = "usr-A".to_owned();
         record_denial(&dir, entry.clone()).unwrap();
 

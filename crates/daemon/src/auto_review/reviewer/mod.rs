@@ -350,7 +350,7 @@ mod tests {
             "outbound": "model"
         });
         let doc = document(
-            "execute_command",
+            "shell",
             &json!({ "command": "ls" }),
             &effect,
             "/work",

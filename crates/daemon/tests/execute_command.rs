@@ -1,4 +1,4 @@
-//! `execute_command`: validation, workspace scope, and the shell run —
+//! `shell`: validation, workspace scope, and the shell run —
 //! the flagship native tool.
 //!
 //! Sources: legacy `src/tools/execute-command.ts` (read 2026-11-17),

@@ -107,7 +107,7 @@ mod tests {
         };
         ToolDefinition {
             provider_id: "openbutler".into(),
-            name: "execute_command".into(),
+            name: "shell".into(),
             description: String::new(),
             parameters: json!({}),
             effect_json: "{}",

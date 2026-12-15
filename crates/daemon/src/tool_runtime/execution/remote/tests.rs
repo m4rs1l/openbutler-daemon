@@ -72,7 +72,7 @@ async fn a_flooding_origin_cannot_grow_output_past_the_cap() {
 
     let dir = std::env::temp_dir().join(format!("ob-poc-remote-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let definition = native_definition("execute_command", &dir, None).expect("definition");
+    let definition = native_definition("shell", &dir, None).expect("definition");
     let context = ToolCallContext::new(
         json!({ "command": "flood" }),
         ApprovalMode::Workspace,
@@ -221,7 +221,7 @@ async fn execute_command_chunks_reach_the_sink_before_the_result() {
 
     let dir = std::env::temp_dir().join(format!("ob-remote-sink-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let definition = native_definition("execute_command", &dir, None).expect("definition");
+    let definition = native_definition("shell", &dir, None).expect("definition");
     let sink = Arc::new(RecordingSink::default());
     let context = ToolCallContext::new(
         json!({ "command": "flood" }),

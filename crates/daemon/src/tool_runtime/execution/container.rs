@@ -1,5 +1,5 @@
 //! The backend that runs tool calls in the account's container (spec
-//! phase 5's `host=container` path): `execute_command` travels as an
+//! phase 5's `host=container` path): `shell` travels as an
 //! exec through the control plane, every other tool runs through its
 //! own local function over the shared workspace mount — the mount is
 //! the container's window into the same tree.
@@ -68,7 +68,7 @@ impl ToolBackend for ContainerBackend {
         // Only the shell travels: every other tool reads and writes the
         // same workspace tree through the mount, with its own local
         // implementation (scope checks and all).
-        if definition.name != "execute_command" {
+        if definition.name != "shell" {
             return (definition.execute)(&ctx);
         }
         let account_id = self.account_id.clone();

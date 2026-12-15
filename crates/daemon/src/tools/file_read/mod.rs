@@ -1,4 +1,4 @@
-//! `file_read`: a bounded directory listing or a paged read of a UTF-8
+//! `read`: a bounded directory listing or a paged read of a UTF-8
 //! text file, including pattern mode.
 //!
 //! Source: legacy `src/tools/file-read.ts` (read 2026-11-28). Deliberate
@@ -52,7 +52,7 @@ pub fn create_file_read_tool(workspace_root: &Path) -> ToolDefinition {
     );
     ToolDefinition {
         provider_id: "host".into(),
-        name: "file_read".into(),
+        name: "read".into(),
         description,
         parameters: json!({
             "type": "object",

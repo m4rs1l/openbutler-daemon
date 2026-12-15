@@ -234,7 +234,7 @@ fn command_scope_remote(
 /// The origin-side scope of one call, computed lexically: the
 /// daemon classifies against the declared workspace root (and the
 /// owner's trusted paths) without touching the origin filesystem.
-/// `execute_command` runs the full lexical command walk (cwd, cd
+/// `shell` runs the full lexical command walk (cwd, cd
 /// chain, command-text tokens) so a `cd` out of the workspace or a
 /// state path inside the text classifies exactly as it would
 /// locally; the file tools classify their one target path.
@@ -255,7 +255,7 @@ pub fn remote_scope(
     for trusted in &context.trusted_paths {
         roots.push(normalize_lexical(&trusted.replace('\\', "/")));
     }
-    if definition_name == "execute_command" {
+    if definition_name == "shell" {
         let cwd_source = context
             .input
             .get("cwd")
@@ -271,7 +271,7 @@ pub fn remote_scope(
         return command_scope_remote(command, &cwd, &roots, &data_dir);
     }
     let target_source = match definition_name {
-        "file_read" | "file_write" | "file_edit" | "glob" | "grep" => context
+        "read" | "write" | "edit" | "glob" | "grep" => context
             .input
             .get("path")
             .and_then(serde_json::Value::as_str)

@@ -271,22 +271,22 @@ fn media_and_attachment_messages_are_not_foldable() {
 #[test]
 fn without_executors_strips_the_runner_keys_only() {
     let tools = json!({
-        "execute_command": {
+        "shell": {
             "description": "run a command",
             "parameters": { "type": "object" },
             "execute": "function",
             "onInputStart": "function",
             "needsApproval": "function",
         },
-        "file_read": { "description": "read", "parameters": { "type": "object" } },
+        "read": { "description": "read", "parameters": { "type": "object" } },
     });
     let schema_only = without_executors(&tools);
     assert_eq!(
-        schema_only["execute_command"],
+        schema_only["shell"],
         json!({ "description": "run a command", "parameters": { "type": "object" } }),
         "executors vanish, schemas stay (cache stability)"
     );
-    assert_eq!(schema_only["file_read"], tools["file_read"]);
+    assert_eq!(schema_only["read"], tools["read"]);
 }
 
 #[test]

@@ -352,7 +352,7 @@ mod tests {
     fn shell_definition() -> crate::tool_runtime::pipeline::ToolDefinition {
         crate::tool_runtime::pipeline::ToolDefinition {
             provider_id: "test".into(),
-            name: "execute_command".into(),
+            name: "shell".into(),
             description: String::new(),
             parameters: serde_json::json!({}),
             effect_json: "{}",
@@ -388,7 +388,7 @@ mod tests {
         };
         let backend = ContainerBackend::new("alice", std::sync::Arc::new(fake));
         let definition = crate::tool_runtime::pipeline::ToolDefinition {
-            name: "file_read".into(),
+            name: "read".into(),
             ..shell_definition()
         };
         let result = backend

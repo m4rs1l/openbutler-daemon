@@ -69,7 +69,7 @@ pub trait AskPort: Send + Sync + std::fmt::Debug {
 
 /// Live output forwarding for one call: chunk text as a backend
 /// produces it (merged stdout/stderr in arrival order). The
-/// kernel attaches one for `execute_command` so attached clients
+/// kernel attaches one for `shell` so attached clients
 /// see the run grow; the agent still receives only the final
 /// result. Backends that cannot stream (one-shot captures, MCP
 /// request/response) simply never call it.
@@ -267,7 +267,7 @@ impl ToolCallContext {
     /// backend resolves that account's own sandbox from it. Local calls
     /// without an owner keep the empty default from `new`.
     /// Attaches the live output sink for a streaming call (the
-    /// batch loop wires its publish path in for `execute_command`).
+    /// batch loop wires its publish path in for `shell`).
     pub fn with_output_sink(mut self, sink: Option<Arc<dyn OutputSink>>) -> Self {
         self.output_sink = sink;
         self
@@ -377,7 +377,7 @@ pub struct ToolDefinition {
     /// `effect()` for the ledger's structured copy.
     pub effect_json: &'static str,
     /// The inline result budget for this tool: the pipeline default, or a
-    /// larger one when the tool pages its own output (`file_read`).
+    /// larger one when the tool pages its own output (`read`).
     pub max_result_chars: usize,
     pub scope: fn(&ToolCallContext) -> WorkspaceScope,
     /// Runs the tool: a future, because a tool may await (the `question`

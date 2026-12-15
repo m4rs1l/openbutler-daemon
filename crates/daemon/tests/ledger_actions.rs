@@ -33,7 +33,7 @@ fn action(request_id: &str, state: ToolActionState) -> ToolActionUpdate {
         session_id: "ses-222222222".to_owned(),
         event_id: None,
         provider_id: "host".to_owned(),
-        name: "execute_command".to_owned(),
+        name: "shell".to_owned(),
         input: json!({ "command": "echo hi", "cwd": null }),
         effect: json!({ "change": "unknown", "data": "unknown" }),
         state,

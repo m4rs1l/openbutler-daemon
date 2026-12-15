@@ -89,11 +89,11 @@ impl TurnRunner {
             || crate::sandbox::lifecycle::agent_computer_on(&self.data_root);
         call.tools = if execution_context {
             [
-                "execute_command",
+                "shell",
                 "question",
-                "file_read",
-                "file_write",
-                "file_edit",
+                "read",
+                "write",
+                "edit",
                 "glob",
                 "grep",
                 "session_list",

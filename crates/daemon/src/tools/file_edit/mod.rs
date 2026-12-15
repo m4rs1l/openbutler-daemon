@@ -1,4 +1,4 @@
-//! `file_edit`: replace exact text or a whole line range inside an
+//! `edit`: replace exact text or a whole line range inside an
 //! existing UTF-8 text file, without rewriting it whole.
 //!
 //! Source: legacy `src/tools/file-edit.ts` (read 2026-11-28). Three modes,
@@ -31,13 +31,13 @@ pub fn create_file_edit_tool(workspace_root: &Path) -> ToolDefinition {
          `newText` (1-based, inclusive) replaces those whole lines without reproducing their text. \
          Every mode reports the edited line(s), line counts, added/removed lines, and the sha256 \
          of the written text. Relative paths resolve against the session workspace ({}). Prefer \
-         file_edit over file_write for targeted changes; use file_write only to create a file or \
+         edit over write for targeted changes; use write only to create a file or \
          replace it completely.",
         workspace_root.display()
     );
     ToolDefinition {
         provider_id: "host".into(),
-        name: "file_edit".into(),
+        name: "edit".into(),
         description,
         parameters: json!({
             "type": "object",
@@ -156,7 +156,7 @@ fn edit_file(context: &ToolCallContext) -> Value {
             return json!({
                 "status": "invalid",
                 "path": clip_path(&path),
-                "error": "file_edit needs an existing file; use file_write to create it.",
+                "error": "edit needs an existing file; use write to create it.",
             });
         }
     };
@@ -316,7 +316,7 @@ fn apply_single(content: &str, input: &Value) -> Result<(String, Value), Value> 
     if old.is_empty() {
         return Err(json!({
             "status": "invalid",
-            "error": "old must not be empty; file_write creates or replaces a whole file.",
+            "error": "old must not be empty; write creates or replaces a whole file.",
         }));
     }
     let replacement = match input.get("new").and_then(Value::as_str) {
@@ -340,7 +340,7 @@ fn apply_single(content: &str, input: &Value) -> Result<(String, Value), Value> 
         return Err(json!({
             "status": "no_match",
             "occurrences": 0,
-            "error": "The exact `old` text was not found. file_read the current content and retry with text copied from it.",
+            "error": "The exact `old` text was not found. read the current content and retry with text copied from it.",
         }));
     }
     if occurrence > positions.len() as i64 {
@@ -442,7 +442,7 @@ fn apply_edits(content: &str, raw: Option<&Value>) -> Result<(String, Value), Va
                 "edit": edit.index + 1,
                 "occurrences": 0,
                 "error": format!(
-                    "edits[{}] was not found in the current content. file_read the file and retry with text copied from it. Nothing was written.",
+                    "edits[{}] was not found in the current content. read the file and retry with text copied from it. Nothing was written.",
                     edit.index
                 ),
             }));

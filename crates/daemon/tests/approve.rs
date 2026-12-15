@@ -50,8 +50,8 @@ fn denial(command: &str) -> Denial {
 
 fn denial_for(command: &str, user_id: &str) -> Denial {
     Denial {
-        fingerprint: fingerprint("execute_command", &json!({ "command": command }), "/w"),
-        tool: "execute_command".to_owned(),
+        fingerprint: fingerprint("shell", &json!({ "command": command }), "/w"),
+        tool: "shell".to_owned(),
         input_preview: command.to_owned(),
         workspace: "/w".to_owned(),
         reason: "the target was chosen by the agent".to_owned(),
@@ -80,7 +80,7 @@ fn the_list_numbers_the_rows_and_points_at_the_remedy() {
         "{lines:?}"
     );
     let body = lines.join("\n");
-    assert!(body.contains("execute_command"), "{body}");
+    assert!(body.contains("shell"), "{body}");
     assert!(body.contains(" 1 "), "the rows are numbered: {body}");
     assert!(body.contains(" 2 "), "{body}");
     assert!(
@@ -99,7 +99,7 @@ fn approving_a_row_answers_once() {
     let lines = texts(&reply);
     assert_eq!(lines.len(), 1);
     assert!(
-        lines[0].contains("Approved `execute_command` for one retry."),
+        lines[0].contains("Approved `shell` for one retry."),
         "{lines:?}"
     );
     // The marker is real and single-use.
@@ -178,10 +178,7 @@ fn a_member_lists_and_approves_only_its_own_denials() {
 
     // B approves #1 — that is B's own denial, never A's.
     let reply = answer(member_call(&dir, "usr-MEMBER-B01", json!({ "index": 1 })));
-    assert!(
-        texts(&reply)[0].contains("Approved `execute_command`"),
-        "{reply:?}"
-    );
+    assert!(texts(&reply)[0].contains("Approved `shell`"), "{reply:?}");
     assert!(consume_approval(
         &dir,
         &b_denial.fingerprint,
@@ -195,10 +192,7 @@ fn a_member_lists_and_approves_only_its_own_denials() {
 
     // A approves its own #1; the marker answers for A only.
     let reply = answer(member_call(&dir, "usr-MEMBER-A01", json!({ "index": 1 })));
-    assert!(
-        texts(&reply)[0].contains("Approved `execute_command`"),
-        "{reply:?}"
-    );
+    assert!(texts(&reply)[0].contains("Approved `shell`"), "{reply:?}");
     assert!(!consume_approval(
         &dir,
         &a_denial.fingerprint,

@@ -66,7 +66,7 @@ pub struct TurnRequest {
     /// settings; the queue (`session.approve`) resolves the calls whose
     /// gate says it needs approval.
     pub approval_mode: crate::settings::ApprovalMode,
-    /// The shell setting baked into the execute_command description.
+    /// The shell setting baked into the shell description.
     pub command_shell: Option<String>,
     /// The manual-approval wait in seconds (settings
     /// `approvalTimeoutSeconds`); `None` means the source's 120.

@@ -50,7 +50,7 @@ fn unknown_scope(_context: &ToolCallContext) -> WorkspaceScope {
 fn echo_tool() -> ToolDefinition {
     ToolDefinition {
         provider_id: "host".into(),
-        name: "execute_command".into(),
+        name: "shell".into(),
         description: "echo stand-in".to_owned(),
         parameters: json!({ "type": "object", "properties": {}, "additionalProperties": false }),
         effect_json: r#"{"change":"unknown","data":"unknown","network":"possible","reversible":"unknown","outbound":"model"}"#,
@@ -88,7 +88,7 @@ fn big_result(_context: &ToolCallContext) -> ToolFuture {
     Box::pin(async move { result })
 }
 
-/// The gate's in-workspace auto-approval for `execute_command` stands
+/// The gate's in-workspace auto-approval for `shell` stands
 /// only inside a real boundary, so the shared fixture pins the
 /// bounded arm on the context. Tests for the unbounded arm override
 /// it with `with_native_boundary(false)`.
@@ -251,7 +251,7 @@ fn gate_decisions_follow_the_source_rules() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// The bound exception: an in-workspace `execute_command` auto-approves
+/// The bound exception: an in-workspace `shell` auto-approves
 /// only where a real boundary confines the spawn. Without one (the
 /// approval-gated shape: no native marker) it asks in either scoped
 /// mode — even for a proven reader — the container host is bounded by
@@ -287,7 +287,7 @@ fn an_unbounded_execute_command_asks_in_either_scoped_mode() {
 
     // Other tools keep the scope-only answer without a boundary.
     let mut other = echo_tool();
-    other.name = "file_read".into();
+    other.name = "read".into();
     let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
     assert_eq!(assess(&other, &ctx), GateDecision::AutoApproved);
 
@@ -577,7 +577,7 @@ fn the_wire_shape_matches_the_registry_s_denotation() {
     let definition = create_execute_command_tool(&dir, Some("not-a-real-shell-xyz"));
     let tool = sidecar_tool(&definition).expect("reserved field absent");
 
-    assert_eq!(tool.name, "execute_command");
+    assert_eq!(tool.name, "shell");
     let description = tool.description.as_deref().unwrap();
     assert!(
         description.starts_with(&format!(
@@ -589,7 +589,7 @@ fn the_wire_shape_matches_the_registry_s_denotation() {
     // The registry's denotation suffix, effect byte-exact (registry L546).
     assert!(
         description.ends_with(
-            "Source: host/execute_command. Declared effects: \
+            "Source: host/shell. Declared effects: \
              {\"change\":\"unknown\",\"data\":\"unknown\",\"network\":\"possible\",\
              \"reversible\":\"unknown\",\"outbound\":\"model\"}."
         ),
@@ -782,11 +782,11 @@ fn an_unknown_host_value_fails_closed() {
 fn every_tool_schema_carries_the_host_property() {
     let workspace = Path::new(".");
     let names = [
-        "execute_command",
+        "shell",
         "question",
-        "file_read",
-        "file_write",
-        "file_edit",
+        "read",
+        "write",
+        "edit",
         "glob",
         "grep",
         "session_list",

@@ -1,4 +1,4 @@
-//! `execute_command`: validation, workspace scope, and the shell run.
+//! `shell`: validation, workspace scope, and the shell run.
 //!
 //! Sources: legacy `src/tools/execute-command.ts` (read 2026-11-17),
 //! `src/workspace-scope.ts`, `src/tool-output.ts`, `src/tools/shell.ts`.
@@ -53,7 +53,7 @@ fn stop_requested(stop: Option<&Arc<AtomicBool>>) -> bool {
     stop.is_some_and(|flag| flag.load(Ordering::SeqCst))
 }
 
-/// `execute` for `execute_command`: never throws — every refusal is a
+/// `execute` for `shell`: never throws — every refusal is a
 /// status object the model reads, exactly like the source.
 pub fn execute_command(
     input: &Value,

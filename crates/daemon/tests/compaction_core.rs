@@ -187,7 +187,7 @@ fn tool_reference_message(batch: &str, call_id: &str, input: &str, output: &str)
     let payload = json!({
         "batchId": batch,
         "toolCallId": call_id,
-        "toolName": "execute_command",
+        "toolName": "shell",
         "input": input,
         "outputType": "output",
         "output": output,
@@ -204,7 +204,7 @@ fn tool_reference_parses_only_complete_string_records() {
     let parsed = parse_tool_reference(&message).expect("valid reference");
     assert_eq!(parsed.batch_id, "b1");
     assert_eq!(parsed.tool_call_id, "c1");
-    assert_eq!(parsed.tool_name, "execute_command");
+    assert_eq!(parsed.tool_name, "shell");
     assert_eq!(parsed.input, "echo hi");
     assert_eq!(parsed.output_type, "output");
     assert_eq!(parsed.output, "hi\n");

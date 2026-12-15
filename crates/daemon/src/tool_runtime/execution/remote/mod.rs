@@ -45,14 +45,7 @@ use dialect::Dialect;
 /// Tools whose workspace effects decompose into origin commands.
 /// Everything else in the catalog is daemon-world (sessions, the
 /// question channel) and keeps its local implementation.
-pub const DECOMPOSABLE_TOOLS: [&str; 6] = [
-    "execute_command",
-    "file_read",
-    "file_write",
-    "file_edit",
-    "glob",
-    "grep",
-];
+pub const DECOMPOSABLE_TOOLS: [&str; 6] = ["shell", "read", "write", "edit", "glob", "grep"];
 
 /// Whether `tool` runs on the origin through the bridge.
 pub fn is_decomposable(tool: &str) -> bool {
@@ -166,7 +159,7 @@ impl RemoteExecutorBackend {
     }
 
     /// The same run with live output forwarding: chunks reach the
-    /// sink as they arrive (the `execute_command` path only —
+    /// sink as they arrive (the `shell` path only —
     /// internal decomposed runs pass no sink and stay invisible).
     async fn run_cmd_sink(
         &self,
@@ -471,10 +464,10 @@ impl ToolBackend for RemoteExecutorBackend {
         let tool_name = definition.name.to_string();
         Box::pin(async move {
             match tool_name.as_str() {
-                "execute_command" => backend.exec_shell(&ctx).await,
-                "file_read" => backend.exec_read(&ctx).await,
-                "file_write" => backend.exec_write(&ctx).await,
-                "file_edit" => backend.exec_edit(&ctx).await,
+                "shell" => backend.exec_shell(&ctx).await,
+                "read" => backend.exec_read(&ctx).await,
+                "write" => backend.exec_write(&ctx).await,
+                "edit" => backend.exec_edit(&ctx).await,
                 "glob" => backend.exec_glob(&ctx).await,
                 "grep" => backend.exec_grep(&ctx).await,
                 _ => unreachable!("decomposable set checked above"),

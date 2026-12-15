@@ -68,7 +68,7 @@ async fn search_finds_an_entry_and_numbers_it_like_session_read() {
     { "kind": "user", "text": "start" },
     { "kind": "reasoning", "text": "the private thought" },
     { "kind": "assistant", "text": "we installed docker with apt" },
-    { "kind": "tool", "command": "execute_command apt install docker", "result": "ok", "tool": "execute_command" }
+    { "kind": "tool", "command": "execute_command apt install docker", "result": "ok", "tool": "shell" }
 "#;
     write_session(&root, &id, &session_body(&id, None, entries));
     let tool = create_session_search_tool();
@@ -270,7 +270,7 @@ async fn tool_output_is_hidden_unless_requested() {
     let root = temp_data_dir("search-outputs");
     let id = session_id(4);
     let entries = r#"
-    { "kind": "tool", "command": "execute_command echo hi", "result": "needleword inside output", "tool": "execute_command" }
+    { "kind": "tool", "command": "execute_command echo hi", "result": "needleword inside output", "tool": "shell" }
 "#;
     write_session(&root, &id, &session_body(&id, None, entries));
     let tool = create_session_search_tool();

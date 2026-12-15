@@ -70,7 +70,7 @@ impl StreamCapture {
         }
         if overflow || self.spill.is_some() {
             if self.spill.is_none() {
-                self.spill = ToolOutputWriter::open_at(&self.root, session, "execute_command").ok();
+                self.spill = ToolOutputWriter::open_at(&self.root, session, "shell").ok();
                 if let Some(spill) = self.spill.as_mut() {
                     let buffered = std::mem::take(&mut self.inline);
                     spill.write(&format!(

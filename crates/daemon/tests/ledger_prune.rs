@@ -37,7 +37,7 @@ fn action(request_id: &str, state: ToolActionState) -> ToolActionUpdate {
         session_id: "session-1".to_owned(),
         event_id: None,
         provider_id: "mock".to_owned(),
-        name: "execute_command".to_owned(),
+        name: "shell".to_owned(),
         input: json!({"command": "echo"}),
         effect: json!({}),
         state,

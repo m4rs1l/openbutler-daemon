@@ -139,7 +139,7 @@ async fn session_read_pages_entries_and_omits_reasoning() {
     let entries = r#"
     { "kind": "user", "text": "start", "source": "terminal" },
     { "kind": "reasoning", "text": "the private thought" },
-    { "kind": "tool", "command": "execute_command ls", "result": "a.txt", "tool": "execute_command" },
+    { "kind": "tool", "command": "execute_command ls", "result": "a.txt", "tool": "shell" },
     { "kind": "assistant", "text": "done" }
 "#;
     write_session(&root, &id, &session_with_entries(&id, entries));

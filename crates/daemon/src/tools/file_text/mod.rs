@@ -24,13 +24,13 @@ use crate::tool_runtime::workspace_scope::{WorkspaceScope, classify_trusted_path
 
 /// The largest file the write tools accept (source: 2 MiB).
 pub const MAX_WRITE_BYTES: usize = 2 * 1024 * 1024;
-/// The largest text file `file_read` decodes (source: 2 MiB).
+/// The largest text file `read` decodes (source: 2 MiB).
 pub const MAX_TEXT_FILE_BYTES: usize = 2 * 1024 * 1024;
-/// The largest non-text file `file_read` will even stat into a refusal.
+/// The largest non-text file `read` will even stat into a refusal.
 pub const MAX_OTHER_MEDIA_BYTES: usize = 10 * 1024 * 1024;
 /// Paths in results are clipped so one absurd name cannot flood a transcript.
 pub const MAX_PATH_CHARS: usize = 512;
-/// The source's per-call line/entry ceiling for `file_read`, shared by
+/// The source's per-call line/entry ceiling for `read`, shared by
 /// the local reader and the remote backend so the two cannot drift.
 pub const MAX_FILE_READ_LINES: usize = 5_000;
 
@@ -153,7 +153,7 @@ fn is_non_negative_integer(value: &Value) -> bool {
     integer_value_opt(value).is_some_and(|number| number >= 0)
 }
 
-/// The paging-input validation both `file_read` backends apply before
+/// The paging-input validation both `read` backends apply before
 /// anything else: `offset`/`limit`/`characterOffset` sentences are
 /// stated once here, so the local reader and the remote translation
 /// refuse identically. `Some` is the refusal result to answer with.

@@ -114,7 +114,7 @@ impl RemoteExecutorBackend {
                 return json!({
                     "status": "invalid",
                     "path": clip_path(&path),
-                    "error": "file_edit needs an existing file; use file_write to create it.",
+                    "error": "edit needs an existing file; use write to create it.",
                 });
             }
         };

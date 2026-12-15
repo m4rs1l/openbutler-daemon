@@ -127,7 +127,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     // The real shell scope hook, the way the catalog wires it.
     let definition = ToolDefinition {
         provider_id: "test".into(),
-        name: "execute_command".into(),
+        name: "shell".into(),
         description: String::new(),
         parameters: serde_json::json!({}),
         effect_json: "{}",
@@ -207,7 +207,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
 /// The whitelist is the outside layer's exception list for every tool,
 /// not only the shell: a file tool whose one touched path sits on the
 /// list skips the prompt too (found in live testing - a whitelisted
-/// `file_read` still asked, because the skip was execute_command-only).
+/// `read` still asked, because the skip was execute_command-only).
 /// A foreign path still asks; state still refuses.
 #[test]
 fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
@@ -230,7 +230,7 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
 
     let definition = ToolDefinition {
         provider_id: "test".into(),
-        name: "file_read".into(),
+        name: "read".into(),
         description: String::new(),
         parameters: serde_json::json!({}),
         effect_json: "{}",

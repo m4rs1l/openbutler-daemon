@@ -9,7 +9,7 @@ use crate::tool_runtime::workspace_scope::WorkspaceScope;
 /// The gate. `full-access` runs everything without consulting scope at all
 /// (the source computed scope only for workspace/auto-review, L312);
 /// `workspace` auto-approves exactly the in-workspace calls (L341) and asks for
-/// the rest — with one bound exception: `execute_command` auto-approves only
+/// the rest — with one bound exception: `shell` auto-approves only
 /// where a real boundary confines the spawn (see `assess_scoped`);
 /// `auto-review` adds the prover in `crate::auto_review` on top of the
 /// same scope answer, so it can only ever be stricter than `workspace`.
@@ -41,7 +41,7 @@ pub(super) fn assess_scoped_inner(
     local_execution: bool,
     remote_bounded: Option<bool>,
 ) -> GateDecision {
-    // `execute_command` is the one tool whose effect text alone cannot
+    // `shell` is the one tool whose effect text alone cannot
     // prove: shell grammar and interpreter code can reach past any
     // literal path the classifier saw. Its in-workspace auto-approval
     // therefore stands only where a real boundary confines the spawn
@@ -60,7 +60,7 @@ pub(super) fn assess_scoped_inner(
     };
     if unbounded
         && scope == WorkspaceScope::Workspace
-        && definition.name == "execute_command"
+        && definition.name == "shell"
         && context.approval_mode != ApprovalMode::FullAccess
     {
         return GateDecision::NeedsApproval {
@@ -114,7 +114,7 @@ fn scope_gate_scoped(
                 None => !local_execution || execution_is_bounded(context),
             };
             if !context.trusted_paths.is_empty() && boundary_ok {
-                let candidates: Vec<std::path::PathBuf> = if definition.name == "execute_command" {
+                let candidates: Vec<std::path::PathBuf> = if definition.name == "shell" {
                     let command = context
                         .input
                         .get("command")
