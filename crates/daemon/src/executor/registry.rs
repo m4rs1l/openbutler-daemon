@@ -234,10 +234,10 @@ mod tests {
             SubscribeOutcome::Fresh
         );
         assert!(registry.update_hosted("org-1", vec![info("echo2")]));
-        assert_eq!(
-            registry.get("org-1").expect("slot").hosted_servers,
-            vec![info("echo2")]
-        );
+        let slot = registry
+            .get("org-1")
+            .unwrap_or_else(|| panic!("the slot is present"));
+        assert_eq!(slot.hosted_servers, vec![info("echo2")]);
         assert!(!registry.update_hosted("org-unknown", vec![info("echo")]));
     }
 }
