@@ -5,6 +5,31 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.2.6] - 2026-12-15
+
+### Fixed
+
+- Runtime diagnostics now land in the structured log instead of
+  process stderr: connection lease re-verification, dispatch
+  panics, connection drops, MCP discovery and definition load
+  failures, sandbox heal failures, ledger open/write failures,
+  legacy session import failures, and OAuth token failures all
+  carry a level, a catalogued event name, and redaction.
+- The host fallback logger writes to a stderr sink instead of
+  discarding records before the real logger is installed.
+- Sandbox lifecycle audits no longer record read-only inspect and
+  successful exec operations; failures still reach the chain.
+- Quiet scheduled update checks (up to date, updates disabled)
+  are recorded in the log instead of the audit chain.
+
+### Changed
+
+- Startup lifecycle lines are written once, through the logger,
+  instead of being mirrored between stderr and the log.
+- A source-scan ratchet pins direct stderr printing to the
+  pre-logger boot paths, the audit sink's own failure, and the
+  credential store's pre-logger failure.
+
 ## [0.2.5] - 2026-12-15
 
 ### Fixed
