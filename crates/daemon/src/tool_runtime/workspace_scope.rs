@@ -64,7 +64,18 @@ pub fn resolve_through_existing_parents(path: &Path) -> Option<PathBuf> {
         match std::fs::symlink_metadata(&current) {
             Ok(_) => break,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                missing.push(current.file_name()?.to_os_string());
+                // `file_name` is None for a path ending in `..` or
+                // `.`: those components are lexically resolvable by
+                // the caller's collapse, so carry the last component
+                // as-is instead of abandoning the whole resolution
+                // (a fallback on one side and a resolution on the
+                // other then disagree — the macOS /home firmlink
+                // whitelist miss).
+                let component = current
+                    .components()
+                    .next_back()
+                    .map(|component| component.as_os_str().to_os_string())?;
+                missing.push(component);
                 let parent = current.parent()?.to_path_buf();
                 if parent == current {
                     return None;
@@ -160,5 +171,22 @@ mod tests {
             Path::new("C:\\state"),
         );
         assert_eq!(scope, WorkspaceScope::Unknown);
+    }
+
+    /// A `..` inside a still-missing tail must not abandon the whole
+    /// resolution: the component rides along and the caller's lexical
+    /// collapse settles it. (Regression: on macOS the /home firmlink
+    /// made one side of the whitelist check resolve while the other
+    /// fell back, and the two spellings never matched.)
+    #[test]
+    fn a_parent_component_in_a_missing_tail_still_resolves() {
+        let resolved = super::resolve_through_existing_parents(std::path::Path::new(
+            "/definitely/missing/../keep",
+        ))
+        .expect("a lexical tail resolves");
+        assert!(
+            resolved.ends_with("keep"),
+            "the tail survives resolution: {resolved:?}"
+        );
     }
 }
