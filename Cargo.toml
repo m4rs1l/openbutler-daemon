@@ -56,7 +56,3 @@ expect_used = "deny"
 # target directory's growth (debug assertions stay on by default).
 [profile.dev]
 debug = "line-tables-only"
-
-[patch."https://github.com/m4rs1l/openbutler-protocol"]
-openbutler-protocol = { path = "../openbutler-protocol" }
-openbutler-update = { path = "../openbutler-protocol/crates/openbutler-update" }

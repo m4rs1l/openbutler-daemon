@@ -18,6 +18,9 @@ fn main() -> ExitCode {
         Some("run") => run(&mut args),
         Some("supervise") => supervise(),
         Some("executor") => executor(&mut args),
+        // The apply helper: a staged copy of this binary executing one
+        // journaled product update while no host serves.
+        Some("update-apply") => update_apply(&mut args),
         _ => {
             println!(
                 "openbutlerd {} (daemon) protocol v{}",
@@ -41,6 +44,20 @@ fn executor(_args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
          Install it through your client installer, then start it with openbutler executor start."
     );
     ExitCode::FAILURE
+}
+
+/// `update-apply --journal <path>`: the staged helper copy runs the
+/// journaled transaction (wait lock-free, swap, health-check, commit or
+/// roll back whole). Never serves.
+fn update_apply(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
+    let rest: Vec<String> = args.collect();
+    match openbutler_daemon::update::run_helper(&rest) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(message) => {
+            eprintln!("openbutlerd update-apply: {message}");
+            ExitCode::FAILURE
+        }
+    }
 }
 
 /// `supervise`: the control plane - status, start, stop, restart for the
@@ -128,6 +145,9 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         // The host's own structured log: one JSON record per line inside
         // the data directory, redacted and rotated by the logging module.
         let logger = openbutler_daemon::logging::Logger::for_data_dir(&config::data_dir());
+        // An update interrupted mid-apply settles here, before anything
+        // serves: backups restore whole, then the normal boot continues.
+        openbutler_daemon::update::recover_on_startup(&config::data_dir());
         {
             let mut fields = serde_json::Map::new();
             fields.insert("pid".to_owned(), serde_json::json!(std::process::id()));
@@ -404,7 +424,7 @@ fn run(args: &mut impl Iterator<Item = String>) -> ExitCode {
         ));
         // The patch-update check retrieves in the background (jittered
         // first pass, then daily); the swap waits for the operator's
-        // `openbutler daemon update`, never for this loop.
+        // `openbutler update`, never for this loop.
         openbutler_daemon::update::spawn(config::data_dir(), logger.clone());
         let shutdown = host.subscribe_shutdown();
 

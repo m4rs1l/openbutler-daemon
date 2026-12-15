@@ -1,27 +1,22 @@
-//! The swap: replace the running binary only on command.
+//! Relaunching this host binary for warm restarts. The product update swap
+//! itself lives in the apply helper (`helper.rs`); this module only owns
+//! the handover command both paths share.
 
 use std::path::Path;
 
-pub(crate) use openbutler_update::{make_executable, restore_binary, swap_binary};
-
 /// The command that starts a replacing host: `run --handover` everywhere a
-/// live host is being replaced (the update swap and the warm restart), so
-/// the contender waits out the lock instead of refusing. One builder so
-/// both paths carry the same arguments, and one test pins them.
-pub(super) fn replacing_host_command(exe: &Path) -> std::process::Command {
+/// live host is being replaced, so the contender waits out the lock instead
+/// of refusing. One builder so both paths carry the same arguments.
+pub(crate) fn replacing_host_command(exe: &Path) -> std::process::Command {
     let mut command = std::process::Command::new(exe);
     command.arg("run").arg("--handover");
     command
 }
 
-/// Start this same binary as the next host. The child blocks on the
-/// start lock this host holds and boots the moment the shutdown releases
-/// it; its status is reaped on a thread of its own, because a long-lived
-/// caller (the control plane) must not leave a zombie behind, while a
-/// caller that exits first hands the child to the operating system.
-/// Only the daemon's own binary may be relaunched - anything else (a
-/// renamed host, a test binary) refuses with a sentence instead of
-/// starting the wrong program.
+/// Start this same binary as the next host. The child blocks on the start
+/// lock this host holds and boots the moment the shutdown releases it; its
+/// status is reaped on a thread of its own. Only the daemon's own binary
+/// may be relaunched — anything else refuses with a sentence.
 pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
     let is_daemon = exe
         .file_stem()
@@ -41,72 +36,4 @@ pub(crate) fn spawn_for_restart(exe: &Path) -> Result<(), String> {
             });
         })
         .map_err(|error| format!("Could not start the replacement host: {error}"))
-}
-
-/// Swap a staged build into place and start the replacement, then let the
-/// caller shut this host down. The replacement waits on the start lock
-/// until this process exits, so nothing races the port. A failure at any
-/// step restores the previous binary - a half-applied update never stays.
-pub fn apply(
-    exe: &Path,
-    staged: &Path,
-    version: &str,
-) -> Result<(String, std::process::Child), String> {
-    let backup = swap_binary(exe, staged)?;
-    // Handover mode: this process still holds the start lock while it
-    // shuts down, and the replacement must wait it out instead of
-    // refusing with "already running" (the swap would abort).
-    let child = match replacing_host_command(exe).spawn() {
-        Ok(child) => child,
-        Err(error) => {
-            let _ = restore_binary(exe, &backup);
-            return Err(format!("Could not start the new build: {error}"));
-        }
-    };
-    Ok((
-        format!(
-            "Update {version} applied. The previous build is kept as {}.",
-            backup.display()
-        ),
-        child,
-    ))
-}
-
-/// Watch the freshly spawned replacement for its first moments. A child
-/// that exits within the window (a boot crash before the start lock) is
-/// rolled back automatically: the previous build is restored and the
-/// host reports the failure - no manual recovery, ever. A child still
-/// alive past the window has won the start-lock race against this
-/// exiting process, so it is released to run.
-pub fn verify_replacement(mut child: std::process::Child, exe: &Path) -> Result<(), String> {
-    let backup = exe.with_extension("old");
-    const SMOKE_MS: u64 = 1_500;
-    const TICK_MS: u64 = 50;
-    let mut waited = 0u64;
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) => {
-                // The replacement died on its own: restore the previous
-                // build in place of the dead one and report it.
-                let _ = std::fs::remove_file(exe);
-                let restored = std::fs::rename(&backup, exe);
-                return Err(format!(
-                    "The new build exited right after start ({status}); \
-                     the previous build was restored{}.",
-                    if restored.is_ok() {
-                        ""
-                    } else {
-                        ", restore failed"
-                    }
-                ));
-            }
-            Ok(None) if waited >= SMOKE_MS => return Ok(()),
-            Ok(None) => {}
-            Err(error) => {
-                return Err(format!("Could not watch the new build: {error}"));
-            }
-        }
-        std::thread::sleep(std::time::Duration::from_millis(TICK_MS));
-        waited += TICK_MS;
-    }
 }

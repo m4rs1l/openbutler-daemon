@@ -1,38 +1,132 @@
-//! Patch updates: retrieve in the background, replace only on command.
+//! Product updates: check the signed umbrella manifest, stage verified
+//! payloads in the background, and apply the whole set (daemon, cli,
+//! executor) as one journaled transaction through the apply helper — only
+//! on command, never automatically, and never while a session is busy.
 //!
-//! The industry split the owner approved - the daemon may download and
-//! verify a newer **patch** release on its own (that half is harmless:
-//! nothing running changes), but the swap waits for `openbutler daemon
-//! update`. A minor or major release is news only: it is announced and
-//! never fetched, so an incompatible build never lands on disk by
-//! itself.
-//!
-//! Retrieve, in order: the release index (ETag kept across checks), the
-//! chosen asset and `SHA256SUMS`, a digest match, then a staged copy
-//! under `<data>/updates/<version>/`. Any failure is a quiet skip -
-//! a bad network day must not punish the running build - and the
-//! notification of a staged update dedupes per version, so the inbox
-//! says it once.
+//! Trust comes from the manifest signature (pinned Ed25519 public key),
+//! not from the transport. The daemon's GitHub release index is no longer
+//! consulted; component versions move only as the tested umbrella set.
 
 mod apply;
 mod check;
-mod download;
+mod helper;
 mod notify;
-mod stage;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-/// The daemon's own release index.
-pub const RELEASES_URL: &str = "https://api.github.com/repos/m4rs1l/openbutler-daemon";
+use openbutler_update::{Components, TrustedKey};
+
+/// The umbrella release endpoints the check reads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ManifestEndpoints {
+    pub manifest_url: String,
+    pub signature_url: String,
+}
+
+const UMBRELLA_LATEST: &str = "https://github.com/m4rs1l/openbutler/releases/latest/download";
+
+/// Production manifest endpoints (latest umbrella release).
+pub fn production_endpoints() -> ManifestEndpoints {
+    ManifestEndpoints {
+        manifest_url: format!("{UMBRELLA_LATEST}/release-manifest.json"),
+        signature_url: format!("{UMBRELLA_LATEST}/release-manifest.sig"),
+    }
+}
 
 /// First check after boot (plus jitter), then once a day.
 pub const FIRST_CHECK_DELAY: Duration = Duration::from_secs(60);
 pub const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 60 * 60);
 
-/// A release asset is a compressed binary bundle; nothing near this
-/// size belongs in an update.
-const MAX_ASSET_BYTES: u64 = 128 * 1024 * 1024;
+/// Ceiling for one extracted update binary.
+pub const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
+
+/// The updater engine version this build carries (openbutler-update crate).
+/// Matched against the manifest's `min_updater` floor.
+pub const UPDATER_VERSION: &str = "0.1.0";
+
+/// The protocol crate version this build speaks (the Cargo pin's version).
+pub const PROTOCOL_CRATE_VERSION: &str = "0.1.3";
+
+/// The release key identifier every trusted manifest must name.
+pub const RELEASE_KEY_ID: &str = "release-2026-a";
+
+const RELEASE_PUBKEY_HEX: &[u8; 64] =
+    b"8677b28ce61bcb62910b0551f2af41d10d9882b24d8371cd5605cc36ada9b1aa";
+
+/// Decodes a 32-byte hex public key at compile time.
+const fn decode_pubkey(hex: &[u8; 64]) -> [u8; 32] {
+    let mut out = [0u8; 32];
+    let mut i = 0;
+    while i < 32 {
+        out[i] = (nibble(hex[i * 2]) << 4) | nibble(hex[i * 2 + 1]);
+        i += 1;
+    }
+    out
+}
+
+const fn nibble(byte: u8) -> u8 {
+    match byte {
+        b'0'..=b'9' => byte - b'0',
+        b'a'..=b'f' => byte - b'a' + 10,
+        b'A'..=b'F' => byte - b'A' + 10,
+        _ => 0,
+    }
+}
+
+/// The pinned release keys this build trusts.
+pub fn trusted_keys() -> Vec<TrustedKey> {
+    vec![TrustedKey {
+        key_id: RELEASE_KEY_ID.to_owned(),
+        public_key: decode_pubkey(RELEASE_PUBKEY_HEX),
+    }]
+}
+
+/// The User-Agent every update fetch sends (GitHub's API rejects UA-less
+/// requests with 403).
+pub fn user_agent() -> String {
+    format!("openbutlerd/{}", env!("CARGO_PKG_VERSION"))
+}
+
+/// What the installer recorded for this prefix (`install.json` beside the
+/// binaries): the exact set the updater plans from.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct ProductInstall {
+    pub product_version: String,
+    pub components: Components,
+    pub target: String,
+    pub prefix: PathBuf,
+}
+
+/// Loads the installer record for the running binary's prefix.
+pub fn load_install() -> Result<ProductInstall, String> {
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("could not locate the running build: {error}"))?;
+    load_install_at(&exe)
+}
+
+/// Loads the installer record beside one binary (`<prefix>/install.json`).
+pub fn load_install_at(exe: &Path) -> Result<ProductInstall, String> {
+    let bin = exe
+        .parent()
+        .ok_or_else(|| "the running build has no directory".to_owned())?;
+    let prefix = bin
+        .parent()
+        .ok_or_else(|| "the running build has no prefix".to_owned())?;
+    let path = prefix.join("install.json");
+    let raw = std::fs::read(&path).map_err(|error| {
+        format!(
+            "no installer record at {} ({error}); reinstall through the installer first",
+            path.display()
+        )
+    })?;
+    serde_json::from_slice(&raw).map_err(|error| {
+        format!(
+            "installer record {} does not parse: {error}",
+            path.display()
+        )
+    })
+}
 
 /// What one check decided.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -41,19 +135,19 @@ pub enum Outcome {
     Disabled,
     /// Nothing newer exists.
     UpToDate,
-    /// A patch release was downloaded, verified and staged for `daemon update`.
+    /// A newer tested set was downloaded, verified and staged for apply.
     Staged { version: String, staged: PathBuf },
-    /// A newer minor/major exists: notification only, nothing fetched.
+    /// A newer release exists: notification only, nothing fetched. Kept for
+    /// the announcement surface; the manifest flow stages inline.
     Available { version: String },
-    /// The check itself failed (network, shape, digest): quiet skip.
+    /// The check itself failed (network, signature, digest): quiet skip.
     Skipped(String),
 }
 
 impl Outcome {
     /// What this check records in the audit chain: every outcome a check
-    /// produces is a check on record - only the arm that swaps the binary
-    /// ever claims an apply. One authority so the synchronized command and
-    /// the background pass write the same words.
+    /// produces is a check on record — only the helper's commit claims an
+    /// apply.
     pub fn audit_facts(&self) -> (&'static str, String) {
         (
             "audit.update_checked",
@@ -68,17 +162,10 @@ impl Outcome {
     }
 }
 
-/// The background pass's own audit line: the daily check the operator
-/// never asked for still reaches the chain, tagged by its source. Public
-/// so the suite pins the words the loop writes.
-pub fn record_check(
-    data_dir: &std::path::Path,
-    outcome: &Outcome,
-    logger: &crate::logging::Logger,
-) {
-    // Scheduled checks that changed nothing are operational news,
-    // not chain entries: they land in the structured log. Staged,
-    // available, and skipped outcomes stay on the audit chain.
+/// The background pass's own audit line: quiet checks (disabled, up to
+/// date) land in the structured log; staged/available/skipped stay on the
+/// chain.
+pub fn record_check(data_dir: &Path, outcome: &Outcome, logger: &crate::logging::Logger) {
     if matches!(outcome, Outcome::Disabled | Outcome::UpToDate) {
         logger.info(
             "update.checked",
@@ -110,14 +197,10 @@ pub fn enabled(store: &crate::settings::SettingsStore) -> bool {
 }
 
 /// The background check: one jittered first pass, then daily, until the
-/// process exits. The switch is re-read every tick, so `updateEnabled`
-/// takes effect without a restart, and retrieval stays retrieval - the
-/// swap waits for `openbutler daemon update`.
+/// process exits. The switch is re-read every tick. Retrieval stages
+/// payloads; the swap waits for the update command.
 pub fn spawn(data_dir: PathBuf, logger: crate::logging::Logger) {
-    let current = env!("CARGO_PKG_VERSION").to_owned();
     tokio::spawn(async move {
-        // Jitter from the pid: a fleet staggers across the first minute
-        // instead of hitting the release index in lockstep.
         let jitter = Duration::from_secs(u64::from(std::process::id() % 60));
         tokio::time::sleep(FIRST_CHECK_DELAY + jitter).await;
         loop {
@@ -125,41 +208,44 @@ pub fn spawn(data_dir: PathBuf, logger: crate::logging::Logger) {
                 .map(|loaded| enabled(&loaded.store))
                 .unwrap_or(true);
             if switch_on {
-                let outcome = check_once(&data_dir, &current, RELEASES_URL).await;
-                // The chain records this pass like the synchronized one: a
-                // check that nobody asked for is still a check on record.
-                record_check(&data_dir, &outcome, &logger);
+                match load_install() {
+                    Ok(install) => {
+                        let outcome =
+                            check::check_once(&data_dir, &install, &production_endpoints()).await;
+                        record_check(&data_dir, &outcome, &logger);
+                    }
+                    Err(reason) => {
+                        record_check(&data_dir, &Outcome::Skipped(reason), &logger);
+                    }
+                }
             }
             tokio::time::sleep(CHECK_INTERVAL + jitter).await;
         }
     });
 }
 
-/// The operator-facing sentence for a check that will not (or cannot)
-/// apply anything: the synchronized `daemon.update` path shows this for
-/// every non-staged outcome.
+/// The operator-facing sentence for a check outcome.
 pub fn describe(outcome: &Outcome, current: &str) -> String {
     match outcome {
         Outcome::Disabled => "Update retrieval is off.".to_owned(),
         Outcome::UpToDate => format!("Already on {current} - no newer release."),
-        Outcome::Available { version } => format!(
-            "Version {version} is a larger release: fetch it from the releases page; only patches arrive by command."
-        ),
+        Outcome::Available { version } => {
+            format!("Version {version} is available; run `openbutler update` to install it.")
+        }
         Outcome::Skipped(error) => format!("The update check did not complete: {error}"),
-        Outcome::Staged { version, .. } => format!("Update {version} downloaded and verified."),
+        Outcome::Staged { version, .. } => {
+            format!("Update {version} downloaded and verified.")
+        }
     }
 }
 
 #[cfg(test)]
-use apply::replacing_host_command;
+pub(crate) use apply::replacing_host_command;
 pub(crate) use apply::spawn_for_restart;
-#[cfg(test)]
-use download::release_index_url;
-
-pub use apply::{apply, verify_replacement};
-pub use check::check_once;
-pub use download::asset_name;
-pub(crate) use download::parse_version;
+pub use check::{check_once, check_once_with_keys};
+pub(crate) use helper::{prepare_apply, spawn_helper};
+pub use helper::{recover_on_startup, run as run_helper};
+pub use openbutler_update::parse_version_triple as parse_version;
 
 #[cfg(test)]
 mod tests {
@@ -167,202 +253,74 @@ mod tests {
 
     use super::*;
 
-    /// `fs::write` creates a file without the execute bit, and a spawn of
-    /// such a file fails with EPERM (observed live on a linux host: staged
-    /// 664, `Could not start the new build: Permission denied (os error 13)`).
-    #[cfg(unix)]
-    #[test]
-    fn a_host_binary_written_without_the_execute_bit_gains_it() {
-        use super::apply::make_executable;
-        use std::os::unix::fs::PermissionsExt;
-        let directory = std::env::temp_dir().join(format!("ob-exec-test-{}", std::process::id()));
-        std::fs::create_dir_all(&directory).unwrap();
-        let file = directory.join("openbutlerd");
-        std::fs::write(&file, b"binary").unwrap();
-        assert_eq!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o111,
-            0
-        );
-        make_executable(&file).unwrap();
-        assert_ne!(
-            std::fs::metadata(&file).unwrap().permissions().mode() & 0o111,
-            0,
-            "the staged host must be executable before the spawn"
-        );
-        let _ = std::fs::remove_dir_all(&directory);
-    }
-
-    /// The production constant is the ROOT the composer expects: appending
-    /// `/releases/latest` once must land on the canonical index URL. A
-    /// constant that already carries the path composes a doubled path and
-    /// GitHub answers 404; the loopback suite cannot see that because its
-    /// root never carries a path.
-    #[test]
-    fn the_release_index_root_composes_the_canonical_index_url() {
-        assert_eq!(
-            release_index_url(RELEASES_URL),
-            "https://api.github.com/repos/m4rs1l/openbutler-daemon/releases/latest"
-        );
-    }
-
-    /// The synchronized path answers every non-staged outcome with its own
-    /// sentence - the operator never sees a struct or an enum.
     #[test]
     fn every_outcome_has_a_sentence() {
         assert_eq!(
-            describe(&Outcome::Disabled, "0.0.13"),
+            describe(&Outcome::Disabled, "2026.12.14"),
             "Update retrieval is off."
         );
         assert_eq!(
-            describe(&Outcome::UpToDate, "0.0.13"),
-            "Already on 0.0.13 - no newer release."
+            describe(&Outcome::UpToDate, "2026.12.14"),
+            "Already on 2026.12.14 - no newer release."
         );
         let available = describe(
             &Outcome::Available {
-                version: "0.1.0".to_owned(),
+                version: "2026.12.15".to_owned(),
             },
-            "0.0.13",
+            "2026.12.14",
         );
-        assert!(available.contains("larger release"), "{available}");
+        assert!(available.contains("2026.12.15"), "{available}");
+
         let staged = describe(
             &Outcome::Staged {
-                version: "0.0.14".to_owned(),
+                version: "2026.12.15".to_owned(),
                 staged: PathBuf::from("x"),
             },
-            "0.0.13",
+            "2026.12.14",
         );
-        assert!(staged.contains("0.0.14"), "{staged}");
-        let skipped = describe(&Outcome::Skipped("network".to_owned()), "0.0.13");
+        assert!(staged.contains("2026.12.15"), "{staged}");
+
+        let skipped = describe(&Outcome::Skipped("network".to_owned()), "2026.12.14");
         assert!(skipped.contains("network"), "{skipped}");
     }
 
-    /// The swap: previous build kept as `.old`, staged bytes in place, the
-    /// replacement started. The stand-in executable is the platform's own
-    /// shell (copied): it runs with any argument and exits, so the spawn
-    /// path is real while nothing of ours is executed by mistake.
     #[test]
-    fn apply_swaps_keeps_a_backup_and_starts_the_replacement() {
-        let dir = std::env::temp_dir().join(format!("ob-apply-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("openbutlerd-test.exe");
-        let staged = dir.join("staged");
-        let stand_in = if cfg!(windows) {
-            std::path::PathBuf::from(
-                std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".into()),
-            )
-            .join("System32\\cmd.exe")
-        } else {
-            std::path::PathBuf::from("/bin/sh")
-        };
-        std::fs::copy(&stand_in, &exe).unwrap();
-        // The staged payload is a runnable stand-in too: `apply` spawns the
-        // installed bytes, so they must actually execute.
-        std::fs::copy(&stand_in, &staged).unwrap();
-
-        let (sentence, _child) = apply(&exe, &staged, "9.9.9").unwrap();
-        assert!(sentence.contains("9.9.9"), "{sentence}");
-        assert_eq!(
-            std::fs::read(&exe).unwrap(),
-            std::fs::read(&staged).unwrap(),
-            "the staged bytes are in place"
-        );
-        assert!(
-            exe.with_extension("old").exists(),
-            "the previous build is kept as .old"
-        );
-        for _ in 0..20 {
-            if std::fs::remove_dir_all(&dir).is_ok() {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(100));
-        }
+    fn the_pinned_release_key_decodes() {
+        let keys = trusted_keys();
+        assert_eq!(keys.len(), 1);
+        assert_eq!(keys[0].key_id, RELEASE_KEY_ID);
+        assert_eq!(keys[0].public_key[0], 0x86);
+        assert_eq!(keys[0].public_key[31], 0xaa);
     }
 
-    /// A staged file that cannot be copied leaves the running build alone.
     #[test]
-    fn a_missing_staged_binary_restores_the_previous_build() {
-        let dir = std::env::temp_dir().join(format!("ob-apply-fail-{}", std::process::id()));
+    fn an_installer_record_round_trips() {
+        let dir = std::env::temp_dir().join(format!("ob-install-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("openbutlerd-test");
-        let original = b"the-old-build";
-        std::fs::write(&exe, original).unwrap();
+        let bin = dir.join("bin");
+        std::fs::create_dir_all(&bin).unwrap();
+        let exe = bin.join("openbutlerd");
+        std::fs::write(&exe, b"bin").unwrap();
+        std::fs::write(
+            dir.join("install.json"),
+            br#"{"product_version":"2026.12.14","components":{"daemon":"0.2.5","cli":"0.0.27","executor":"0.1.2"},"target":"linux-amd64","prefix":"/tmp/nowhere"}"#,
+        )
+        .unwrap();
+        let install = load_install_at(&exe).expect("the record loads");
+        assert_eq!(install.product_version, "2026.12.14");
+        assert_eq!(install.components.daemon, "0.2.5");
+        let _ = std::fs::remove_dir_all(&dir);
 
-        let error = apply(&exe, &dir.join("absent"), "9.9.9").unwrap_err();
-        assert!(error.contains("staged"), "{error}");
-        assert_eq!(
-            std::fs::read(&exe).unwrap(),
-            original,
-            "the old build is back"
-        );
-        assert!(
-            !exe.with_extension("old").exists(),
-            "no backup was left behind"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
+        let missing = load_install_at(&exe).expect_err("a missing record refuses");
+        assert!(missing.contains("installer record"), "{missing}");
     }
 
-    /// A replacement that dies within the smoke window rolls back on its
-    /// own: the previous build comes back into place, the caller gets the
-    /// failure - no manual recovery, ever.
-    #[test]
-    fn an_early_exiting_replacement_is_rolled_back_automatically() {
-        let dir = std::env::temp_dir().join(format!("ob-apply-smoke-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        let exe = dir.join("openbutlerd-test");
-        let original = b"the-old-build";
-        std::fs::write(&exe, original).unwrap();
-        // Simulate `apply`'s post-swap state: the dead new binary sits at
-        // `exe`, the previous build waits as `.old`.
-        std::fs::write(&exe, b"the-broken-new-build").unwrap();
-        std::fs::write(exe.with_extension("old"), original).unwrap();
-
-        // A child that exits immediately - the boot-crash stand-in.
-        let child = {
-            #[cfg(windows)]
-            let mut command = {
-                let windir = std::env::var("WINDIR").unwrap_or_else(|_| "C:\\Windows".to_owned());
-                std::process::Command::new(std::path::Path::new(&windir).join("System32\\cmd.exe"))
-            };
-            #[cfg(not(windows))]
-            let mut command = std::process::Command::new("/bin/sh");
-            #[cfg(windows)]
-            command.args(["/c", "exit", "1"]);
-            #[cfg(not(windows))]
-            command.args(["-c", "exit 1"]);
-            command.spawn().unwrap()
-        };
-
-        let error = verify_replacement(child, &exe).unwrap_err();
-        assert!(error.contains("previous build was restored"), "{error}");
-        assert_eq!(
-            std::fs::read(&exe).unwrap(),
-            original,
-            "the previous build is back in place automatically"
-        );
-        assert!(
-            !exe.with_extension("old").exists(),
-            "the backup was consumed by the restore"
-        );
-        let _ = std::fs::remove_dir_all(&dir);
-    }
-}
-
-#[cfg(test)]
-mod restart_guard_tests {
-    #![allow(clippy::unwrap_used, clippy::expect_used)]
-
-    use super::spawn_for_restart;
-
-    /// One command builder feeds both replacement paths (the update swap
-    /// and the warm restart), so the handover mode cannot drift off one of
-    /// them: without it the contender refuses with "already running" and
-    /// the replacement dies in its first second.
+    /// The replacing host is started in handover mode everywhere a live
+    /// host is being replaced, so the contender waits out the lock instead
+    /// of refusing.
     #[test]
     fn the_replacing_host_is_started_in_handover_mode() {
-        let command = super::replacing_host_command(std::path::Path::new("openbutlerd"));
+        let command = replacing_host_command(Path::new("openbutlerd"));
         let args: Vec<String> = command
             .get_args()
             .map(|argument| argument.to_string_lossy().into_owned())
@@ -370,9 +328,7 @@ mod restart_guard_tests {
         assert_eq!(args, ["run", "--handover"]);
     }
 
-    /// Only the daemon's own binary is relaunched: any other program is
-    /// refused with a sentence, so a mis-pointed host never starts the
-    /// wrong process - and a missing file fails honestly too.
+    /// Only the daemon's own binary may be relaunched.
     #[test]
     fn only_the_daemon_binary_may_be_relaunched() {
         let dir = std::env::temp_dir().join(format!("ob-restart-guard-{}", std::process::id()));

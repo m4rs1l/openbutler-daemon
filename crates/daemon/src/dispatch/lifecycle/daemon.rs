@@ -48,9 +48,9 @@ pub(crate) fn update(
     state: &mut DispatchState,
     request: &DaemonRequest,
 ) -> DaemonResponse {
-    // The update pipeline: synchronized check, staged swap and the
-    // self-restart, all on this host - the operator only asks.
-    match update::update_blocking(host, data_dir, state, crate::update::RELEASES_URL) {
+    // The update pipeline: synchronized manifest check, staging and the
+    // helper-driven swap, all on this host - the operator only asks.
+    match update::update_blocking(host, data_dir, state) {
         Ok(done) => {
             let event = done.audit_event();
             let code = done.audit_code().to_owned();

@@ -8,33 +8,30 @@ use super::Host;
 use crate::update::Outcome;
 
 /// What one `daemon.update` call did: the answer the client renders and
-/// the truth the audit chain records. Only a real swap claims an apply.
+/// the truth the audit chain records. The synchronous call only ever
+/// checks and stages; the helper claims `audit.update_applied` when its
+/// transaction commits.
 pub(crate) enum UpdateDone {
-    /// The check ran and changed nothing: up to date, retrieval off,
-    /// news only, or a skip carrying its reason.
+    /// The check ran: up to date, retrieval off, staged for the helper, or
+    /// a skip carrying its reason.
     Checked { sentence: String, code: String },
-    /// The staged build replaced this running host.
-    Applied { sentence: String, code: String },
 }
 
 impl UpdateDone {
     pub(crate) fn sentence(self) -> String {
         match self {
-            Self::Checked { sentence, .. } | Self::Applied { sentence, .. } => sentence,
+            Self::Checked { sentence, .. } => sentence,
         }
     }
 
     /// The chain's event: a check that only looked is never an apply.
     pub(crate) fn audit_event(&self) -> &'static str {
-        match self {
-            Self::Checked { .. } => "audit.update_checked",
-            Self::Applied { .. } => "audit.update_applied",
-        }
+        "audit.update_checked"
     }
 
     pub(crate) fn audit_code(&self) -> &str {
         match self {
-            Self::Checked { code, .. } | Self::Applied { code, .. } => code,
+            Self::Checked { code, .. } => code,
         }
     }
 }
@@ -56,25 +53,25 @@ fn checked(outcome: Outcome, current: &str) -> UpdateDone {
     UpdateDone::Checked { sentence, code }
 }
 
-/// One call: check GitHub now, stage if a patch is newer, apply the
-/// staged build to this running host, then answer and step aside for the
-/// replacement (which waits on the start lock until this process exits).
-/// Every non-staged outcome answers with its sentence and changes nothing.
+/// One call: check the signed manifest now, stage the tested set if one
+/// is newer, hand the swap to the apply helper, then answer and step aside
+/// so the helper can take the start lock. Every non-staged outcome answers
+/// with its sentence and changes nothing. The helper — not this call —
+/// claims the apply audit event when the transaction commits.
 ///
 /// The router is synchronous by design; the check is a bounded network
-/// wait (the release index within the request timeout), so it runs on a
-/// dedicated blocking slot instead of forcing every arm async.
+/// wait, so it runs on a dedicated blocking slot instead of forcing every
+/// arm async.
 pub(super) fn update_blocking(
     host: &Host,
     data_dir: &Path,
     state: &mut crate::dispatch::DispatchState,
-    api_base: &str,
 ) -> Result<UpdateDone, UpdateFailure> {
     match tokio::runtime::Handle::try_current() {
         // The serving runtime (multi-thread): park this thread for the
         // bounded check instead of forcing every arm async.
         Ok(handle) => {
-            tokio::task::block_in_place(|| handle.block_on(update(host, data_dir, state, api_base)))
+            tokio::task::block_in_place(|| handle.block_on(update(host, data_dir, state)))
         }
         // Synchronous callers (the routing test): a private runtime runs
         // the same future - no reactor leaks into the caller's thread.
@@ -86,7 +83,7 @@ pub(super) fn update_blocking(
                     event: "audit.update_checked",
                     message: format!("Could not prepare the update check: {error}"),
                 })?;
-            runtime.block_on(update(host, data_dir, state, api_base))
+            runtime.block_on(update(host, data_dir, state))
         }
     }
 }
@@ -95,7 +92,6 @@ async fn update(
     host: &Host,
     data_dir: &Path,
     state: &mut crate::dispatch::DispatchState,
-    api_base: &str,
 ) -> Result<UpdateDone, UpdateFailure> {
     // A running turn owns the host: the swap restarts the process.
     if let Some(executor) = host.executor()
@@ -109,37 +105,40 @@ async fn update(
             message: "Wait for the running task to finish before updating.".to_owned(),
         });
     }
-    let current = env!("CARGO_PKG_VERSION");
-    let outcome = crate::update::check_once(data_dir, current, api_base).await;
+    let install = match crate::update::load_install() {
+        Ok(install) => install,
+        Err(reason) => {
+            return Ok(checked(Outcome::Skipped(reason), env!("CARGO_PKG_VERSION")));
+        }
+    };
+    let current = install.product_version.clone();
+    let outcome =
+        crate::update::check_once(data_dir, &install, &crate::update::production_endpoints()).await;
     match outcome {
-        Outcome::Staged { version, staged } => {
-            let exe = std::env::current_exe().map_err(|error| UpdateFailure {
-                event: "audit.update_applied",
-                message: format!("Could not locate the running build: {error}"),
-            })?;
-            let (sentence, child) =
-                crate::update::apply(&exe, &staged, &version).map_err(|message| UpdateFailure {
-                    event: "audit.update_applied",
-                    message,
+        Outcome::Staged { version, .. } => {
+            let prepared =
+                crate::update::prepare_apply(data_dir, &install, &version).map_err(|message| {
+                    UpdateFailure {
+                        event: "audit.update_checked",
+                        message,
+                    }
                 })?;
-            // The replacement must survive its first moments: an early
-            // exit (a boot crash before the start lock) rolls back to the
-            // previous build instead of leaving a dead host behind.
-            crate::update::verify_replacement(child, &exe).map_err(|message| UpdateFailure {
-                event: "audit.update_applied",
+            crate::update::spawn_helper(&prepared, data_dir).map_err(|message| UpdateFailure {
+                event: "audit.update_checked",
                 message,
             })?;
             // The sentence goes out first; the flag stops this host after
-            // the response - the connection performs the shutdown only
-            // once the ack is on the wire (the stop arm's own rule:
-            // exiting first would lose the answer).
+            // the response so the helper can take the start lock - the
+            // connection performs the shutdown only once the ack is on the
+            // wire (the stop arm's own rule: exiting first would lose the
+            // answer).
             state.shutdown_after_response = true;
-            Ok(UpdateDone::Applied {
-                sentence,
-                code: version,
+            Ok(UpdateDone::Checked {
+                sentence: format!("Update {version} downloaded and verified; applying now."),
+                code: format!("staged {version}"),
             })
         }
-        other => Ok(checked(other, current)),
+        other => Ok(checked(other, &current)),
     }
 }
 
@@ -180,18 +179,6 @@ mod tests {
         );
         assert_eq!(news.audit_event(), "audit.update_checked");
         assert_eq!(news.audit_code(), "available 0.1.0");
-    }
-
-    /// Only the applied half claims the apply event, with the version
-    /// that replaced this host as its evidence.
-    #[test]
-    fn only_a_swap_claims_an_apply() {
-        let applied = UpdateDone::Applied {
-            sentence: "Staged update 0.0.17 installed.".to_owned(),
-            code: "0.0.17".to_owned(),
-        };
-        assert_eq!(applied.audit_event(), "audit.update_applied");
-        assert_eq!(applied.audit_code(), "0.0.17");
     }
 
     /// A refusal before the check (the busy host) audits as a failed

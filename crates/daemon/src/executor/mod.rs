@@ -27,7 +27,8 @@ pub const MISSING_ORIGIN_SENTENCE: &str = "The origin machine for this workspace
 
 /// No common wire version at hello because the executor is behind
 /// (packaging spec section 7): the sentence names its fix.
-pub const HELLO_REFUSED_EXECUTOR_STALE: &str = "No common executor protocol version. Update the executor (openbutler executor update), then reconnect.";
+pub const HELLO_REFUSED_EXECUTOR_STALE: &str =
+    "No common executor protocol version. Update the product (openbutler update), then reconnect.";
 /// No common wire version at hello because the daemon is behind:
 /// updating the executor can never fix this direction.
 pub const HELLO_REFUSED_DAEMON_STALE: &str =

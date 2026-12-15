@@ -5,22 +5,20 @@ use std::path::Path;
 use crate::notifications::Emit;
 
 /// The inbox says it once per version: staged updates name the command,
-/// minor/major news only the release.
+/// news-only outcomes name the release.
 pub(super) async fn announce(data_dir: &Path, version: &str, staged: Option<&Path>) {
     let dedupe_key = format!("update:{version}");
     let (title, body) = match staged {
         Some(path) => (
-            format!("Update v{version} is downloaded"),
+            format!("Update {version} is downloaded"),
             format!(
-                "Verified and staged at {}. Run `openbutler daemon update` to install it.",
+                "Verified and staged at {}. Run `openbutler update` to install it.",
                 path.display()
             ),
         ),
         None => (
-            format!("v{version} is available"),
-            format!(
-                "A newer {version} exists - a step above this line, so it is news only. Install it when you batch the next release."
-            ),
+            format!("{version} is available"),
+            format!("A newer {version} exists. Run `openbutler update` to install it."),
         ),
     };
     let mut extra = serde_json::Map::new();
