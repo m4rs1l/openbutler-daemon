@@ -333,7 +333,11 @@ pub fn proxy_config(allowlist: &[String]) -> String {
     for chunk in patterns.chunks(16) {
         out.push_str(&format!("allow * * {} 80,443 *\n", chunk.join(",")));
     }
-    out.push_str("deny *\nflush\nproxy -p3128\n");
+    // No `flush` line: flush binds the accumulated ACLs to services
+    // defined BEFORE it, so a flush ahead of the proxy service would
+    // leave the proxy ACL-less and allow everything (measured live
+    // on Hermes: unlisted domains returned 200 through the proxy).
+    out.push_str("deny *\nproxy -p3128\n");
     out
 }
 
@@ -452,6 +456,17 @@ mod tests {
         );
         assert!(config.contains("*.github.com"), "{config}");
         assert!(config.contains("deny *"), "{config}");
+        // Regression pin: a `flush` before the proxy service detaches
+        // the ACLs from it (allow-all). The deny must sit directly
+        // above the service definition.
+        assert!(
+            !config.contains("flush"),
+            "no flush detaches ACLs: {config}"
+        );
+        assert!(
+            config.contains("deny *\nproxy -p3128"),
+            "deny directly precedes the service: {config}"
+        );
         assert!(
             config.contains(" 80,443 "),
             "ports pinned to web ports: {config}"
