@@ -12,7 +12,7 @@ use super::super::{DispatchState, Host, audit_event, failure, success};
 use crate::settings::schema::SettingsStore;
 use crate::shape::{kv_line, screen_line};
 
-/// `settings.set-policy` — audited under `audit.settings_changed`.
+/// `settings.set-policy` — audited under `audit.permissions_changed`.
 pub(crate) fn policy(
     host: &Host,
     data_dir: &Path,
@@ -24,7 +24,7 @@ pub(crate) fn policy(
             audit_event(
                 data_dir,
                 state,
-                "audit.settings_changed",
+                "audit.permissions_changed",
                 "set-policy",
                 "ok",
                 "",
@@ -35,7 +35,7 @@ pub(crate) fn policy(
             audit_event(
                 data_dir,
                 state,
-                "audit.settings_changed",
+                "audit.permissions_changed",
                 "set-policy",
                 "failed",
                 &error,
