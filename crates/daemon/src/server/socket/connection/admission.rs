@@ -143,15 +143,29 @@ pub(super) async fn negotiate_hello(outbound: &Outbound, frame: &[u8]) -> Option
 /// per-frame check, reused at the pump's lease ticks and inbound job
 /// frames. A machine-local subscription (no signed-in identity) holds
 /// no session and needs none.
-pub(super) async fn pump_session_valid(
+/// The lease re-verification verdict: a session that is
+/// DEFINITELY gone (unknown token, id mismatch, disabled
+/// account) ends the connection; a transient store error does
+/// not — the caller logs it, counts strikes, and only drops
+/// after repeated failure. (Treating any verify error as
+/// invalid dropped live clients mid-turn under write load.)
+pub(super) enum LeaseVerdict {
+    Valid,
+    Invalid,
+    Transient(String),
+}
+
+pub(super) async fn lease_verdict(
     auth: &AuthService,
     identity: &Option<RemoteIdentity>,
-) -> bool {
-    match identity {
-        Some(identity) => {
-            matches!(auth.verify(&identity.token).await, Ok(Some(current)) if current.id == identity.session.id)
-        }
-        None => true,
+) -> LeaseVerdict {
+    let Some(identity) = identity else {
+        return LeaseVerdict::Valid;
+    };
+    match auth.verify(&identity.token).await {
+        Ok(Some(current)) if current.id == identity.session.id => LeaseVerdict::Valid,
+        Ok(_) => LeaseVerdict::Invalid,
+        Err(error) => LeaseVerdict::Transient(error.to_string()),
     }
 }
 
