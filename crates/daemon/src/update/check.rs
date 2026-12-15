@@ -9,7 +9,7 @@ use super::download::{Asset, Release, asset_name, get_bytes, parse_version, rele
 use super::enabled;
 use super::notify::announce;
 use super::stage::{extract_binary, staging_dir};
-use super::verify::{expected_digest, sha256_hex};
+use openbutler_update::{expected_digest, sha256_hex};
 
 /// One full check. `api_base` is the release index root - the test
 /// suite points it at a loopback server, production at GitHub.

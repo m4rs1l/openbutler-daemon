@@ -19,7 +19,6 @@ mod check;
 mod download;
 mod notify;
 mod stage;
-mod verify;
 
 use std::path::PathBuf;
 use std::time::Duration;

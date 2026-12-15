@@ -1815,6 +1815,7 @@ dependencies = [
  "mxc-sdk",
  "notify",
  "openbutler-protocol",
+ "openbutler-update",
  "regex",
  "reqwest",
  "rusqlite",
@@ -1838,13 +1839,24 @@ dependencies = [
 [[package]]
 name = "openbutler-protocol"
 version = "0.1.3"
-source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=d44b8bb80ddc65a7f1c9448466a98a2b56cf8102#d44b8bb80ddc65a7f1c9448466a98a2b56cf8102"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=cc1b0c174ad94873f08083b7138451e5b13e2e29#cc1b0c174ad94873f08083b7138451e5b13e2e29"
 dependencies = [
  "schemars",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "thiserror",
+]
+
+[[package]]
+name = "openbutler-update"
+version = "0.1.0"
+source = "git+https://github.com/m4rs1l/openbutler-protocol?rev=cc1b0c174ad94873f08083b7138451e5b13e2e29#cc1b0c174ad94873f08083b7138451e5b13e2e29"
+dependencies = [
+ "reqwest",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]
