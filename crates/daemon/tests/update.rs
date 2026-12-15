@@ -146,7 +146,7 @@ async fn serve_fixture(
         "released_at": "2026-12-15T10:30:00Z",
         "key_id": KEY_ID,
         "min_updater": "0.1.0",
-        "protocol": { "min": "0.2.0", "max": "0.2.0" },
+        "protocol": { "min": "0.1.4", "max": "0.1.4" },
         "components": { "daemon": "0.2.6", "cli": "0.0.28", "executor": "0.1.3" },
         "targets": {
             target: {

@@ -46,7 +46,7 @@ pub const MAX_EXTRACTED_BYTES: u64 = 512 * 1024 * 1024;
 pub const UPDATER_VERSION: &str = "0.1.0";
 
 /// The protocol crate version this build speaks (the Cargo pin's version).
-pub const PROTOCOL_CRATE_VERSION: &str = "0.2.0";
+pub const PROTOCOL_CRATE_VERSION: &str = "0.1.4";
 
 /// The release key identifier every trusted manifest must name.
 pub const RELEASE_KEY_ID: &str = "release-2026-a";
