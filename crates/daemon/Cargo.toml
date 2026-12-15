@@ -51,7 +51,7 @@ linux-keyutils-keyring-store = "1.0"
 
 [dev-dependencies]
 
-ed25519-dalek = { version = "2", default-features = false, features = ["std"] }
+ed25519-dalek = { version = "3", default-features = false }
 rusqlite = { workspace = true }
 tar = "0.4.46"
 

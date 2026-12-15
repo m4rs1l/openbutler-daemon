@@ -15,8 +15,8 @@ license = "Apache-2.0"
 # development against an unpublished protocol change, push the protocol
 # commit and bump the rev, or use an untracked paths override in
 # .cargo/config.toml (see CONTRIBUTING.md, "Local setup").
-openbutler-protocol = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "108ff56b9786a4c842d807dc73bd2d5836c5462c", version = "0.1.3" }
-openbutler-update = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "108ff56b9786a4c842d807dc73bd2d5836c5462c", version = "0.1.0" }
+openbutler-protocol = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "0344c2530e9e7f87a9a135670b0d69667ac0a6a3", version = "0.1.3" }
+openbutler-update = { git = "https://github.com/m4rs1l/openbutler-protocol", rev = "0344c2530e9e7f87a9a135670b0d69667ac0a6a3", version = "0.1.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 serde-saphyr = "2.1.1"

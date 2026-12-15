@@ -437,6 +437,13 @@ pub fn recover_on_startup(data_dir: &Path) {
     }
     let mut lifecycle = StartupLifecycle;
     if let Err(error) = recover(&journal_path, &mut journal, &mut lifecycle) {
-        eprintln!("openbutlerd: update recovery failed: {error}");
+        let logger = crate::logging::Logger::for_data_dir(data_dir);
+        logger.error(
+            "host.log",
+            serde_json::json!({"message": format!("update recovery failed: {error}")})
+                .as_object()
+                .cloned()
+                .unwrap_or_default(),
+        );
     }
 }

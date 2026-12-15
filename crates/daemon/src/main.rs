@@ -54,7 +54,14 @@ fn update_apply(args: &mut std::iter::Skip<std::env::Args>) -> ExitCode {
     match openbutler_daemon::update::run_helper(&rest) {
         Ok(()) => ExitCode::SUCCESS,
         Err(message) => {
-            eprintln!("openbutlerd update-apply: {message}");
+            let logger = openbutler_daemon::logging::Logger::for_data_dir(&config::data_dir());
+            logger.error(
+                "host.log",
+                serde_json::json!({"message": format!("update-apply: {message}")})
+                    .as_object()
+                    .cloned()
+                    .unwrap_or_default(),
+            );
             ExitCode::FAILURE
         }
     }
