@@ -200,7 +200,14 @@ where
                 // The roster's sink clone keeps the writer's channel open:
                 // it must leave before the join or the join never returns.
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         }
         if let Some(identity) = &remote_identity {
@@ -229,7 +236,14 @@ where
         if !tail.is_empty() && decoder.append(&tail).is_err() {
             drop(dispatch_state);
             drop(roster);
-            drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+            drop_connection(
+                outbound,
+                writer_task,
+                &mut reader,
+                "connection ended",
+                &host.logger(),
+            )
+            .await;
             return;
         }
     } else {
@@ -275,7 +289,14 @@ where
             if refused {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await;
                 return;
             }
             if opens_with_admission(&frame) {
@@ -293,7 +314,14 @@ where
                     // closes the way the remote one does.
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                    drop_connection(
+                        outbound,
+                        writer_task,
+                        &mut reader,
+                        "connection ended",
+                        &host.logger(),
+                    )
+                    .await;
                     return;
                 };
                 dispatch_state.set_actor(identity.session.id.clone());
@@ -359,7 +387,7 @@ where
                 if changed.is_err() || *close_rx.borrow() {
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                    drop_connection(outbound, writer_task, &mut reader, "connection ended", &host.logger()).await;
                     return;
                 }
             }
@@ -368,20 +396,21 @@ where
                     LeaseVerdict::Valid => lease_strikes = 0,
                     LeaseVerdict::Transient(error) => {
                         lease_strikes += 1;
-                        eprintln!(
-                            "openbutlerd: session lease re-verify failed transiently ({lease_strikes}/3): {error}"
+                        host.logger().warn(
+                            "connection.lease_transient",
+                            serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                         );
                         if lease_strikes >= 3 {
                             drop(dispatch_state);
                             drop(roster);
-                            drop_connection(outbound, writer_task, &mut reader, "lease unreachable").await;
+                            drop_connection(outbound, writer_task, &mut reader, "lease unreachable", &host.logger()).await;
                             return;
                         }
                     }
                     LeaseVerdict::Invalid => {
                         drop(dispatch_state);
                         drop(roster);
-                        drop_connection(outbound, writer_task, &mut reader, "lease invalid").await;
+                        drop_connection(outbound, writer_task, &mut reader, "lease invalid", &host.logger()).await;
                         return;
                     }
                 }
@@ -498,7 +527,14 @@ where
                 .await;
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await;
                 return;
             }
             // The ack rides the same envelope every door uses; computed
@@ -528,7 +564,14 @@ where
                 }
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await;
                 return;
             };
             let outcome = host.origin_registry().subscribe(
@@ -559,7 +602,14 @@ where
                 .await;
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await;
                 return;
             }
             if outbound.send_confirmed(ack).await.is_err() {
@@ -570,7 +620,14 @@ where
                 }
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await;
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await;
                 return;
             }
             // The pump: commands out, job results in, until the socket
@@ -597,8 +654,9 @@ where
                             LeaseVerdict::Valid => lease_strikes = 0,
                             LeaseVerdict::Transient(error) => {
                                 lease_strikes += 1;
-                                eprintln!(
-                                    "openbutlerd: session lease re-verify failed transiently ({lease_strikes}/3): {error}"
+                                host.logger().warn(
+                                    "connection.lease_transient",
+                                    serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                                 );
                                 if lease_strikes >= 3 {
                                     pump_end_reason = "lease unreachable";
@@ -617,8 +675,9 @@ where
                             LeaseVerdict::Valid => lease_strikes = 0,
                             LeaseVerdict::Transient(error) => {
                                 lease_strikes += 1;
-                                eprintln!(
-                                    "openbutlerd: session lease re-verify failed transiently ({lease_strikes}/3): {error}"
+                                host.logger().warn(
+                                    "connection.lease_transient",
+                                    serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                                 );
                                 if lease_strikes >= 3 {
                                     pump_end_reason = "lease unreachable";
@@ -746,7 +805,14 @@ where
 
             drop(dispatch_state);
             drop(roster);
-            drop_connection(outbound, writer_task, &mut reader, pump_end_reason).await;
+            drop_connection(
+                outbound,
+                writer_task,
+                &mut reader,
+                pump_end_reason,
+                &host.logger(),
+            )
+            .await;
             return;
         }
         pending.push_front(frame);
@@ -768,8 +834,9 @@ where
                     LeaseVerdict::Valid => lease_strikes = 0,
                     LeaseVerdict::Transient(error) => {
                         lease_strikes += 1;
-                        eprintln!(
-                            "openbutlerd: session lease re-verify failed transiently ({lease_strikes}/3): {error}"
+                        host.logger().warn(
+                            "connection.lease_transient",
+                            serde_json::json!({"strikes": lease_strikes, "error": error}).as_object().cloned().unwrap_or_default(),
                         );
                         if lease_strikes >= 3 {
                             main_end_reason = "lease unreachable";
@@ -790,7 +857,14 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         }
         let Ok(request) = serde_json::from_slice::<openbutler_protocol::DaemonRequest>(&frame)
@@ -798,15 +872,26 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         };
         match lease_verdict(&auth, &remote_identity).await {
             LeaseVerdict::Valid => lease_strikes = 0,
             LeaseVerdict::Transient(error) => {
                 lease_strikes += 1;
-                eprintln!(
-                    "openbutlerd: session lease re-verify failed transiently ({lease_strikes}/3): {error}"
+                host.logger().warn(
+                    "connection.lease_transient",
+                    serde_json::json!({"strikes": lease_strikes, "error": error})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
                 );
                 if lease_strikes >= 3 {
                     main_end_reason = "lease unreachable";
@@ -856,7 +941,13 @@ where
             }
             Ok(Err(join_error)) => {
                 close_after_response = true;
-                eprintln!("openbutlerd: dispatch panicked: {join_error}");
+                host.logger().error(
+                    "connection.dispatch_panicked",
+                    serde_json::json!({"error": join_error.to_string()})
+                        .as_object()
+                        .cloned()
+                        .unwrap_or_default(),
+                );
                 dispatch::envelope_failure(&request_id, "The host could not answer that request.")
             }
             Err(_elapsed) => {
@@ -868,7 +959,14 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         };
         bytes.push(b'\n');
@@ -879,7 +977,14 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         }
         // A timed-out or panicked dispatch still owns the real state
@@ -894,7 +999,14 @@ where
                 return {
                     drop(dispatch_state);
                     drop(roster);
-                    drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                    drop_connection(
+                        outbound,
+                        writer_task,
+                        &mut reader,
+                        "connection ended",
+                        &host.logger(),
+                    )
+                    .await
                 };
             }
         }
@@ -902,7 +1014,14 @@ where
             return {
                 drop(dispatch_state);
                 drop(roster);
-                drop_connection(outbound, writer_task, &mut reader, "connection ended").await
+                drop_connection(
+                    outbound,
+                    writer_task,
+                    &mut reader,
+                    "connection ended",
+                    &host.logger(),
+                )
+                .await
             };
         }
         if outbound.tx.is_closed() {
@@ -916,7 +1035,14 @@ where
     }
     drop(dispatch_state);
     drop(roster);
-    drop_connection(outbound, writer_task, &mut reader, main_end_reason).await;
+    drop_connection(
+        outbound,
+        writer_task,
+        &mut reader,
+        main_end_reason,
+        &host.logger(),
+    )
+    .await;
 }
 
 /// Tears the write side down and waits for the writer to finish.
@@ -925,8 +1051,15 @@ async fn drop_connection<R: AsyncRead + Unpin>(
     mut writer_task: tokio::task::JoinHandle<()>,
     reader: &mut R,
     reason: &str,
+    logger: &crate::logging::Logger,
 ) {
-    eprintln!("openbutlerd: connection dropped ({reason})");
+    logger.error(
+        "connection.dropped",
+        serde_json::json!({"reason": reason})
+            .as_object()
+            .cloned()
+            .unwrap_or_default(),
+    );
     drop(outbound);
     if tokio::time::timeout(Duration::from_secs(1), &mut writer_task)
         .await
