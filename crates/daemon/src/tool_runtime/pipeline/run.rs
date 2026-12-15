@@ -186,7 +186,19 @@ fn resolve_backend(
                 ) {
                     Err(BackendFailure::OriginUnreachable)
                 } else {
-                    Ok(Box::new(RemoteExecutorBackend::new(handle)))
+                    Ok(Box::new(RemoteExecutorBackend::new(handle).with_sandbox(
+                        match context.policy.sandbox_mode {
+                            crate::settings::SandboxMode::ReadOnly => {
+                                openbutler_protocol::job::JobSandbox::ReadOnly
+                            }
+                            crate::settings::SandboxMode::DangerFullAccess => {
+                                openbutler_protocol::job::JobSandbox::Plain
+                            }
+                            crate::settings::SandboxMode::WorkspaceWrite => {
+                                openbutler_protocol::job::JobSandbox::Wrap
+                            }
+                        },
+                    )))
                 }
             }
             RouteDecision::Offline => Err(BackendFailure::OriginUnreachable),

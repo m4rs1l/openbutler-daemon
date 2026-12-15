@@ -240,6 +240,22 @@ pub(super) fn migrate(connection: &Connection, data_dir: &Path) -> Result<(), Le
     // with one; their firings then refuse with the naming sentence.
     ensure_column(connection, "openbutler_schedules", "provider_id", "TEXT")?;
     ensure_column(connection, "openbutler_schedules", "model_id", "TEXT")?;
+    // v21: the sandbox/approval policy axes. Sessions carry them as
+    // denormalized mirrors of the stamp inside `meta_json` (the
+    // truth); users carry the account seed axes, each nullable. The
+    // legacy `approval_mode` column stays for the read-time
+    // fallback. Existing rows read absent on every axis.
+    ensure_column(connection, "openbutler_sessions", "sandbox_mode", "TEXT")?;
+    ensure_column(connection, "openbutler_sessions", "approval_policy", "TEXT")?;
+    ensure_column(
+        connection,
+        "openbutler_sessions",
+        "approvals_reviewer",
+        "TEXT",
+    )?;
+    ensure_column(connection, "users", "sandbox_mode", "TEXT")?;
+    ensure_column(connection, "users", "approval_policy", "TEXT")?;
+    ensure_column(connection, "users", "approvals_reviewer", "TEXT")?;
     connection.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     Ok(())
 }

@@ -76,7 +76,7 @@ mod tests {
     use crate::tool_runtime::pipeline::GateReason;
 
     use super::gate;
-    use crate::settings::ApprovalMode;
+    use crate::settings::PolicyTriple;
     use crate::tool_runtime::pipeline::{
         GateDecision, ToolCallContext, ToolDefinition, ToolFuture,
     };
@@ -121,7 +121,7 @@ mod tests {
         ToolCallContext {
             input: json!({ "command": command }),
             timeout_seconds: 60,
-            approval_mode: ApprovalMode::AutoReview,
+            policy: PolicyTriple::AUTO_REVIEW,
             workspace_root: PathBuf::from("."),
             host: ExecutionHost::Client,
             scratch_root: PathBuf::from("."),

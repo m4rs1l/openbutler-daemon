@@ -16,7 +16,7 @@ use openbutler_daemon::executor::{
 };
 use openbutler_daemon::ledger::LedgerWriter;
 use openbutler_daemon::server;
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::execution::{ExecutionHost, ToolBackend};
 use openbutler_daemon::tool_runtime::pipeline::{
     ApprovalOutcome, GateDecision, ToolCallContext, ToolDefinition, assess_routed, run_tool_call,
@@ -63,7 +63,7 @@ fn context(dir: &Path, origin: &str, registry: Arc<OriginRegistry>) -> ToolCallC
     let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
     ToolCallContext::new(
         json!({ "command": "echo remote" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         workspace,
         ExecutionHost::Client,
         dir.join("scratch"),
@@ -861,7 +861,7 @@ fn remote_scope_reads_the_command_text_like_the_local_hook() {
         let workspace = std::path::PathBuf::from(format!("{}-workspace", dir.display()));
         let ctx = ToolCallContext::new(
             input,
-            ApprovalMode::Workspace,
+            PolicyTriple::WORKSPACE,
             workspace,
             ExecutionHost::Client,
             dir.join("scratch"),

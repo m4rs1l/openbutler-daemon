@@ -8,7 +8,7 @@ mod common;
 use std::path::{Path, PathBuf};
 
 use common::{canonical_root, pretty_session, session_id, temp_data_dir, write_session};
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::catalog::native_definition;
 use openbutler_daemon::tool_runtime::execution::ExecutionHost;
 use openbutler_daemon::tool_runtime::pipeline::{ToolCallContext, ToolDefinition};
@@ -18,7 +18,7 @@ use serde_json::{Value, json};
 fn context(root: &Path, input: Value) -> ToolCallContext {
     ToolCallContext::new(
         input,
-        ApprovalMode::FullAccess,
+        PolicyTriple::FULL_ACCESS,
         root.to_path_buf(),
         ExecutionHost::Client,
         root.join("scratch"),
@@ -35,7 +35,7 @@ fn context(root: &Path, input: Value) -> ToolCallContext {
 fn context_scoped(data: &Path, workspace: &Path, input: Value) -> ToolCallContext {
     ToolCallContext::new(
         input,
-        ApprovalMode::FullAccess,
+        PolicyTriple::FULL_ACCESS,
         workspace.to_path_buf(),
         ExecutionHost::Client,
         workspace.join("scratch"),

@@ -211,7 +211,10 @@ pub fn schema_sql() -> String {
             role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
             enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            sandbox_mode TEXT,
+            approval_policy TEXT,
+            approvals_reviewer TEXT
         );
         CREATE TABLE IF NOT EXISTS role_capabilities (
             role TEXT NOT NULL,
@@ -267,6 +270,9 @@ pub fn schema_sql() -> String {
             provider_id TEXT NOT NULL DEFAULT '',
             model_id TEXT NOT NULL DEFAULT '',
             has_user_message INTEGER NOT NULL DEFAULT 0 CHECK (has_user_message IN (0, 1)),
+            sandbox_mode TEXT,
+            approval_policy TEXT,
+            approvals_reviewer TEXT,
             created_at_ms INTEGER NOT NULL DEFAULT 0,
             updated_at_ms INTEGER NOT NULL DEFAULT 0,
             last_activity_at_ms INTEGER,

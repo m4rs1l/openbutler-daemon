@@ -353,42 +353,77 @@ impl UserStore {
         Ok((role, capabilities))
     }
 
-    /// The account's own approval-mode preference; `None` inherits the
-    /// host mode, which is also the ceiling the preference clamps
-    /// under at turn resolution. An unknown or empty account answers
-    /// `None`.
-    pub fn approval_preference(
-        &self,
-        user_id: &str,
-    ) -> Result<Option<crate::settings::ApprovalMode>, AuthError> {
+    /// The account's seed axes: each axis independently nullable —
+    /// an absent axis inherits the host seed at resolution. A row
+    /// written before the axes existed (only the legacy
+    /// `approval_mode` column speaking) maps through the same
+    /// legacy table the settings load uses, so its behaviour is
+    /// preserved exactly; once any axis column speaks, the legacy
+    /// column is superseded. An unknown or empty account answers
+    /// the empty seed.
+    pub fn policy_seed(&self, user_id: &str) -> Result<crate::settings::PolicySeed, AuthError> {
         if user_id.is_empty() {
-            return Ok(None);
+            return Ok(crate::settings::PolicySeed::default());
         }
         let connection = self.open()?;
-        let stored: Option<Option<String>> = connection
+        type StoredSeedRow = (
+            Option<String>,
+            Option<String>,
+            Option<String>,
+            Option<String>,
+        );
+        let stored: Option<StoredSeedRow> = connection
             .query_row(
-                "SELECT approval_mode FROM users WHERE id = ?1",
+                "SELECT sandbox_mode, approval_policy, approvals_reviewer, approval_mode
+                 FROM users WHERE id = ?1",
                 [user_id],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
             )
             .optional()
             .map_err(db_error)?;
-        Ok(stored
-            .flatten()
-            .and_then(|text| crate::settings::ApprovalMode::parse(&text)))
+        let Some((sandbox, policy, reviewer, legacy)) = stored else {
+            return Ok(crate::settings::PolicySeed::default());
+        };
+        let seed = crate::settings::PolicySeed {
+            sandbox_mode: sandbox.and_then(|text| crate::settings::SandboxMode::parse(&text)),
+            approval_policy: policy.and_then(|text| decode_approval_policy(&text)),
+            approvals_reviewer: reviewer
+                .and_then(|text| crate::settings::ApprovalsReviewer::parse(&text)),
+        };
+        if seed.is_empty()
+            && let Some(triple) =
+                legacy.and_then(|text| crate::settings::PolicyTriple::from_legacy(&text))
+        {
+            return Ok(crate::settings::PolicySeed {
+                sandbox_mode: Some(triple.sandbox_mode),
+                approval_policy: Some(triple.approval_policy),
+                approvals_reviewer: Some(triple.approvals_reviewer),
+            });
+        }
+        Ok(seed)
     }
 
-    /// Stores the account's preference; answers whether its row existed.
-    pub fn set_approval_preference(
+    /// Stores the account's seed axes (only the present ones);
+    /// answers whether its row existed.
+    pub fn set_policy_seed(
         &self,
         user_id: &str,
-        mode: crate::settings::ApprovalMode,
+        seed: crate::settings::PolicySeed,
     ) -> Result<bool, AuthError> {
         let connection = self.open()?;
+        let sandbox = seed.sandbox_mode.map(|mode| mode.as_str().to_owned());
+        let policy = seed.approval_policy.map(encode_approval_policy);
+        let reviewer = seed
+            .approvals_reviewer
+            .map(|reviewer| reviewer.as_str().to_owned());
         let updated = connection
             .execute(
-                "UPDATE users SET approval_mode = ?2 WHERE id = ?1",
-                params![user_id, mode.as_str()],
+                "UPDATE users SET
+                    sandbox_mode = COALESCE(?2, sandbox_mode),
+                    approval_policy = COALESCE(?3, approval_policy),
+                    approvals_reviewer = COALESCE(?4, approvals_reviewer)
+                 WHERE id = ?1",
+                params![user_id, sandbox, policy, reviewer],
             )
             .map_err(db_error)?;
         Ok(updated > 0)
@@ -649,6 +684,20 @@ fn verify_hash(password: &str, stored: &str) -> Result<bool, AuthError> {
     Ok(Argon2::default()
         .verify_password(password.as_bytes(), &parsed)
         .is_ok())
+}
+
+/// The stored `approval_policy` column is the protocol value as
+/// JSON (`"never"`, or the `granular` object) — the same bytes a
+/// session stamp's `meta_json` carries.
+fn encode_approval_policy(policy: crate::settings::ApprovalPolicy) -> String {
+    serde_json::to_string(&openbutler_protocol::runtime::ApprovalPolicy::from(policy))
+        .unwrap_or_else(|_| "\"on-request\"".to_owned())
+}
+
+fn decode_approval_policy(text: &str) -> Option<crate::settings::ApprovalPolicy> {
+    serde_json::from_str::<openbutler_protocol::runtime::ApprovalPolicy>(text)
+        .ok()
+        .map(crate::settings::ApprovalPolicy::from)
 }
 
 /// A database failure under an auth operation: the OS's own wording, like

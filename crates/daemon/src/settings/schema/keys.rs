@@ -1,12 +1,18 @@
 //! Moved from settings/schema.rs by the split (see dispatch-style refactor notes).
-/// Top-level keys a settings document may carry (22, insertion order).
-pub const KNOWN_KEYS: [&str; 22] = [
+/// Top-level keys a settings document may carry (25, insertion order).
+pub const KNOWN_KEYS: [&str; 25] = [
     "providers",
     "providerOrder",
     "reasoning",
     "showReasoning",
     "theme",
+    // Legacy single-axis mode: still parsed (mapped onto the three
+    // axes below, which win over it) so a file written by an older
+    // build loads; the next save drops it and writes the axes.
     "approvalMode",
+    "sandboxMode",
+    "approvalPolicy",
+    "approvalsReviewer",
     "autoReviewTimeoutSeconds",
     "autoReviewProvider",
     "autoReviewModel",

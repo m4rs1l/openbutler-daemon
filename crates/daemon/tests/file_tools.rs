@@ -7,7 +7,7 @@
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::execution::ExecutionHost;
 use openbutler_daemon::tool_runtime::pipeline::{
     GateDecision, GateReason, ToolCallContext, ToolDefinition, assess,
@@ -57,7 +57,7 @@ impl Fixture {
     fn context(&self, input: Value) -> ToolCallContext {
         ToolCallContext::new(
             input,
-            ApprovalMode::FullAccess,
+            PolicyTriple::FULL_ACCESS,
             self.root.clone(),
             ExecutionHost::Client,
             self.data.clone(),
@@ -68,9 +68,9 @@ impl Fixture {
         .unwrap()
     }
 
-    fn context_with(&self, input: Value, mode: ApprovalMode) -> ToolCallContext {
+    fn context_with(&self, input: Value, mode: PolicyTriple) -> ToolCallContext {
         let mut context = self.context(input);
-        context.approval_mode = mode;
+        context.policy = mode;
         context
     }
 }
@@ -404,7 +404,7 @@ async fn the_scope_gate_asks_for_a_path_outside_the_workspace() {
     assert_eq!(
         assess(
             &tool,
-            &fixture.context_with(json!({ "path": outside }), ApprovalMode::Workspace)
+            &fixture.context_with(json!({ "path": outside }), PolicyTriple::WORKSPACE)
         ),
         GateDecision::NeedsApproval {
             gate_reason: GateReason::OutsideWorkspace
@@ -413,7 +413,7 @@ async fn the_scope_gate_asks_for_a_path_outside_the_workspace() {
     assert_eq!(
         assess(
             &tool,
-            &fixture.context_with(json!({ "path": "inside.txt" }), ApprovalMode::AutoReview)
+            &fixture.context_with(json!({ "path": "inside.txt" }), PolicyTriple::AUTO_REVIEW)
         ),
         GateDecision::AutoApproved
     );
@@ -423,7 +423,7 @@ async fn the_scope_gate_asks_for_a_path_outside_the_workspace() {
             &writer,
             &fixture.context_with(
                 json!({ "path": "inside.txt", "content": "y" }),
-                ApprovalMode::AutoReview
+                PolicyTriple::AUTO_REVIEW
             )
         ),
         GateDecision::NeedsApproval {
@@ -612,7 +612,7 @@ async fn a_hardlink_into_state_is_refused_by_identity_not_by_name() {
     std::fs::hard_link(fixture.data.join("keys.json"), fixture.path("innocent.txt")).unwrap();
 
     let read_tool = create_read_tool(&fixture.root);
-    let context = fixture.context_with(json!({ "path": "innocent.txt" }), ApprovalMode::Workspace);
+    let context = fixture.context_with(json!({ "path": "innocent.txt" }), PolicyTriple::WORKSPACE);
     let decision = assess(&read_tool, &context);
     assert_eq!(
         decision,
@@ -632,7 +632,7 @@ async fn a_hardlink_into_state_is_refused_by_identity_not_by_name() {
         &grep_tool,
         &fixture.context_with(
             json!({ "pattern": "STATESECRET", "path": "." }),
-            ApprovalMode::Workspace,
+            PolicyTriple::WORKSPACE,
         ),
     )
     .await;

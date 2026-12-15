@@ -29,7 +29,9 @@ mod secrets;
 mod store;
 
 pub use custodian::parse_custodian_settings;
-pub use enums::{ApprovalMode, Theme};
+pub use enums::{
+    ApprovalPolicy, ApprovalsReviewer, GranularPolicy, PolicySeed, PolicyTriple, SandboxMode, Theme,
+};
 pub use mcp::{McpOAuthSettings, McpServerState, parse_mcp_server_state};
 pub use provider::{ProviderModelSpec, ProviderState, parse_provider_state};
 pub use roles::{CustodianSettings, RoleBinding, WorkerCaps, parse_roles};
@@ -207,23 +209,57 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
             });
         }
     }
+    // Legacy `approvalMode` first: it maps onto the three axes
+    // (behaviour preserved, danger never inherited), and the new
+    // axis keys below win over it axis by axis.
     if let Some(value) = doc.get("approvalMode") {
         let Some(text) = value.as_str() else {
             return Err(SettingsError(
-                "approvalMode must be workspace, auto-review, or full-access".to_owned(),
+                "approvalMode must be workspace, ask, auto-review, or full-access".to_owned(),
             ));
         };
-        settings.approval_mode = match text {
-            "ask" => ApprovalMode::Workspace,
-            "workspace" => ApprovalMode::Workspace,
-            "auto-review" => ApprovalMode::AutoReview,
-            "full-access" => ApprovalMode::FullAccess,
-            _ => {
-                return Err(SettingsError(
-                    "approvalMode must be workspace, auto-review, or full-access".to_owned(),
-                ));
-            }
+        let Some(triple) = PolicyTriple::from_legacy(text) else {
+            return Err(SettingsError(
+                "approvalMode must be workspace, ask, auto-review, or full-access".to_owned(),
+            ));
         };
+        settings.sandbox_mode = triple.sandbox_mode;
+        settings.approval_policy = triple.approval_policy;
+        settings.approvals_reviewer = triple.approvals_reviewer;
+    }
+    if let Some(value) = doc.get("sandboxMode") {
+        let Some(text) = value.as_str() else {
+            return Err(SettingsError(
+                "sandboxMode must be read-only, workspace-write, or danger-full-access".to_owned(),
+            ));
+        };
+        let Some(mode) = SandboxMode::parse(text) else {
+            return Err(SettingsError(
+                "sandboxMode must be read-only, workspace-write, or danger-full-access".to_owned(),
+            ));
+        };
+        settings.sandbox_mode = mode;
+    }
+    if let Some(value) = doc.get("approvalPolicy") {
+        let Some(policy) = parse_approval_policy(value) else {
+            return Err(SettingsError(
+                "approvalPolicy must be on-request, never, or granular".to_owned(),
+            ));
+        };
+        settings.approval_policy = policy;
+    }
+    if let Some(value) = doc.get("approvalsReviewer") {
+        let Some(text) = value.as_str() else {
+            return Err(SettingsError(
+                "approvalsReviewer must be user or auto-review".to_owned(),
+            ));
+        };
+        let Some(reviewer) = ApprovalsReviewer::parse(text) else {
+            return Err(SettingsError(
+                "approvalsReviewer must be user or auto-review".to_owned(),
+            ));
+        };
+        settings.approvals_reviewer = reviewer;
     }
     if let Some(value) = doc.get("autoReviewTimeoutSeconds") {
         settings.auto_review_timeout_seconds =
@@ -318,4 +354,37 @@ pub fn parse_store(doc: &Map<String, Value>) -> Result<SettingsStore, SettingsEr
     }
 
     Ok(settings)
+}
+
+/// The `approvalPolicy` value: a unit spelling (`on-request` /
+/// `never`), or the granular object — one `granular` key whose
+/// categories are the closed five, each a boolean and each present.
+fn parse_approval_policy(value: &Value) -> Option<ApprovalPolicy> {
+    if let Some(text) = value.as_str() {
+        return ApprovalPolicy::parse(text);
+    }
+    let record = as_record(value)?;
+    if record.len() != 1 {
+        return None;
+    }
+    let categories = as_record(record.get("granular")?)?;
+    let category = |name: &str| categories.get(name).and_then(Value::as_bool);
+    let granular = GranularPolicy {
+        sandbox_approval: category("sandboxApproval")?,
+        rules: category("rules")?,
+        mcp: category("mcp")?,
+        request_permissions: category("requestPermissions")?,
+        skill_scripts: category("skillScripts")?,
+    };
+    let closed = categories.len() == 5
+        && [
+            "sandboxApproval",
+            "rules",
+            "mcp",
+            "requestPermissions",
+            "skillScripts",
+        ]
+        .iter()
+        .all(|name| categories.contains_key(*name));
+    closed.then_some(ApprovalPolicy::Granular(granular))
 }

@@ -14,7 +14,7 @@ mod common;
 
 use common::temp_data_dir;
 use openbutler_daemon::ledger::LedgerWriter;
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::catalog::{create_shell_tool, sidecar_tool};
 use openbutler_daemon::tool_runtime::execution::{ExecutionHost, host_property};
 use openbutler_daemon::tool_runtime::pipeline::{
@@ -27,10 +27,8 @@ use openbutler_daemon::tool_runtime::workspace_scope::WorkspaceScope;
 use serde_json::json;
 use std::path::Path;
 
-/// A definition whose scope hook panics: in full-access mode the source never
-/// computes scope at all (registry.ts L312), so reaching it is the test.
-fn unreachable_scope(_context: &ToolCallContext) -> WorkspaceScope {
-    panic!("scope must not be computed in full-access mode");
+fn state_scope(_context: &ToolCallContext) -> WorkspaceScope {
+    WorkspaceScope::State
 }
 
 fn workspace_scope(_context: &ToolCallContext) -> WorkspaceScope {
@@ -68,6 +66,14 @@ fn echo_tool() -> ToolDefinition {
     }
 }
 
+/// A writer stand-in: effect `modify`, in-workspace scope.
+fn write_tool() -> ToolDefinition {
+    let mut definition = echo_tool();
+    definition.name = "write".into();
+    definition.effect_json = r#"{"change":"modify","data":"sensitive","network":"none","reversible":"compensating","outbound":"none"}"#;
+    definition
+}
+
 /// The non-zero exit path behind the future interface.
 fn exit_seven(_context: &ToolCallContext) -> ToolFuture {
     Box::pin(async { json!({ "status": "completed", "exitCode": 7, "stdout": "", "stderr": "" }) })
@@ -92,7 +98,7 @@ fn big_result(_context: &ToolCallContext) -> ToolFuture {
 /// only inside a real boundary, so the shared fixture pins the
 /// bounded arm on the context. Tests for the unbounded arm override
 /// it with `with_native_boundary(false)`.
-fn context(workspace: &Path, mode: ApprovalMode) -> ToolCallContext {
+fn context(workspace: &Path, mode: PolicyTriple) -> ToolCallContext {
     ToolCallContext::new(
         json!({ "command": "echo hello" }),
         mode,
@@ -132,7 +138,7 @@ fn counting_tool() -> ToolDefinition {
 async fn a_container_host_without_a_backend_refuses_before_running() {
     let dir = temp_data_dir("pipeline-container");
     let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
-    let mut ctx = context(&dir, ApprovalMode::FullAccess);
+    let mut ctx = context(&dir, PolicyTriple::FULL_ACCESS);
     ctx.host = openbutler_daemon::tool_runtime::execution::ExecutionHost::Container;
     CONTAINER_SIDE_EFFECT.store(false, std::sync::atomic::Ordering::SeqCst);
 
@@ -178,75 +184,311 @@ fn transitions(data_dir: &Path, request_id: &str) -> Vec<String> {
 // --- gate --------------------------------------------------------------------
 
 #[test]
-fn gate_decisions_follow_the_source_rules() {
-    let dir = temp_data_dir("pipeline-gate");
+fn gate_decisions_follow_the_policy_matrix() {
+    use openbutler_daemon::settings::{
+        ApprovalPolicy, ApprovalsReviewer, GranularPolicy, PolicyTriple, SandboxMode,
+    };
 
-    // Full-access: everything runs, and scope is never consulted (L312).
-    let full = context(&dir, ApprovalMode::FullAccess);
-    let full_tool = ToolDefinition {
-        scope: unreachable_scope,
+    let dir = temp_data_dir("pipeline-gate");
+    let triple = |sandbox_mode, approval_policy, approvals_reviewer| PolicyTriple {
+        sandbox_mode,
+        approval_policy,
+        approvals_reviewer,
+    };
+    let on_request_user = PolicyTriple::WORKSPACE;
+    let on_request_auto = PolicyTriple::AUTO_REVIEW;
+    let never_user = PolicyTriple::FULL_ACCESS;
+    let danger_never = triple(
+        SandboxMode::DangerFullAccess,
+        ApprovalPolicy::Never,
+        ApprovalsReviewer::User,
+    );
+
+    // Scope is computed first, always: even danger + never refuses
+    // the state set outright — no prompt, no run.
+    let state_tool = ToolDefinition {
+        scope: state_scope,
         ..echo_tool()
     };
-    assert!(matches!(
-        assess(&full_tool, &full),
-        GateDecision::AutoApproved
-    ));
-
-    // Workspace auto-approves an in-workspace scope (L341).
-    let ctx = context(&dir, ApprovalMode::Workspace);
-    assert!(matches!(
-        assess(&echo_tool(), &ctx),
-        GateDecision::AutoApproved
-    ));
-
-    // Auto-review adds the prover (`auto_review/policy.rs`): a proven reader
-    // runs unattended, anything else asks the owner. `echo` is not on the
-    // read-only list, so the stand-in escalates...
-    let ctx = context(&dir, ApprovalMode::AutoReview);
-    assert!(matches!(
-        assess(&echo_tool(), &ctx),
-        GateDecision::NeedsApproval {
-            gate_reason: GateReason::ManualReview
-        }
-    ));
-    // ...while a bare reader inside the workspace does not.
-    let mut reader = context(&dir, ApprovalMode::AutoReview);
-    reader.input = json!({ "command": "ls -la" });
-    assert!(matches!(
-        assess(&echo_tool(), &reader),
-        GateDecision::AutoApproved
-    ));
-
-    // Outside scope: gateReason is scope-first, mode-agnostic (L349).
-    for mode in [ApprovalMode::Workspace, ApprovalMode::AutoReview] {
+    for mode in [on_request_user, never_user, danger_never] {
         let ctx = context(&dir, mode);
-        let tool = ToolDefinition {
-            scope: outside_scope,
-            ..echo_tool()
-        };
-        assert!(
-            matches!(
-                assess(&tool, &ctx),
-                GateDecision::NeedsApproval {
-                    gate_reason: GateReason::OutsideWorkspace
-                }
-            ),
-            "{mode:?}"
-        );
-        let tool = ToolDefinition {
-            scope: unknown_scope,
-            ..echo_tool()
-        };
-        assert!(
-            matches!(
-                assess(&tool, &ctx),
-                GateDecision::NeedsApproval {
-                    gate_reason: GateReason::UnknownScope
-                }
-            ),
-            "{mode:?}"
+        assert_eq!(
+            assess(&state_tool, &ctx),
+            GateDecision::Refused {
+                message: "The application's own data is closed to tools.".to_owned()
+            },
+            "{mode:?} vs the state set"
         );
     }
+
+    // Never auto-approves inside its boundary in every scope (the
+    // read-only layer below is the only gate above it).
+    for mode in [never_user, danger_never] {
+        for scope_fn in [
+            workspace_scope as fn(&ToolCallContext) -> WorkspaceScope,
+            outside_scope,
+            unknown_scope,
+        ] {
+            let tool = ToolDefinition {
+                scope: scope_fn,
+                ..echo_tool()
+            };
+            assert_eq!(
+                assess(&tool, &context(&dir, mode)),
+                GateDecision::AutoApproved,
+                "{mode:?} never asks"
+            );
+        }
+    }
+
+    // On-request + user: in-workspace (bounded) runs, outside and
+    // unknown ask with their scope reasons.
+    assert_eq!(
+        assess(&echo_tool(), &context(&dir, on_request_user)),
+        GateDecision::AutoApproved
+    );
+    for (scope_fn, reason) in [
+        (
+            outside_scope as fn(&ToolCallContext) -> WorkspaceScope,
+            GateReason::OutsideWorkspace,
+        ),
+        (
+            unknown_scope as fn(&ToolCallContext) -> WorkspaceScope,
+            GateReason::UnknownScope,
+        ),
+    ] {
+        let tool = ToolDefinition {
+            scope: scope_fn,
+            ..echo_tool()
+        };
+        assert_eq!(
+            assess(&tool, &context(&dir, on_request_user)),
+            GateDecision::NeedsApproval {
+                gate_reason: reason
+            }
+        );
+    }
+
+    // On-request + auto-review: the prover routes the same scope
+    // answer — a proven reader runs, anything else surfaces as
+    // ManualReview, outside/unknown keep their reasons.
+    assert_eq!(
+        assess(&echo_tool(), &context(&dir, on_request_auto)),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::ManualReview
+        },
+        "echo is not a proven reader"
+    );
+    let mut reader = context(&dir, on_request_auto);
+    reader.input = json!({ "command": "ls -la" });
+    assert_eq!(assess(&echo_tool(), &reader), GateDecision::AutoApproved);
+    let outside_tool = ToolDefinition {
+        scope: outside_scope,
+        ..echo_tool()
+    };
+    assert_eq!(
+        assess(&outside_tool, &context(&dir, on_request_auto)),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::OutsideWorkspace
+        }
+    );
+
+    // Granular: same scope answer, mapped per category. With
+    // sandbox_approval off, outside calls and the unbounded-shell
+    // exception auto-reject with the pinned sentence; in-workspace
+    // bounded calls still run.
+    let granular_off = triple(
+        SandboxMode::WorkspaceWrite,
+        ApprovalPolicy::Granular(GranularPolicy {
+            sandbox_approval: false,
+            ..GranularPolicy::default()
+        }),
+        ApprovalsReviewer::User,
+    );
+    assert_eq!(
+        assess(&outside_tool, &context(&dir, granular_off)),
+        GateDecision::Refused {
+            message: "Refused by this session's approval policy: sandbox approvals are off."
+                .to_owned()
+        }
+    );
+    assert_eq!(
+        assess(&echo_tool(), &context(&dir, granular_off)),
+        GateDecision::AutoApproved,
+        "bounded in-workspace work is not a sandbox approval"
+    );
+    let unbounded = context(&dir, granular_off).with_native_boundary(false);
+    assert_eq!(
+        assess(&echo_tool(), &unbounded),
+        GateDecision::Refused {
+            message: "Refused by this session's approval policy: sandbox approvals are off."
+                .to_owned()
+        },
+        "the unbounded-shell exception is a sandbox approval too"
+    );
+    // With the category on, the prompt surfaces as before.
+    let granular_on = triple(
+        SandboxMode::WorkspaceWrite,
+        ApprovalPolicy::Granular(GranularPolicy::default()),
+        ApprovalsReviewer::User,
+    );
+    assert_eq!(
+        assess(&outside_tool, &context(&dir, granular_on)),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::OutsideWorkspace
+        }
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The read-only layer: write/edit tools (effect `modify`) refuse,
+/// shell runs only proven readers, and readers keep the scope
+/// answer — under every approval policy, `never` included.
+#[test]
+fn read_only_refuses_writers_and_unproven_shells() {
+    use openbutler_daemon::settings::{
+        ApprovalPolicy, ApprovalsReviewer, PolicyTriple, SandboxMode,
+    };
+
+    let dir = temp_data_dir("pipeline-readonly");
+    let read_only_never = PolicyTriple {
+        sandbox_mode: SandboxMode::ReadOnly,
+        approval_policy: ApprovalPolicy::Never,
+        approvals_reviewer: ApprovalsReviewer::User,
+    };
+    let refused = GateDecision::Refused {
+        message: "This session runs read-only: this call would change files and is refused."
+            .to_owned(),
+    };
+
+    // A writer refuses even under never.
+    assert_eq!(
+        assess(&write_tool(), &context(&dir, read_only_never)),
+        refused
+    );
+    // An unproven shell refuses; a proven reader runs (never, in scope).
+    let mut writer_shell = context(&dir, read_only_never);
+    writer_shell.input = json!({ "command": "rm -rf build" });
+    assert_eq!(assess(&echo_tool(), &writer_shell), refused);
+    let mut reader_shell = context(&dir, read_only_never);
+    reader_shell.input = json!({ "command": "cat Cargo.toml" });
+    assert_eq!(
+        assess(&echo_tool(), &reader_shell),
+        GateDecision::AutoApproved
+    );
+    // A reader tool keeps its scope answer under read-only +
+    // on-request: outside still asks.
+    let read_only_on_request = PolicyTriple {
+        sandbox_mode: SandboxMode::ReadOnly,
+        approval_policy: ApprovalPolicy::OnRequest,
+        approvals_reviewer: ApprovalsReviewer::User,
+    };
+    let mut outside_read = write_tool();
+    outside_read.name = "read".into();
+    outside_read.effect_json = r#"{"change":"none","data":"sensitive","network":"none","reversible":"full","outbound":"model"}"#;
+    outside_read.scope = outside_scope;
+    assert_eq!(
+        assess(&outside_read, &context(&dir, read_only_on_request)),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::OutsideWorkspace
+        }
+    );
+
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// MCP calls under the category switches: unknown-effect MCP is
+/// refused by the read-only layer and by granular `mcp=false`, and
+/// surfaces the unknown-scope prompt when the category is on.
+#[tokio::test]
+async fn mcp_categories_gate_unknown_effect_calls() {
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    use openbutler_daemon::settings::{
+        ApprovalPolicy, ApprovalsReviewer, GranularPolicy, PolicyTriple, SandboxMode,
+    };
+    use openbutler_daemon::sidecar::{DoorConfig, SidecarDoor};
+    use openbutler_daemon::tool_runtime::pipeline::McpCallContext;
+
+    let dir = temp_data_dir("pipeline-mcp-gate");
+    let script = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("sidecar")
+        .join("src")
+        .join("entry.mjs");
+    let (door, _ready) = SidecarDoor::spawn(
+        DoorConfig {
+            node_program: Path::new("node").to_path_buf(),
+            node_args: Vec::new(),
+            script,
+            mode: String::new(),
+            providers: Some(vec!["openai-compatible".to_owned()]),
+            log_file: None,
+            env: Vec::new(),
+            spawn_timeout: Duration::from_secs(15),
+            idle_kill: Duration::from_secs(3600),
+            queue_max_wait: Duration::from_millis(2500),
+            first_event_timeout: Duration::from_secs(900),
+            inter_event_timeout: Duration::from_secs(900),
+            concurrency: 4,
+            line_cap: 64 * 1024,
+        },
+        openbutler_daemon::logging::Logger::discarded(),
+    )
+    .await
+    .expect("door boots");
+    let mcp = Arc::new(McpCallContext {
+        door,
+        account_key: "acct".into(),
+        servers: Arc::new(Vec::new()),
+        server_id: "srv".into(),
+        tool_name: "thing".into(),
+    });
+    let mut tool = echo_tool();
+    tool.name = "srv__thing".into();
+    tool.scope = unknown_scope;
+
+    // Read-only refuses the unknown effect outright.
+    let read_only = PolicyTriple {
+        sandbox_mode: SandboxMode::ReadOnly,
+        approval_policy: ApprovalPolicy::OnRequest,
+        approvals_reviewer: ApprovalsReviewer::User,
+    };
+    let ctx = context(&dir, read_only).with_mcp(Arc::clone(&mcp));
+    assert_eq!(
+        assess(&tool, &ctx),
+        GateDecision::Refused {
+            message: "This session runs read-only: this call would change files and is refused."
+                .to_owned()
+        }
+    );
+
+    // Granular mcp=false auto-rejects; mcp=true surfaces the prompt.
+    let granular = |mcp_on: bool| PolicyTriple {
+        sandbox_mode: SandboxMode::WorkspaceWrite,
+        approval_policy: ApprovalPolicy::Granular(GranularPolicy {
+            mcp: mcp_on,
+            ..GranularPolicy::default()
+        }),
+        approvals_reviewer: ApprovalsReviewer::User,
+    };
+    let ctx = context(&dir, granular(false)).with_mcp(Arc::clone(&mcp));
+    assert_eq!(
+        assess(&tool, &ctx),
+        GateDecision::Refused {
+            message: "Refused by this session's approval policy: MCP approvals are off.".to_owned()
+        }
+    );
+    let ctx = context(&dir, granular(true)).with_mcp(mcp);
+    assert_eq!(
+        assess(&tool, &ctx),
+        GateDecision::NeedsApproval {
+            gate_reason: GateReason::UnknownScope
+        }
+    );
 
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -261,7 +503,7 @@ fn an_unbounded_shell_asks_in_either_scoped_mode() {
     let dir = temp_data_dir("pipeline-unbounded");
 
     // Workspace mode, no boundary: asks.
-    let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
+    let ctx = context(&dir, PolicyTriple::WORKSPACE).with_native_boundary(false);
     assert_eq!(
         assess(&echo_tool(), &ctx),
         GateDecision::NeedsApproval {
@@ -270,7 +512,7 @@ fn an_unbounded_shell_asks_in_either_scoped_mode() {
     );
 
     // Auto-review mode, proven reader, no boundary: still asks.
-    let mut reader = context(&dir, ApprovalMode::AutoReview).with_native_boundary(false);
+    let mut reader = context(&dir, PolicyTriple::AUTO_REVIEW).with_native_boundary(false);
     reader.input = json!({ "command": "ls -la" });
     assert_eq!(
         assess(&echo_tool(), &reader),
@@ -281,18 +523,18 @@ fn an_unbounded_shell_asks_in_either_scoped_mode() {
 
     // The container backend is bounded by construction: no native
     // boundary needed.
-    let mut container = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
+    let mut container = context(&dir, PolicyTriple::WORKSPACE).with_native_boundary(false);
     container.host = ExecutionHost::Container;
     assert_eq!(assess(&echo_tool(), &container), GateDecision::AutoApproved);
 
     // Other tools keep the scope-only answer without a boundary.
     let mut other = echo_tool();
     other.name = "read".into();
-    let ctx = context(&dir, ApprovalMode::Workspace).with_native_boundary(false);
+    let ctx = context(&dir, PolicyTriple::WORKSPACE).with_native_boundary(false);
     assert_eq!(assess(&other, &ctx), GateDecision::AutoApproved);
 
     // Full-access is the owner's explicit opt-out: unchanged.
-    let ctx = context(&dir, ApprovalMode::FullAccess).with_native_boundary(false);
+    let ctx = context(&dir, PolicyTriple::FULL_ACCESS).with_native_boundary(false);
     assert_eq!(assess(&echo_tool(), &ctx), GateDecision::AutoApproved);
 
     let _ = std::fs::remove_dir_all(&dir);
@@ -308,7 +550,7 @@ async fn a_local_route_without_provenance_is_unreachable() {
     use openbutler_daemon::tool_runtime::pipeline::assess_routed;
 
     let dir = temp_data_dir("pipeline-locality");
-    let mut ctx = context(&dir, ApprovalMode::Workspace)
+    let mut ctx = context(&dir, PolicyTriple::WORKSPACE)
         .with_origin("machine-daemon-x")
         .with_local_ok(false);
 
@@ -407,7 +649,7 @@ fn denial_results_are_the_source_sentences() {
 async fn the_ledger_records_the_full_sequence() {
     let dir = temp_data_dir("pipeline-seq");
     let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
-    let ctx = context(&dir, ApprovalMode::Workspace);
+    let ctx = context(&dir, PolicyTriple::WORKSPACE);
 
     // Auto-approved run: proposed → approved → started → completed (L303, L417).
     let outcome = run_tool_call(
@@ -521,7 +763,7 @@ fn the_timeout_field_is_host_owned_and_stripped() {
     // (timeout.ts L1: "control metadata never becomes tool/server arguments").
     let ctx = ToolCallContext::new(
         json!({ "command": "echo", "_timeoutSeconds": 120 }),
-        ApprovalMode::FullAccess,
+        PolicyTriple::FULL_ACCESS,
         dir.clone(),
         ExecutionHost::Client,
         dir.join("scratch"),
@@ -537,14 +779,14 @@ fn the_timeout_field_is_host_owned_and_stripped() {
     );
 
     // Absent: the default of 60 (timeout.ts L7).
-    let ctx = context(&dir, ApprovalMode::FullAccess);
+    let ctx = context(&dir, PolicyTriple::FULL_ACCESS);
     assert_eq!(ctx.timeout_seconds, DEFAULT_TOOL_TIMEOUT_SECONDS);
 
     // Invalid values fail closed with the source sentence (timeout.ts L15).
     for bad in [json!(0), json!(501), json!(1.5), json!("30"), json!(true)] {
         let error = ToolCallContext::new(
             json!({ "command": "echo", "_timeoutSeconds": bad }),
-            ApprovalMode::FullAccess,
+            PolicyTriple::FULL_ACCESS,
             dir.clone(),
             ExecutionHost::Client,
             dir.join("scratch"),
@@ -638,7 +880,7 @@ fn the_wire_shape_matches_the_registry_s_denotation() {
 async fn results_over_the_inline_budget_spill_to_disk() {
     let dir = temp_data_dir("pipeline-spill");
     let mut ledger = LedgerWriter::open(&dir).expect("writer opens");
-    let ctx = context(&dir, ApprovalMode::FullAccess);
+    let ctx = context(&dir, PolicyTriple::FULL_ACCESS);
 
     let serialized_chars =
         json!({ "status": "completed", "exitCode": 0, "text": "x".repeat(16_001), "stdout": "" })
@@ -698,7 +940,7 @@ fn the_host_defaults_to_the_workspace_host() {
     let dir = temp_data_dir("host-default");
     let ctx = ToolCallContext::new(
         json!({ "command": "echo hi" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Container,
         dir.join("scratch"),
@@ -716,7 +958,7 @@ fn container_may_override_from_a_client_workspace() {
     let dir = temp_data_dir("host-override");
     let ctx = ToolCallContext::new(
         json!({ "command": "echo hi", "host": "container" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Client,
         dir.join("scratch"),
@@ -738,7 +980,7 @@ fn client_cannot_override_a_container_workspace() {
     let dir = temp_data_dir("host-escape");
     let result = ToolCallContext::new(
         json!({ "command": "echo hi", "host": "client" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Container,
         dir.join("scratch"),
@@ -762,7 +1004,7 @@ fn an_unknown_host_value_fails_closed() {
     let dir = temp_data_dir("host-unknown");
     let result = ToolCallContext::new(
         json!({ "command": "echo hi", "host": "vm" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Client,
         dir.join("scratch"),
@@ -836,7 +1078,7 @@ fn a_state_path_is_refused_not_approved() {
 
     // Workspace mode: a refusal, never an approval prompt - the state
     // set is not approvable.
-    let ctx = context(&workspace, ApprovalMode::Workspace);
+    let ctx = context(&workspace, PolicyTriple::WORKSPACE);
     match assess(&tool, &ctx) {
         openbutler_daemon::tool_runtime::pipeline::GateDecision::Refused { message } => {
             assert_eq!(
@@ -850,7 +1092,7 @@ fn a_state_path_is_refused_not_approved() {
 
     // Auto-review mode refuses the same way: no policy judgement runs
     // on a path the application owns.
-    let ctx = context(&workspace, ApprovalMode::AutoReview);
+    let ctx = context(&workspace, PolicyTriple::AUTO_REVIEW);
     match assess(&tool, &ctx) {
         openbutler_daemon::tool_runtime::pipeline::GateDecision::Refused { .. } => {}
         _ => panic!("auto-review must refuse state too"),

@@ -3,23 +3,29 @@
 use openbutler_protocol::session::ExecutionHost;
 
 use super::{GateDecision, GateReason, ToolCallContext, ToolDefinition};
-use crate::settings::ApprovalMode;
+use crate::settings::{ApprovalPolicy, ApprovalsReviewer, SandboxMode};
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
-/// The gate. `full-access` runs everything without consulting scope at all
-/// (the source computed scope only for workspace/auto-review, L312);
-/// `workspace` auto-approves exactly the in-workspace calls (L341) and asks for
-/// the rest — with one bound exception: `shell` auto-approves only
-/// where a real boundary confines the spawn (see `assess_scoped`);
-/// `auto-review` adds the prover in `crate::auto_review` on top of the
-/// same scope answer, so it can only ever be stricter than `workspace`.
+/// The read-only layer's refusal: one pinned sentence for every
+/// write-capable call a read-only session attempts.
+const READ_ONLY_REFUSAL: &str =
+    "This session runs read-only: this call would change files and is refused.";
+/// The granular `sandbox_approval=false` refusal for scope
+/// escalations the policy will not surface.
+const GRANULAR_SANDBOX_REFUSAL: &str =
+    "Refused by this session's approval policy: sandbox approvals are off.";
+/// The granular `mcp=false` refusal for MCP calls.
+const GRANULAR_MCP_REFUSAL: &str =
+    "Refused by this session's approval policy: MCP approvals are off.";
+
+/// The gate. Scope is computed first, always: the state set refuses
+/// in every policy combination (danger + never included). Then the
+/// read-only layer, then the approval policy over the scope answer:
+/// `never` runs inside its boundary, `on-request` asks (through the
+/// reviewer axis), and `granular` surfaces or auto-rejects per
+/// category. The sandbox axis carries the unbounded-shell exception
+/// and the read-only layer; it never widens a hard refusal.
 pub fn assess(definition: &ToolDefinition, context: &ToolCallContext) -> GateDecision {
-    // Full-access never consults scope — the hook must not run for it
-    // (the source computes scope only for workspace/auto-review), so
-    // the scope answer is built lazily, on the paths that need it.
-    if context.approval_mode == ApprovalMode::FullAccess {
-        return GateDecision::AutoApproved;
-    }
     assess_scoped(definition, context, (definition.scope)(context))
 }
 
@@ -41,39 +47,166 @@ pub(super) fn assess_scoped_inner(
     local_execution: bool,
     remote_bounded: Option<bool>,
 ) -> GateDecision {
+    // Hard refusal first, in every combination: the state set is
+    // never approvable and never a policy category.
+    if scope == WorkspaceScope::State {
+        return GateDecision::Refused {
+            message: crate::self_protected::REFUSAL.to_owned(),
+        };
+    }
+    // The read-only layer: write-capable calls refuse before any
+    // approval routing, whatever the approval policy says.
+    if let Some(refusal) = read_only_refusal(definition, context) {
+        return refusal;
+    }
+    // Command-rule evaluation point (Task 4): prefix rules slot in
+    // here, before the scope answer; until they land, no rule
+    // matches and the layer is a no-op.
+    match evaluate_rules(definition, context) {
+        RulesDecision::NoMatch => {}
+    }
     // `shell` is the one tool whose effect text alone cannot
     // prove: shell grammar and interpreter code can reach past any
     // literal path the classifier saw. Its in-workspace auto-approval
     // therefore stands only where a real boundary confines the spawn
     // (a native layer on this host, or the container backend); without
-    // one the owner decides, in either scoped mode. Full-access is the
-    // owner's explicit opt-out and keeps its meaning. A routed call
-    // spawns on its origin machine, whose boundary is the origin's own
-    // fact — the daemon's marker describes this host only, so the
-    // requirement applies to local execution (`local_execution`).
-    // A routed call carries the origin's own declared boundary
-    // (`remote_bounded`): an origin that declared no boundary is
-    // unbounded exactly like a local host without one.
+    // one the owner decides. The exception applies only under
+    // `workspace-write`: under `danger-full-access` the user chose
+    // no boundary, and under `read-only` the layer above refused.
+    // A routed call spawns on its origin machine, whose boundary is
+    // the origin's own fact — the daemon's marker describes this host
+    // only, so the requirement applies to local execution
+    // (`local_execution`). A routed call carries the origin's own
+    // declared boundary (`remote_bounded`): an origin that declared
+    // no boundary is unbounded exactly like a local host without one.
     let unbounded = match remote_bounded {
         Some(bounded) => !bounded,
         None => local_execution && !execution_is_bounded(context),
     };
-    if unbounded
+    let unbounded_shell = context.policy.sandbox_mode == SandboxMode::WorkspaceWrite
+        && unbounded
         && scope == WorkspaceScope::Workspace
-        && definition.name == "shell"
-        && context.approval_mode != ApprovalMode::FullAccess
-    {
+        && definition.name == "shell";
+    match context.policy.approval_policy {
+        ApprovalPolicy::Never => GateDecision::AutoApproved,
+        ApprovalPolicy::OnRequest => scoped_answer(
+            definition,
+            context,
+            scope,
+            local_execution,
+            remote_bounded,
+            unbounded_shell,
+        ),
+        ApprovalPolicy::Granular(granular) => {
+            if !granular.mcp && context.mcp.is_some() {
+                return GateDecision::Refused {
+                    message: GRANULAR_MCP_REFUSAL.to_owned(),
+                };
+            }
+            let answer = scoped_answer(
+                definition,
+                context,
+                scope,
+                local_execution,
+                remote_bounded,
+                unbounded_shell,
+            );
+            // `sandbox_approval=false` auto-rejects the scope
+            // escalations it names — outside-workspace calls and the
+            // unbounded-shell exception — with no prompt and no run.
+            if !granular.sandbox_approval
+                && matches!(answer, GateDecision::NeedsApproval { .. })
+                && (scope == WorkspaceScope::Outside || unbounded_shell)
+            {
+                return GateDecision::Refused {
+                    message: GRANULAR_SANDBOX_REFUSAL.to_owned(),
+                };
+            }
+            answer
+        }
+    }
+}
+
+/// The scope answer both prompt-surfacing policies share: the
+/// unbounded-shell exception asks first (the prover never judged
+/// the shell's reach on an unbounded spawn); then the reviewer
+/// axis routes — `auto-review` runs the deterministic prover
+/// (`auto_review::gate_scoped`, exactly the old mode's stricter
+/// answer), `user` reads the scope gate with its whitelist.
+/// ManualReview stays the only reason the model reviewer is ever
+/// eligible for, downstream.
+#[allow(clippy::too_many_arguments)]
+fn scoped_answer(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+    scope: WorkspaceScope,
+    local_execution: bool,
+    remote_bounded: Option<bool>,
+    unbounded_shell: bool,
+) -> GateDecision {
+    if unbounded_shell {
         return GateDecision::NeedsApproval {
             gate_reason: GateReason::ManualReview,
         };
     }
-    match context.approval_mode {
-        ApprovalMode::FullAccess => GateDecision::AutoApproved,
-        ApprovalMode::Workspace => {
-            scope_gate_scoped(definition, context, scope, local_execution, remote_bounded)
-        }
-        ApprovalMode::AutoReview => crate::auto_review::gate_scoped(definition, context, scope),
+    if context.policy.approvals_reviewer == ApprovalsReviewer::AutoReview {
+        crate::auto_review::gate_scoped(definition, context, scope)
+    } else {
+        scope_gate_scoped(definition, context, scope, local_execution, remote_bounded)
     }
+}
+
+/// The read-only layer: under `read-only`, write/edit tools
+/// (their effect says `modify`) refuse, `shell` runs only proven
+/// readers (the auto-review policy judge's reader set), and an
+/// MCP call of unknown effect refuses. Everything else — readers,
+/// the question channel — passes to the scope answer.
+fn read_only_refusal(
+    definition: &ToolDefinition,
+    context: &ToolCallContext,
+) -> Option<GateDecision> {
+    if context.policy.sandbox_mode != SandboxMode::ReadOnly {
+        return None;
+    }
+    let refused = || GateDecision::Refused {
+        message: READ_ONLY_REFUSAL.to_owned(),
+    };
+    let change = effect_change(definition);
+    if context.mcp.is_some() && change == Some("unknown") {
+        return Some(refused());
+    }
+    if definition.name == "shell" {
+        return match crate::auto_review::policy::judge(&definition.name, &context.input) {
+            crate::auto_review::policy::Judgement::Proven => None,
+            crate::auto_review::policy::Judgement::Escalate => Some(refused()),
+        };
+    }
+    (change == Some("modify")).then(refused)
+}
+
+/// The tool's declared change axis (`effect().change`), parsed from
+/// its exact wire string.
+fn effect_change(definition: &ToolDefinition) -> Option<&'static str> {
+    let effect: serde_json::Value = serde_json::from_str(definition.effect_json).ok()?;
+    match effect.get("change")?.as_str()? {
+        "none" => Some("none"),
+        "modify" => Some("modify"),
+        "unknown" => Some("unknown"),
+        _ => None,
+    }
+}
+
+/// What the command-rule layer decided for one call. Task 4 grows
+/// this into allow/prompt/forbidden prefix rules; this phase lands
+/// the single evaluation point every call already passes through,
+/// and no rules exist yet, so nothing matches.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RulesDecision {
+    NoMatch,
+}
+
+fn evaluate_rules(_definition: &ToolDefinition, _context: &ToolCallContext) -> RulesDecision {
+    RulesDecision::NoMatch
 }
 
 /// Whether this call executes inside a real boundary: the container

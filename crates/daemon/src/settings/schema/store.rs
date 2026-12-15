@@ -1,7 +1,10 @@
 //! Moved from settings/schema.rs by the split (see dispatch-style refactor notes).
 use std::collections::BTreeMap;
 
-use super::{ApprovalMode, CustodianSettings, ProviderState, RoleBinding, Theme};
+use super::{
+    ApprovalPolicy, ApprovalsReviewer, CustodianSettings, PolicyTriple, ProviderState, RoleBinding,
+    SandboxMode, Theme,
+};
 /// The persisted settings document — the store every load/save moves.
 #[derive(Debug, Clone, PartialEq)]
 pub struct SettingsStore {
@@ -10,7 +13,12 @@ pub struct SettingsStore {
     pub reasoning: Option<String>,
     pub show_reasoning: Option<bool>,
     pub theme: Option<Theme>,
-    pub approval_mode: ApprovalMode,
+    /// The host seed axes: the template a new session stamps (over
+    /// the built-ins, under its account seed). Never a ceiling — a
+    /// session stamp always wins over these.
+    pub sandbox_mode: SandboxMode,
+    pub approval_policy: ApprovalPolicy,
+    pub approvals_reviewer: ApprovalsReviewer,
     pub auto_review_timeout_seconds: Option<u64>,
     pub auto_review_provider: Option<String>,
     pub auto_review_model: Option<String>,
@@ -67,6 +75,17 @@ pub struct BackupScheduleSettings {
     pub every_seconds: u64,
 }
 
+impl SettingsStore {
+    /// The host seed triple this store templates new sessions with.
+    pub fn policy_triple(&self) -> PolicyTriple {
+        PolicyTriple {
+            sandbox_mode: self.sandbox_mode,
+            approval_policy: self.approval_policy,
+            approvals_reviewer: self.approvals_reviewer,
+        }
+    }
+}
+
 /// The empty machine: no providers, folder-scoped approval.
 pub fn default_settings() -> SettingsStore {
     SettingsStore {
@@ -75,7 +94,9 @@ pub fn default_settings() -> SettingsStore {
         reasoning: None,
         show_reasoning: None,
         theme: None,
-        approval_mode: ApprovalMode::Workspace,
+        sandbox_mode: SandboxMode::WorkspaceWrite,
+        approval_policy: ApprovalPolicy::OnRequest,
+        approvals_reviewer: ApprovalsReviewer::User,
         auto_review_timeout_seconds: None,
         auto_review_provider: None,
         auto_review_model: None,

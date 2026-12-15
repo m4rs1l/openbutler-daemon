@@ -92,6 +92,19 @@ pub fn rows_for(record: &SessionRecord) -> Result<crate::store::sessions::Sessio
         provider_id: meta.provider_id.clone(),
         model_id: meta.model_id.clone(),
         has_user_message: meta.has_user_message.unwrap_or_default(),
+        // The denormalized mirrors of the stamp `meta_json` carries.
+        sandbox_mode: meta
+            .sandbox_mode
+            .map(|mode| crate::settings::SandboxMode::from(mode).as_str().to_owned()),
+        approval_policy: meta
+            .approval_policy
+            .as_ref()
+            .and_then(|policy| serde_json::to_string(policy).ok()),
+        approvals_reviewer: meta.approvals_reviewer.map(|reviewer| {
+            crate::settings::ApprovalsReviewer::from(reviewer)
+                .as_str()
+                .to_owned()
+        }),
         created_at_ms: stamp_ms(&meta.created_at),
         updated_at_ms: stamp_ms(&meta.updated_at),
         last_activity_at_ms: meta.last_activity_at.as_deref().map(stamp_ms),

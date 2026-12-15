@@ -131,10 +131,11 @@ pub struct TurnInputs<'a> {
     pub source: openbutler_protocol::entry::UserEntrySource,
     pub text: String,
     pub images: Vec<super::QueuedImage>,
-    /// The approval policy and shell setting from settings at the turn
-    /// boundary — the tool gate and the catalog description both read
-    /// them off the request, never off a hidden load.
-    pub approval_mode: crate::settings::ApprovalMode,
+    /// The resolved policy triple and shell setting from settings
+    /// at the turn boundary — the tool gate and the catalog
+    /// description both read them off the request, never off a
+    /// hidden load.
+    pub policy: crate::settings::PolicyTriple,
     pub command_shell: Option<String>,
     /// The manual-approval wait (settings `approvalTimeoutSeconds`).
     pub approval_timeout_seconds: Option<u64>,
@@ -155,7 +156,7 @@ pub fn prepare_turn(
         source,
         text,
         images,
-        approval_mode,
+        policy,
         command_shell,
         approval_timeout_seconds,
     } = inputs;
@@ -171,7 +172,7 @@ pub fn prepare_turn(
         workspace_root,
         images,
         attachments: Vec::new(),
-        approval_mode,
+        policy,
         command_shell,
         approval_timeout_seconds,
     })
@@ -216,7 +217,7 @@ pub struct TurnContext {
     /// The sidecar's wire identity (an npm family), never the catalog id.
     pub provider_key: String,
     pub workspace_root: Option<String>,
-    pub approval_mode: crate::settings::ApprovalMode,
+    pub policy: crate::settings::PolicyTriple,
     pub command_shell: Option<String>,
     pub approval_timeout_seconds: Option<u64>,
 }
@@ -244,18 +245,10 @@ pub fn resolve_turn_context(
         &meta.provider_id,
     );
     let workspace_root = meta.workspace_root.clone();
-    // The effective mode is the session owner's stored preference
-    // clamped under the host mode (the ceiling): a preference may
-    // tighten below the host mode, never loosen past it.
-    let owner = crate::store::sessions::owner_of(data_dir, &meta.id);
-    let preference = if owner.is_empty() {
-        None
-    } else {
-        crate::auth::UserStore::new(data_dir)
-            .approval_preference(&owner)
-            .unwrap_or(None)
-    };
-    let approval_mode = loaded.store.approval_mode.effective_under(preference);
+    // The effective triple resolves per axis: session stamp over
+    // account seed over host seed over the built-ins. Nothing is
+    // clamped — the stamp always wins.
+    let policy = resolve_policy(loaded.store.policy_triple(), data_dir, meta);
     let command_shell = loaded.store.command_shell.clone();
     let approval_timeout_seconds = loaded.store.approval_timeout_seconds;
     drop(settings);
@@ -289,10 +282,67 @@ pub fn resolve_turn_context(
         provider_api_key,
         provider_key,
         workspace_root,
-        approval_mode,
+        policy,
         command_shell,
         approval_timeout_seconds,
     })
+}
+
+/// The session stamp on a record, as daemon axes: a present axis
+/// always wins over the seeds; an absent one resolves below.
+pub(crate) fn stamp_seed(
+    meta: &openbutler_protocol::session::SessionMeta,
+) -> crate::settings::PolicySeed {
+    crate::settings::PolicySeed {
+        sandbox_mode: meta.sandbox_mode.map(crate::settings::SandboxMode::from),
+        approval_policy: meta
+            .approval_policy
+            .map(crate::settings::ApprovalPolicy::from),
+        approvals_reviewer: meta
+            .approvals_reviewer
+            .map(crate::settings::ApprovalsReviewer::from),
+    }
+}
+
+/// Per-axis resolution, the one rule every surface shares: the
+/// session stamp over the account seed over the host seed over the
+/// built-in defaults. `host_seed` is the live host triple; the
+/// account seed is the session owner's stored axes.
+pub fn resolve_policy(
+    host_seed: crate::settings::PolicyTriple,
+    data_dir: &std::path::Path,
+    meta: &openbutler_protocol::session::SessionMeta,
+) -> crate::settings::PolicyTriple {
+    let owner = crate::store::sessions::owner_of(data_dir, &meta.id);
+    let account_seed = if owner.is_empty() {
+        crate::settings::PolicySeed::default()
+    } else {
+        crate::auth::UserStore::new(data_dir)
+            .policy_seed(&owner)
+            .unwrap_or_default()
+    };
+    stamp_seed(meta).apply_over(account_seed.apply_over(host_seed))
+}
+
+/// The seed triple a fresh session stamps at creation: the owner's
+/// account seed over the host seed read from disk, over the
+/// built-ins. Used by the one draft-creation site, so every fresh
+/// chat carries its resolved seeds as its own stamp from birth.
+pub(crate) fn seed_triple_for(
+    data_dir: &std::path::Path,
+    owner_user_id: &str,
+) -> crate::settings::PolicyTriple {
+    let host_seed = crate::settings::load_settings(data_dir)
+        .map(|loaded| loaded.store.policy_triple())
+        .unwrap_or_default();
+    let account_seed = if owner_user_id.is_empty() {
+        crate::settings::PolicySeed::default()
+    } else {
+        crate::auth::UserStore::new(data_dir)
+            .policy_seed(owner_user_id)
+            .unwrap_or_default()
+    };
+    account_seed.apply_over(host_seed)
 }
 
 /// The compaction budget for one session: the record's own window

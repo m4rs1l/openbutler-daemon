@@ -87,7 +87,7 @@ fn the_write_door_validates_the_list() {
 /// ask, and an empty list is today's behaviour byte-for-byte.
 #[test]
 fn the_whitelist_skips_only_the_outside_prompt() {
-    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_daemon::settings::PolicyTriple;
     use openbutler_daemon::tool_runtime::execution::ExecutionHost;
     use openbutler_daemon::tool_runtime::pipeline::{
         GateDecision, ToolCallContext, ToolDefinition, assess,
@@ -109,7 +109,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
     let command_context = |command: &str, trusted: Vec<String>| {
         let mut context = ToolCallContext::new(
             serde_json::json!({ "command": command }),
-            ApprovalMode::Workspace,
+            PolicyTriple::WORKSPACE,
             workspace.clone(),
             ExecutionHost::Client,
             scratch.clone(),
@@ -211,7 +211,7 @@ fn the_whitelist_skips_only_the_outside_prompt() {
 /// A foreign path still asks; state still refuses.
 #[test]
 fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
-    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_daemon::settings::PolicyTriple;
     use openbutler_daemon::tool_runtime::execution::ExecutionHost;
     use openbutler_daemon::tool_runtime::pipeline::{
         GateDecision, ToolCallContext, ToolDefinition, assess,
@@ -241,7 +241,7 @@ fn the_whitelist_skips_the_outside_prompt_for_file_tools_too() {
     let context = |path: &std::path::Path, trusted: Vec<String>| {
         let mut context = ToolCallContext::new(
             serde_json::json!({ "path": path.display().to_string() }),
-            ApprovalMode::Workspace,
+            PolicyTriple::WORKSPACE,
             workspace.clone(),
             ExecutionHost::Client,
             scratch.clone(),

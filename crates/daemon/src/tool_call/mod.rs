@@ -15,7 +15,7 @@ use std::sync::atomic::AtomicBool;
 use openbutler_protocol::session::ExecutionHost;
 use serde_json::Value;
 
-use crate::settings::ApprovalMode;
+use crate::settings::PolicyTriple;
 use crate::tool_runtime::workspace_scope::WorkspaceScope;
 
 /// Host control metadata: stripped before execution — a host option is never
@@ -108,7 +108,7 @@ impl std::fmt::Debug for McpCallContext {
 pub struct ToolCallContext {
     pub input: Value,
     pub timeout_seconds: u64,
-    pub approval_mode: ApprovalMode,
+    pub policy: PolicyTriple,
     pub workspace_root: PathBuf,
     /// Where this call executes: the session workspace's host by
     /// default, overridable only toward `container` (validated when the
@@ -180,7 +180,7 @@ impl ToolCallContext {
     /// (timeout.ts L13-18); a valid one never reaches the tool.
     pub fn new(
         input: Value,
-        approval_mode: ApprovalMode,
+        policy: PolicyTriple,
         workspace_root: PathBuf,
         workspace_host: ExecutionHost,
         scratch_root: PathBuf,
@@ -190,7 +190,7 @@ impl ToolCallContext {
     ) -> Result<Self, String> {
         Self::with_ask(
             input,
-            approval_mode,
+            policy,
             workspace_root,
             workspace_host,
             scratch_root,
@@ -208,7 +208,7 @@ impl ToolCallContext {
     /// through it).
     pub fn with_ask(
         input: Value,
-        approval_mode: ApprovalMode,
+        policy: PolicyTriple,
         workspace_root: PathBuf,
         workspace_host: ExecutionHost,
         scratch_root: PathBuf,
@@ -227,7 +227,7 @@ impl ToolCallContext {
         Ok(Self {
             input,
             timeout_seconds,
-            approval_mode,
+            policy,
             workspace_root,
             host,
             scratch_root,

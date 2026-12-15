@@ -363,7 +363,7 @@ fn attach_session(
     });
 
     let (snapshot, runtime, workspace_root) =
-        super::session_write::chat_snapshot(host, view, entries_window);
+        super::session_write::chat_snapshot(host, data_dir, view, entries_window);
     // The connection binds to its workspace when it has one, and to
     // the session itself when it does not: the echo must always
     // exist, or every gated action after a rootless attach would

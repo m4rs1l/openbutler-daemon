@@ -18,7 +18,7 @@ use axum::extract::{Path as AxPath, State};
 use axum::http::{Response, StatusCode, header};
 use axum::routing::post;
 use openbutler_daemon::agent::{TurnRequest, TurnRunner};
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::sidecar::{DoorConfig, SidecarDoor};
 use openbutler_daemon::state::{SaveOutcome, load_session, parse_record, save_session};
 use openbutler_protocol::SessionEntryMeta;
@@ -114,7 +114,7 @@ fn request(scenario: &str, addr: SocketAddr, source: UserEntrySource) -> TurnReq
         workspace_root: None,
         images: Vec::new(),
         attachments: Vec::new(),
-        approval_mode: ApprovalMode::FullAccess,
+        policy: PolicyTriple::FULL_ACCESS,
         command_shell: None,
         approval_timeout_seconds: None,
     }
@@ -1682,7 +1682,7 @@ async fn a_declined_tool_stops_after_pairing_the_denial_result() {
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
-    req.approval_mode = ApprovalMode::Workspace;
+    req.policy = PolicyTriple::WORKSPACE;
     let runner = Arc::new(runner);
     let worker = {
         let runner = Arc::clone(&runner);
@@ -1739,7 +1739,7 @@ async fn an_approved_queue_entry_runs_the_tool_and_continues_the_batch() {
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
-    req.approval_mode = ApprovalMode::Workspace;
+    req.policy = PolicyTriple::WORKSPACE;
     let worker = {
         let runner = Arc::clone(&runner);
         tokio::spawn(async move { runner.send(req).await })
@@ -1787,7 +1787,7 @@ async fn an_untouched_queue_times_out_with_both_source_sentences() {
     let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
-    req.approval_mode = ApprovalMode::Workspace;
+    req.policy = PolicyTriple::WORKSPACE;
     // One second instead of the source's 120-second default.
     req.approval_timeout_seconds = Some(1);
     let turn = runner.send(req).await.expect("turn");
@@ -2411,7 +2411,7 @@ async fn a_queued_approval_reaches_the_roster_before_the_decision() {
         let mut req = request("batch_outside", addr, UserEntrySource::Terminal);
         let workspace = workspace_of(&root);
         req.workspace_root = Some(workspace.display().to_string());
-        req.approval_mode = ApprovalMode::Workspace;
+        req.policy = PolicyTriple::WORKSPACE;
         tokio::spawn(async move { runner.send(req).await })
     };
     // The outside-workspace call queues in workspace mode; while it waits
@@ -3072,7 +3072,7 @@ async fn auto_review_asks_the_reviewer_and_its_deny_stops_the_command() {
     );
 
     let mut req = request("auto_review_deny", addr, UserEntrySource::Terminal);
-    req.approval_mode = ApprovalMode::AutoReview;
+    req.policy = PolicyTriple::AUTO_REVIEW;
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
@@ -3150,7 +3150,7 @@ async fn a_step_with_three_calls_spends_one_review() {
     );
 
     let mut req = request("auto_review_step", addr, UserEntrySource::Terminal);
-    req.approval_mode = ApprovalMode::AutoReview;
+    req.policy = PolicyTriple::AUTO_REVIEW;
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
@@ -3211,7 +3211,7 @@ async fn a_stop_before_the_step_runs_spends_no_review() {
     );
 
     let mut req = request("auto_review_stopped", addr, UserEntrySource::Terminal);
-    req.approval_mode = ApprovalMode::AutoReview;
+    req.policy = PolicyTriple::AUTO_REVIEW;
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);
@@ -3269,7 +3269,7 @@ async fn a_stop_during_the_review_drops_it_at_once() {
     );
 
     let mut req = request("auto_review_hold", addr, UserEntrySource::Terminal);
-    req.approval_mode = ApprovalMode::AutoReview;
+    req.policy = PolicyTriple::AUTO_REVIEW;
     let workspace = workspace_of(&root);
     req.workspace_root = Some(workspace.display().to_string());
     req.approval_timeout_seconds = Some(1);

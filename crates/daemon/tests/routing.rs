@@ -10,7 +10,7 @@ use std::sync::{Arc, Mutex};
 use openbutler_daemon::executor::{
     OriginBinding, OriginHandle, OriginRegistry, RouteDecision, route_origin,
 };
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::pipeline::ToolCallContext;
 use openbutler_protocol::session::ExecutionHost;
 use serde_json::json;
@@ -94,7 +94,7 @@ fn an_empty_origin_routes_local() {
 fn the_context_defaults_to_no_origin_and_the_builder_sets_it() {
     let context = ToolCallContext::new(
         json!({ "command": "pwd" }),
-        ApprovalMode::AutoReview,
+        PolicyTriple::AUTO_REVIEW,
         PathBuf::from("/home/u/project"),
         ExecutionHost::Client,
         PathBuf::from("/tmp/opb"),

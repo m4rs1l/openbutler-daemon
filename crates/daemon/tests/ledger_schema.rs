@@ -401,3 +401,78 @@ fn a_v17_database_gains_account_scoped_notifications() {
         )
         .unwrap();
 }
+
+#[test]
+fn a_v20_database_gains_the_policy_axis_columns() {
+    // v21: sessions and users gain the sandbox/approval axis columns
+    // (nullable mirrors / account seed); a legacy `approval_mode`
+    // preference still resolves through the seed fallback.
+    use openbutler_daemon::settings::{PolicySeed, PolicyTriple};
+
+    let root = temp_data_dir("schema-policy-upgrade");
+    let path = root.join("openbutler.db");
+    {
+        let connection = rusqlite::Connection::open(&path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE users (
+                    id TEXT PRIMARY KEY,
+                    username TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    role TEXT NOT NULL CHECK (role IN ('admin', 'member')),
+                    enabled INTEGER NOT NULL DEFAULT 1 CHECK (enabled IN (0, 1)),
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    approval_mode TEXT
+                );
+                INSERT INTO users (id, username, password_hash, role, enabled,
+                                   created_at, updated_at, approval_mode)
+                VALUES ('usr-legacy', 'legacy', 'hash', 'member', 1,
+                        '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z',
+                        'full-access');
+                CREATE TABLE openbutler_sessions (
+                    session_id TEXT PRIMARY KEY,
+                    meta_json TEXT NOT NULL,
+                    updated_at_ms INTEGER NOT NULL DEFAULT 0
+                );
+                INSERT INTO openbutler_sessions (session_id, meta_json)
+                VALUES ('ses-legacy', '{}');
+                PRAGMA user_version = 20;",
+            )
+            .unwrap();
+        assert!(!has_column(&connection, "users", "sandbox_mode"));
+        assert!(!has_column(
+            &connection,
+            "openbutler_sessions",
+            "approval_policy"
+        ));
+    }
+
+    let connection = ledger::open_writable(&root).unwrap();
+    assert_eq!(user_version(&connection), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 21);
+    for (table, column) in [
+        ("users", "sandbox_mode"),
+        ("users", "approval_policy"),
+        ("users", "approvals_reviewer"),
+        ("openbutler_sessions", "sandbox_mode"),
+        ("openbutler_sessions", "approval_policy"),
+        ("openbutler_sessions", "approvals_reviewer"),
+    ] {
+        assert!(has_column(&connection, table, column), "{table}.{column}");
+    }
+    drop(connection);
+
+    // The legacy preference row maps through the read-time fallback.
+    let seed = openbutler_daemon::auth::UserStore::new(&root)
+        .policy_seed("usr-legacy")
+        .unwrap();
+    assert_eq!(
+        seed,
+        PolicySeed {
+            sandbox_mode: Some(PolicyTriple::FULL_ACCESS.sandbox_mode),
+            approval_policy: Some(PolicyTriple::FULL_ACCESS.approval_policy),
+            approvals_reviewer: Some(PolicyTriple::FULL_ACCESS.approvals_reviewer),
+        }
+    );
+}

@@ -13,7 +13,8 @@ use std::path::{Path, PathBuf};
 
 use openbutler_daemon::listen_target::parse_listen_target;
 use openbutler_daemon::settings::{
-    ApprovalMode, SettingsError, Theme, load_secrets, load_settings, save_settings,
+    ApprovalPolicy, ApprovalsReviewer, GranularPolicy, PolicyTriple, SandboxMode, SettingsError,
+    Theme, load_secrets, load_settings, save_settings,
 };
 
 /// A scratch data directory; each test owns its own files.
@@ -38,7 +39,7 @@ fn load_err(root: &Path) -> String {
     load_settings(root).unwrap_err().to_string()
 }
 
-const KNOWN_TOP: &str = "providers, providerOrder, reasoning, showReasoning, theme, approvalMode, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, team, telegram, mcpServers, defaultProvider, defaultModel, custodian";
+const KNOWN_TOP: &str = "providers, providerOrder, reasoning, showReasoning, theme, approvalMode, sandboxMode, approvalPolicy, approvalsReviewer, autoReviewTimeoutSeconds, autoReviewProvider, autoReviewModel, roles, approvalTimeoutSeconds, commandShell, trustedPaths, updateEnabled, defaultWorkspaceRoot, daemon, team, telegram, mcpServers, defaultProvider, defaultModel, custodian";
 
 const KNOWN_PROVIDER: &str = "enabled, keys, keySlots, models, url, npm, options, routing, modelRouting, payload, modelSpecs";
 
@@ -48,7 +49,7 @@ fn missing_files_load_the_empty_machine() {
     let settings = load_settings(&root).expect("absent files are defaults");
     assert!(settings.providers.is_empty());
     assert!(settings.provider_order.is_empty());
-    assert_eq!(settings.approval_mode, ApprovalMode::Workspace);
+    assert_eq!(settings.policy_triple(), PolicyTriple::WORKSPACE);
     assert!(settings.roles.is_none());
 
     let secrets = load_secrets(&root).expect("absent secrets are empty");
@@ -61,7 +62,7 @@ fn an_empty_document_is_defaults() {
     put(&root, "settings.yaml", "\n");
     let settings = load_settings(&root).expect("null document is defaults");
     assert!(settings.providers.is_empty());
-    assert_eq!(settings.approval_mode, ApprovalMode::Workspace);
+    assert_eq!(settings.policy_triple(), PolicyTriple::WORKSPACE);
 }
 
 #[test]
@@ -159,7 +160,7 @@ custodian:
     assert_eq!(settings.reasoning.as_deref(), Some("high:2026-01-01"));
     assert_eq!(settings.show_reasoning, Some(false));
     assert_eq!(settings.theme, Some(Theme::System));
-    assert_eq!(settings.approval_mode, ApprovalMode::AutoReview);
+    assert_eq!(settings.policy_triple(), PolicyTriple::AUTO_REVIEW);
     assert_eq!(settings.auto_review_timeout_seconds, Some(30));
     assert_eq!(settings.approval_timeout_seconds, Some(120));
     assert_eq!(settings.command_shell.as_deref(), Some("pwsh"));
@@ -207,11 +208,121 @@ fn worker_caps_fill_per_field_with_defaults_when_the_block_is_present() {
 }
 
 #[test]
-fn approval_mode_ask_migrates_to_workspace() {
-    let root = scratch("ask");
-    put(&root, "settings.yaml", "approvalMode: ask\n");
-    let settings = load_settings(&root).expect("ask loads");
-    assert_eq!(settings.approval_mode, ApprovalMode::Workspace);
+fn legacy_approval_mode_migrates_onto_the_axes() {
+    let cases: [(&str, PolicyTriple); 4] = [
+        ("workspace", PolicyTriple::WORKSPACE),
+        ("ask", PolicyTriple::WORKSPACE),
+        ("auto-review", PolicyTriple::AUTO_REVIEW),
+        ("full-access", PolicyTriple::FULL_ACCESS),
+    ];
+    for (spelling, expected) in cases {
+        let root = scratch(&format!("legacy-{spelling}"));
+        put(
+            &root,
+            "settings.yaml",
+            &format!("approvalMode: {spelling}\n"),
+        );
+        let settings = load_settings(&root).expect("legacy spelling loads");
+        assert_eq!(
+            settings.policy_triple(),
+            expected,
+            "{spelling} maps exactly, danger never inherited"
+        );
+    }
+
+    // An invalid legacy value still refuses, with the updated sentence.
+    let root = scratch("legacy-invalid");
+    put(&root, "settings.yaml", "approvalMode: yolo\n");
+    assert_eq!(
+        load_err(&root),
+        "approvalMode must be workspace, ask, auto-review, or full-access"
+    );
+}
+
+#[test]
+fn the_new_axis_keys_win_over_the_legacy_key() {
+    let root = scratch("axes-win");
+    put(
+        &root,
+        "settings.yaml",
+        "approvalMode: full-access\nsandboxMode: read-only\napprovalsReviewer: auto-review\n",
+    );
+    let settings = load_settings(&root).expect("mixed document loads");
+    assert_eq!(
+        settings.policy_triple(),
+        PolicyTriple {
+            sandbox_mode: SandboxMode::ReadOnly,
+            approval_policy: ApprovalPolicy::Never,
+            approvals_reviewer: ApprovalsReviewer::AutoReview,
+        },
+        "new keys win axis by axis; the legacy approvalPolicy axis stands"
+    );
+}
+
+#[test]
+fn the_granular_object_parses_closed_and_complete() {
+    let root = scratch("granular");
+    put(
+        &root,
+        "settings.yaml",
+        "approvalPolicy:\n  granular:\n    sandboxApproval: false\n    rules: true\n    mcp: false\n    requestPermissions: true\n    skillScripts: false\n",
+    );
+    let settings = load_settings(&root).expect("granular loads");
+    assert_eq!(
+        settings.approval_policy,
+        ApprovalPolicy::Granular(GranularPolicy {
+            sandbox_approval: false,
+            rules: true,
+            mcp: false,
+            request_permissions: true,
+            skill_scripts: false,
+        })
+    );
+
+    // A missing category, an extra key, and a bare `granular` word all
+    // refuse with the one sentence.
+    for body in [
+        "approvalPolicy:\n  granular:\n    sandboxApproval: false\n",
+        "approvalPolicy:\n  granular:\n    sandboxApproval: false\n    rules: true\n    mcp: true\n    requestPermissions: true\n    skillScripts: true\n    extra: true\n",
+        "approvalPolicy: granular\n",
+        "approvalPolicy: sometimes\n",
+    ] {
+        put(&root, "settings.yaml", body);
+        assert_eq!(
+            load_err(&root),
+            "approvalPolicy must be on-request, never, or granular",
+            "{body}"
+        );
+    }
+
+    put(&root, "settings.yaml", "sandboxMode: yolo\n");
+    assert_eq!(
+        load_err(&root),
+        "sandboxMode must be read-only, workspace-write, or danger-full-access"
+    );
+    put(&root, "settings.yaml", "approvalsReviewer: robot\n");
+    assert_eq!(
+        load_err(&root),
+        "approvalsReviewer must be user or auto-review"
+    );
+}
+
+#[test]
+fn saving_writes_the_axes_and_drops_the_legacy_key() {
+    let root = scratch("axes-save");
+    put(&root, "settings.yaml", "approvalMode: full-access\n");
+    let mut loaded = load_settings(&root).expect("legacy loads");
+    save_settings(&root, &mut loaded).expect("save");
+    let yaml = fs::read_to_string(root.join("settings.yaml")).unwrap();
+    assert!(yaml.contains("sandboxMode: workspace-write"), "{yaml}");
+    assert!(yaml.contains("approvalPolicy: never"), "{yaml}");
+    assert!(yaml.contains("approvalsReviewer: user"), "{yaml}");
+    assert!(
+        !yaml.contains("approvalMode:"),
+        "the legacy key is dropped on save: {yaml}"
+    );
+    let again = load_settings(&root).expect("reload after save");
+    assert_eq!(again.policy_triple(), PolicyTriple::FULL_ACCESS);
 }
 
 #[test]

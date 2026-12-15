@@ -337,7 +337,7 @@ mod tests {
         use crate::tool_runtime::pipeline::ToolCallContext;
         let context = ToolCallContext::new(
             serde_json::json!({ "command": "echo hi" }),
-            crate::settings::ApprovalMode::FullAccess,
+            crate::settings::PolicyTriple::FULL_ACCESS,
             std::path::PathBuf::from("/workspace"),
             host,
             std::path::PathBuf::from("/scratch"),

@@ -12,7 +12,6 @@
 use openbutler_protocol::session::ExecutionHost;
 
 use super::{GateDecision, ToolCallContext, ToolDefinition};
-use crate::settings::ApprovalMode;
 
 /// The gate with routing folded in: a remote workspace's
 /// decomposable calls classify lexically against the declared
@@ -28,10 +27,13 @@ pub async fn assess_routed(
     use crate::executor::{RouteDecision, route_origin};
     use crate::tool_runtime::execution::BackendFailure;
 
-    // Full-access never consults scope, so it never pays for a
-    // classification; a container runs on this daemon's machine
-    // whatever the record says, so only client-hosted calls route.
-    if context.approval_mode == ApprovalMode::FullAccess || context.host != ExecutionHost::Client {
+    // Decomposable remote calls always classify lexically and run
+    // the scoped inner gate over that scope — the approval policy
+    // (never included) applies inside it, after the state refusal;
+    // the danger exemption is the sandbox axis there, not an early
+    // arm here. A container runs on this daemon's machine whatever
+    // the record says, so only client-hosted calls route.
+    if context.host != ExecutionHost::Client {
         return Ok(super::assess::assess(definition, context));
     }
     match route_origin(&context.origin, daemon_origin, &context.origin_registry) {

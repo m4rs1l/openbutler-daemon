@@ -136,9 +136,29 @@ fn mcp_rows_and_the_two_kv_lines_match_the_source() {
     assert_eq!(mcp[1]["transport"], "sse");
     assert_eq!(mcp[1]["endpoint"], "https://mcp.example/sse");
 
-    assert_eq!(
-        report["toolAccess"],
-        "Approve for me (Auto-review outside workspace)"
+    // The legacy `approvalMode: auto-review` seed composes into the
+    // triple rows (host seed, daemon-computed).
+    assert_eq!(report["sandboxMode"], "workspace-write");
+    assert_eq!(report["approvalPolicy"], "on-request");
+    assert_eq!(report["approvalsReviewer"], "auto-review");
+    assert!(report.get("toolAccess").is_none(), "the old row is gone");
+    let lines: Vec<String> = report["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|line| line["text"].as_str().unwrap_or("").to_owned())
+        .collect();
+    assert!(
+        lines
+            .iter()
+            .any(|text| text.contains("Sandbox mode") && text.contains("Workspace write")),
+        "{lines:?}"
+    );
+    assert!(
+        lines
+            .iter()
+            .any(|text| text.contains("Approvals reviewer") && text.contains("Auto-review")),
+        "{lines:?}"
     );
 
     // The machine identity sees no account's set.

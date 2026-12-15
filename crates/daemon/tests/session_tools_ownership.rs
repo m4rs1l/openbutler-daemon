@@ -15,7 +15,7 @@ use std::path::Path;
 
 use common::{session_id, temp_data_dir, write_session};
 use openbutler_daemon::auth::UserStore;
-use openbutler_daemon::settings::ApprovalMode;
+use openbutler_daemon::settings::PolicyTriple;
 use openbutler_daemon::tool_runtime::execution::ExecutionHost;
 use openbutler_daemon::tool_runtime::pipeline::{ToolCallContext, ToolDefinition};
 use openbutler_daemon::tools::sessions::{
@@ -28,7 +28,7 @@ const MEMBER: &str = "usr-MEMBER0001";
 fn context(root: &Path, input: Value, account: &str) -> ToolCallContext {
     ToolCallContext::new(
         input,
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         root.to_path_buf(),
         ExecutionHost::Client,
         root.join("scratch"),

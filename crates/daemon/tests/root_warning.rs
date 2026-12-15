@@ -102,7 +102,7 @@ fn container_exists(tree: &std::path::Path) -> bool {
 #[test]
 fn the_ack_is_owner_scoped_and_idempotent() {
     use openbutler_daemon::WorkspaceStore;
-    use openbutler_daemon::settings::ApprovalMode;
+    use openbutler_daemon::settings::PolicyTriple;
     use openbutler_protocol::session::{ExecutionHost, WorkspaceKind};
 
     let dir = std::env::temp_dir().join(format!("ob-ack-test-{}", std::process::id()));
@@ -157,7 +157,7 @@ fn the_ack_is_owner_scoped_and_idempotent() {
     assert!(error.to_string().contains("no such workspace"), "{error}");
 
     let _ = std::fs::remove_dir_all(&dir);
-    let _: Option<ApprovalMode> = None;
+    let _: Option<PolicyTriple> = None;
 }
 #[test]
 fn the_sentence_rides_only_until_the_ack() {

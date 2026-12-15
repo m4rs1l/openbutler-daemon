@@ -118,7 +118,9 @@ fn runtime() -> RuntimeViewData {
         "reasoningPreference": "high",
         "showReasoningDefault": false,
         "reasoningTitles": false,
-        "approvalMode": "full-access",
+        "sandboxMode": "workspace-write",
+        "approvalPolicy": "never",
+        "approvalsReviewer": "user",
     }))
     .expect("runtime fixture")
 }

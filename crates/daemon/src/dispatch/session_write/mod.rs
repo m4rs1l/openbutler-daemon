@@ -13,8 +13,7 @@ use openbutler_protocol::entry::{NoticeTone, SessionEntry};
 use openbutler_protocol::session::SessionMeta;
 use serde_json::{Map, Value};
 
-use super::{CHAT_NOT_FOUND, DispatchState, Host};
-use crate::settings::schema::ApprovalMode;
+use super::{CHAT_NOT_FOUND, DispatchState, Host, SESSION_NOT_YOURS};
 
 use crate::state::{self, SessionRecord};
 
@@ -236,6 +235,10 @@ pub(crate) fn create_draft(
     // turn resolves to the sandbox default (the owner's rule - scratch
     // is the junk drawer, never the work surface).
     let workspace_root: Option<String> = None;
+    // A fresh session stamps its resolved seed triple at birth:
+    // the owner's account seed over the host seed over the
+    // built-ins. From here the stamp is the session's authority.
+    let seed = crate::agent::context::seed_triple_for(data_dir, owner_user_id);
     SessionRecord {
         meta: SessionMeta {
             project: None,
@@ -254,6 +257,9 @@ pub(crate) fn create_draft(
             reasoning_support: None,
             reasoning_metadata_source: None,
             reasoning_titles: None,
+            sandbox_mode: Some(seed.sandbox_mode.into()),
+            approval_policy: Some(seed.approval_policy.into()),
+            approvals_reviewer: Some(seed.approvals_reviewer.into()),
             workspace_root,
             workspace_id: None,
             context_tokens: None,
@@ -299,7 +305,7 @@ pub fn new_chat(
     // The attach snapshot event for the fresh chat (shared builder).
     let path = state::record_path(data_dir, &id).ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
     let view = state::read_session_view(&path, &id).ok_or_else(|| CHAT_NOT_FOUND.to_owned())?;
-    let (snapshot, runtime, _workspace_root) = chat_snapshot(host, view, None);
+    let (snapshot, runtime, _workspace_root) = chat_snapshot(host, data_dir, view, None);
     queue_attach_event(state, snapshot, runtime);
     Ok(())
 }
@@ -408,36 +414,125 @@ pub fn save_show_reasoning(
     Ok(())
 }
 
-/// `runtime.save-approval-mode` — the caller's own preference,
-/// never the host mode: a signed-in account writes only its own
-/// row, which turn resolution clamps under the host mode — a
-/// member can tighten its own sessions, never loosen the host's
-/// ceiling (full-access included). There is no machine-wide
-/// branch: the host mode moves only through the admin
-/// `permissions.set-mode` door, and an account-less caller (which
-/// the gate refuses for this action today) finds no row to write.
-pub fn save_approval_mode(
+/// `runtime.save-policy` — the caller's account seed axes: only
+/// the present axes are written, and only ever to the caller's own
+/// row. It seeds new sessions; it never clamps or rewrites an
+/// existing session's stamp. A bare call (no axes) writes nothing
+/// and answers the current account seed; a write answers the seed
+/// as it stands after the write.
+pub fn save_policy(
     data_dir: &Path,
     state: &super::DispatchState,
     request: &openbutler_protocol::DaemonRequest,
-) -> Result<(), String> {
-    let payload: openbutler_protocol::payloads::integrations::RuntimeSaveApprovalModePayload =
+) -> Result<Value, String> {
+    let payload: openbutler_protocol::payloads::integrations::RuntimeSavePolicyPayload =
         request.parse().map_err(|error| error.to_string())?;
-    let mode = match payload.mode.as_str() {
-        "workspace" => ApprovalMode::Workspace,
-        "auto-review" => ApprovalMode::AutoReview,
-        "full-access" => ApprovalMode::FullAccess,
-        _ => {
-            return Err("mode must be workspace, auto-review, or full-access.".to_owned());
-        }
+    let seed = crate::settings::PolicySeed {
+        sandbox_mode: payload.sandbox_mode.map(crate::settings::SandboxMode::from),
+        approval_policy: payload
+            .approval_policy
+            .map(crate::settings::ApprovalPolicy::from),
+        approvals_reviewer: payload
+            .approvals_reviewer
+            .map(crate::settings::ApprovalsReviewer::from),
     };
-    let updated = crate::auth::UserStore::new(data_dir)
-        .set_approval_preference(state.user(), mode)
-        .map_err(|error| format!("Could not save the approval mode: {error}"))?;
-    if !updated {
-        return Err("Could not save the approval mode: no such account.".to_owned());
+    let store = crate::auth::UserStore::new(data_dir);
+    if !seed.is_empty() {
+        let updated = store
+            .set_policy_seed(state.user(), seed)
+            .map_err(|error| format!("Could not save the policy: {error}"))?;
+        if !updated {
+            return Err("Could not save the policy: no such account.".to_owned());
+        }
     }
-    Ok(())
+    let current = store
+        .policy_seed(state.user())
+        .map_err(|error| format!("Could not save the policy: {error}"))?;
+    Ok(seed_answer(current))
+}
+
+/// The account-seed answer: each axis as stored (or `null` when
+/// the seed does not speak for it).
+fn seed_answer(seed: crate::settings::PolicySeed) -> Value {
+    serde_json::json!({
+        "sandboxMode": seed.sandbox_mode.map(|mode| mode.as_str()),
+        "approvalPolicy": seed.approval_policy.map(|policy| {
+            serde_json::to_value(openbutler_protocol::runtime::ApprovalPolicy::from(policy))
+                .unwrap_or(Value::Null)
+        }),
+        "approvalsReviewer": seed.approvals_reviewer.map(|reviewer| reviewer.as_str()),
+    })
+}
+
+/// `session.set-policy` — stamp axes onto one session: the named
+/// session, or the attached one when `sessionId` is absent. Only
+/// the provided axes move; the rest keep their stored values. The
+/// authority is the attached session itself, or an owned
+/// `sessionId` — anything else answers the not-yours sentence.
+/// The answer is composed here from the stored stamp after the
+/// write.
+pub fn set_session_policy(
+    data_dir: &Path,
+    state: &super::DispatchState,
+    request: &openbutler_protocol::DaemonRequest,
+) -> Result<Value, String> {
+    let payload: openbutler_protocol::payloads::integrations::SessionSetPolicyPayload =
+        request.parse().map_err(|error| error.to_string())?;
+    let id = match &payload.session_id {
+        Some(id) => id.clone(),
+        None => state
+            .current_session
+            .clone()
+            .ok_or_else(|| CHAT_NOT_FOUND.to_owned())?,
+    };
+    let is_current = state.current_session.as_deref() == Some(id.as_str());
+    if !is_current
+        && let Some(ids) = super::owned_session_ids(data_dir, state)
+        && !ids.contains(&id)
+    {
+        return Err(SESSION_NOT_YOURS.to_owned());
+    }
+    let sandbox_mode = payload.sandbox_mode;
+    let approval_policy = payload.approval_policy;
+    let approvals_reviewer = payload.approvals_reviewer;
+    let mut stored = (None, None, None);
+    let outcome = state::update_session(data_dir, &id, true, |record| {
+        let mut changed = false;
+        if let Some(mode) = sandbox_mode
+            && record.meta.sandbox_mode != Some(mode)
+        {
+            record.meta.sandbox_mode = Some(mode);
+            changed = true;
+        }
+        if let Some(policy) = &approval_policy
+            && record.meta.approval_policy.as_ref() != Some(policy)
+        {
+            record.meta.approval_policy = Some(*policy);
+            changed = true;
+        }
+        if let Some(reviewer) = approvals_reviewer
+            && record.meta.approvals_reviewer != Some(reviewer)
+        {
+            record.meta.approvals_reviewer = Some(reviewer);
+            changed = true;
+        }
+        stored = (
+            record.meta.sandbox_mode,
+            record.meta.approval_policy,
+            record.meta.approvals_reviewer,
+        );
+        Ok(changed)
+    })
+    .map_err(|error| error.to_string())?;
+    if outcome.is_none() {
+        return Err(CHAT_NOT_FOUND.to_owned());
+    }
+    Ok(serde_json::json!({
+        "sessionId": id,
+        "sandboxMode": stored.0,
+        "approvalPolicy": stored.1,
+        "approvalsReviewer": stored.2,
+    }))
 }
 
 /// The workspace a chat opens in: the record's own root, the configured
@@ -460,6 +555,7 @@ pub(super) fn chat_workspace_root(
 /// builder `attach` and `session.new` share.
 pub(super) fn chat_snapshot(
     host: &Host,
+    data_dir: &Path,
     view: openbutler_protocol::SessionView,
     entries_window: Option<i64>,
 ) -> (
@@ -467,16 +563,20 @@ pub(super) fn chat_snapshot(
     openbutler_protocol::runtime::RuntimeViewData,
     Option<String>,
 ) {
-    let approval_mode = host
+    // The bootstrap triple resolves per session — stamp over
+    // account seed over host seed — exactly as a turn resolves it;
+    // the attach path never reports the host seed alone.
+    let host_seed = host
         .settings()
         .as_ref()
-        .map(|loaded| loaded.store.approval_mode)
-        .unwrap_or(ApprovalMode::Workspace);
+        .map(|loaded| loaded.store.policy_triple())
+        .unwrap_or_default();
+    let policy = crate::agent::context::resolve_policy(host_seed, data_dir, &view.meta);
     let workspace_root = chat_workspace_root(host, &view);
     // The view belongs to this chat: another chat's model must never colour
     // this snapshot.
     let runtime = host.runtime_view(&view.meta.id).unwrap_or_else(|| {
-        super::bootstrap_runtime_view(&view.meta, workspace_root.as_deref(), approval_mode)
+        super::bootstrap_runtime_view(&view.meta, workspace_root.as_deref(), policy)
     });
 
     let total = view.entries.len() as i64;

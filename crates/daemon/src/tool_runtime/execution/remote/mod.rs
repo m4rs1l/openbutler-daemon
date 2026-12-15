@@ -14,7 +14,9 @@ use std::time::Duration;
 
 use base64::Engine;
 use openbutler_protocol::envelope::DaemonRequest;
-use openbutler_protocol::job::{EXECUTOR_PROTOCOL_VERSION, JOB_CANCEL, JOB_RUN, JobCancel, JobRun};
+use openbutler_protocol::job::{
+    EXECUTOR_PROTOCOL_VERSION, JOB_CANCEL, JOB_RUN, JobCancel, JobRun, JobSandbox,
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
@@ -124,12 +126,27 @@ fn sha256_hex(bytes: &[u8]) -> String {
 pub struct RemoteExecutorBackend {
     handle: OriginHandle,
     dialect: Dialect,
+    /// The per-job wrap instruction from the call's effective
+    /// sandbox axis (`wrap` probed / `plain` / `read-only`).
+    sandbox: JobSandbox,
 }
 
 impl RemoteExecutorBackend {
     pub fn new(handle: OriginHandle) -> Self {
         let dialect = Dialect::from_handle(&handle);
-        Self { handle, dialect }
+        Self {
+            handle,
+            dialect,
+            sandbox: JobSandbox::Wrap,
+        }
+    }
+
+    /// The backend for one call under its effective sandbox axis:
+    /// workspace-write wraps (the probed pair), danger-full-access
+    /// runs plain, read-only asks for read-only bindings.
+    pub fn with_sandbox(mut self, sandbox: JobSandbox) -> Self {
+        self.sandbox = sandbox;
+        self
     }
 
     fn forget(&self, job_id: &str) {
@@ -176,6 +193,7 @@ impl RemoteExecutorBackend {
             cwd: Some(cwd),
             workspace_root,
             timeout_seconds: timeout_seconds.max(1),
+            sandbox: self.sandbox,
         };
         let (result_tx, mut result_rx) = tokio::sync::oneshot::channel();
         let (output_tx, mut output_rx) = tokio::sync::mpsc::unbounded_channel();
@@ -481,6 +499,7 @@ impl RemoteExecutorBackend {
         Self {
             handle: self.handle.clone(),
             dialect: self.dialect.clone(),
+            sandbox: self.sandbox,
         }
     }
 }

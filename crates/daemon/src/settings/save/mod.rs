@@ -150,9 +150,28 @@ fn build_settings_document(store: &SettingsStore) -> Result<Value, SettingsError
     if let Some(theme) = &store.theme {
         document.insert("theme".to_owned(), json!(theme.as_str()));
     }
+    // The three axes replace the legacy `approvalMode` key, which
+    // is never written again (readable on load, dropped on save).
+    document.insert("sandboxMode".to_owned(), json!(store.sandbox_mode.as_str()));
     document.insert(
-        "approvalMode".to_owned(),
-        json!(store.approval_mode.as_str()),
+        "approvalPolicy".to_owned(),
+        match store.approval_policy {
+            crate::settings::schema::ApprovalPolicy::OnRequest => json!("on-request"),
+            crate::settings::schema::ApprovalPolicy::Never => json!("never"),
+            crate::settings::schema::ApprovalPolicy::Granular(granular) => json!({
+                "granular": {
+                    "sandboxApproval": granular.sandbox_approval,
+                    "rules": granular.rules,
+                    "mcp": granular.mcp,
+                    "requestPermissions": granular.request_permissions,
+                    "skillScripts": granular.skill_scripts,
+                }
+            }),
+        },
+    );
+    document.insert(
+        "approvalsReviewer".to_owned(),
+        json!(store.approvals_reviewer.as_str()),
     );
     if let Some(seconds) = store.auto_review_timeout_seconds {
         document.insert("autoReviewTimeoutSeconds".to_owned(), json!(seconds));

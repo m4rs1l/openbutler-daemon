@@ -62,10 +62,11 @@ pub struct TurnRequest {
     /// Stored files carried into the transcript and the model message as
     /// references.
     pub attachments: Vec<openbutler_protocol::entry::FileAttachment>,
-    /// The approval policy in force, captured at the turn boundary from
-    /// settings; the queue (`session.approve`) resolves the calls whose
-    /// gate says it needs approval.
-    pub approval_mode: crate::settings::ApprovalMode,
+    /// The resolved policy triple in force (session stamp over the
+    /// seeds), captured at the turn boundary; the queue
+    /// (`session.approve`) resolves the calls whose gate says it
+    /// needs approval.
+    pub policy: crate::settings::PolicyTriple,
     /// The shell setting baked into the shell description.
     pub command_shell: Option<String>,
     /// The manual-approval wait in seconds (settings

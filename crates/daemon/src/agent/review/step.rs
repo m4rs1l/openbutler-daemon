@@ -2,13 +2,11 @@
 //! vouch for is judged in a single request.
 
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use crate::tool_runtime::catalog::native_definition;
 use crate::tool_runtime::pipeline::{GateDecision, GateReason, ToolCallContext, assess};
 
-use super::super::kernel::binding::account_is_unrestricted;
 use super::super::{CollectedCall, SessionState, TurnRequest, TurnRunner};
 
 impl TurnRunner {
@@ -46,30 +44,16 @@ impl TurnRunner {
             else {
                 continue;
             };
-            let Ok((workspace_host, owner, origin, local_ok)) = self.workspace_binding() else {
-                // Fail closed: a bound session whose record cannot be
-                // read gets no auto-review probe on a guessed host.
+            // The shared context build: the reviewer judges the same
+            // context the execution loop runs with — policy triple,
+            // whitelist and boundary fact included. A bound session
+            // whose record cannot be read (or invalid host metadata)
+            // gets no probe on a guessed context.
+            let Ok(context) =
+                self.build_tool_context(request, call.arguments.clone(), workspace, None)
+            else {
                 continue;
             };
-            let Ok(context) = ToolCallContext::with_ask(
-                call.arguments.clone(),
-                request.approval_mode,
-                workspace.to_path_buf(),
-                workspace_host,
-                crate::config::session_scratch_root(&owner, &self.session_id),
-                self.data_root.clone(),
-                self.session_id.clone(),
-                request.command_shell.clone(),
-                Some(Arc::new(self.ask_channel())),
-            ) else {
-                continue;
-            };
-            let context = context.with_stop(Some(Arc::clone(&self.stop)));
-            let context = context
-                .with_account(owner.clone())
-                .with_sessions_unrestricted(account_is_unrestricted(&self.data_root, &owner))
-                .with_origin(origin)
-                .with_local_ok(local_ok);
             let GateDecision::NeedsApproval { gate_reason } = assess(&definition, &context) else {
                 continue;
             };

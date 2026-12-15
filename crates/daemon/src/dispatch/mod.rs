@@ -5,7 +5,7 @@
 //! responses. The shared record (`Host`, `DispatchState`) lives in
 //! `host/`; per-domain actions that outgrew the router live in
 //! `attach/`, `config_report/`, `session_control/`,
-//! `permissions/`, `schedule/` and `session_send/`.
+//! `schedule/` and `session_send/`.
 
 mod about;
 mod approve;
@@ -30,7 +30,6 @@ mod logs;
 mod model_list;
 mod notifications;
 pub mod oauth;
-mod permissions;
 pub mod rate;
 pub mod sandbox_network;
 pub(crate) mod schedule;
@@ -83,7 +82,7 @@ use std::path::Path;
 
 use openbutler_protocol::entry::UserEntrySource;
 use openbutler_protocol::runtime::RuntimeViewData;
-use openbutler_protocol::runtime::view::{ApprovalMode, ReasoningSupport};
+use openbutler_protocol::runtime::view::ReasoningSupport;
 use openbutler_protocol::session::SessionView;
 use openbutler_protocol::{DaemonRequest, DaemonResponse};
 use serde_json::{Value, json};
@@ -192,12 +191,14 @@ fn route(
                 Err(error) => failure(request, error),
             }
         }
-        "runtime.save-approval-mode" => {
-            match session_write::save_approval_mode(data_dir, state, request) {
-                Ok(()) => success(request, json!({ "saved": true })),
-                Err(error) => failure(request, error),
-            }
-        }
+        "runtime.save-policy" => match session_write::save_policy(data_dir, state, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
+        "session.set-policy" => match session_write::set_session_policy(data_dir, state, request) {
+            Ok(payload) => success(request, payload),
+            Err(error) => failure(request, error),
+        },
         "session.send" => match session_control::send(host, data_dir, state, request) {
             Ok(payload) => success(request, payload),
             Err(error) => failure(request, error),
@@ -448,54 +449,7 @@ fn route(
         "admin.backup-delete" => backup::delete(data_dir, state, request),
         "admin.backup-restore" => backup::restore(host, data_dir, state, request),
         "settings.set-backup-schedule" => settings::backup_schedule(host, data_dir, state, request),
-        "permissions.set-mode" => match permissions::set_mode(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.permissions_changed",
-                    "mode",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.permissions_changed",
-                    "mode",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
-        "permissions.manage" => match permissions::manage(host, data_dir, request) {
-            Ok(payload) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.permissions_changed",
-                    "manage",
-                    "ok",
-                    "",
-                );
-                success(request, payload)
-            }
-            Err(error) => {
-                audit_event(
-                    data_dir,
-                    state,
-                    "audit.permissions_changed",
-                    "manage",
-                    "failed",
-                    &error,
-                );
-                failure(request, error)
-            }
-        },
+        "settings.set-policy" => settings::policy(host, data_dir, state, request),
         "schedule.manage" => schedule::handle_schedule_manage(host, data_dir, request),
         "ledger.events" => ledger_arms::events(data_dir, request),
         "ledger.actions" => ledger_arms::actions(data_dir, request),
@@ -552,7 +506,7 @@ fn owned_session_ids(
 fn bootstrap_runtime_view(
     meta: &openbutler_protocol::session::SessionMeta,
     workspace_root: Option<&str>,
-    approval_mode: crate::settings::schema::ApprovalMode,
+    policy: crate::settings::PolicyTriple,
 ) -> RuntimeViewData {
     RuntimeViewData {
         supports_session_attachments: Some(true),
@@ -572,11 +526,9 @@ fn bootstrap_runtime_view(
         reasoning_preference: String::new(),
         show_reasoning_default: false,
         reasoning_titles: None,
-        approval_mode: Some(match approval_mode {
-            crate::settings::schema::ApprovalMode::Workspace => ApprovalMode::Workspace,
-            crate::settings::schema::ApprovalMode::AutoReview => ApprovalMode::AutoReview,
-            crate::settings::schema::ApprovalMode::FullAccess => ApprovalMode::FullAccess,
-        }),
+        sandbox_mode: Some(policy.sandbox_mode.into()),
+        approval_policy: Some(policy.approval_policy.into()),
+        approvals_reviewer: Some(policy.approvals_reviewer.into()),
     }
 }
 
@@ -627,11 +579,7 @@ pub(crate) fn prepare_send(
     // rather than guessed (documented bootstrap in agent-loop.md).
     host.set_runtime_view(
         session_id,
-        bootstrap_runtime_view(
-            &meta,
-            context.workspace_root.as_deref(),
-            context.approval_mode,
-        ),
+        bootstrap_runtime_view(&meta, context.workspace_root.as_deref(), context.policy),
     );
     crate::agent::context::prepare_turn(
         data_dir,
@@ -645,7 +593,7 @@ pub(crate) fn prepare_send(
             source,
             text,
             images,
-            approval_mode: context.approval_mode,
+            policy: context.policy,
             command_shell: context.command_shell,
             approval_timeout_seconds: context.approval_timeout_seconds,
         },

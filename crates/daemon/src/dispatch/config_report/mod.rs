@@ -32,7 +32,7 @@ use serde_json::{Value, json};
 use super::Host;
 use crate::catalog::CatalogStore;
 use crate::default_model::provider_is_configured;
-use crate::settings::schema::{ApprovalMode, McpServerState, SettingsStore};
+use crate::settings::schema::{McpServerState, SettingsStore};
 use crate::shape::{kv_line, screen_line, section_line, table_lines};
 
 /// Builds the whole report. `Err` carries a client-visible sentence.
@@ -139,7 +139,12 @@ pub fn report(
     let mut report = json!({
         "mcpServers": mcp_servers,
 
-        "toolAccess": format_approval_mode(store.approval_mode),
+        "sandboxMode": store.sandbox_mode.as_str(),
+        "approvalPolicy": serde_json::to_value(
+            openbutler_protocol::runtime::ApprovalPolicy::from(store.approval_policy)
+        )
+        .unwrap_or(Value::Null),
+        "approvalsReviewer": store.approvals_reviewer.as_str(),
         "hasProviders": !store.providers.is_empty(),
         "catalogLoaded": catalog_loaded,
         "catalogLoading": catalog_loading,
@@ -189,8 +194,16 @@ fn render(report: &Value) -> Vec<Value> {
         .unwrap_or("(choose when opening OpenButler)");
     lines.push(kv_line("Default workspace", workspace));
     lines.push(kv_line(
-        "Tool access",
-        report["toolAccess"].as_str().unwrap_or(""),
+        "Sandbox mode",
+        sandbox_label(report["sandboxMode"].as_str().unwrap_or("")),
+    ));
+    lines.push(kv_line(
+        "Approval policy",
+        &approval_policy_label(&report["approvalPolicy"]),
+    ));
+    lines.push(kv_line(
+        "Approvals reviewer",
+        reviewer_label(report["approvalsReviewer"].as_str().unwrap_or("")),
     ));
 
     if !report["hasProviders"].as_bool().unwrap_or(false) {
@@ -278,12 +291,28 @@ fn render(report: &Value) -> Vec<Value> {
     lines
 }
 
-/// `formatApprovalMode` (cli-main.ts L334): the human label for the mode.
-fn format_approval_mode(mode: ApprovalMode) -> &'static str {
+/// The host seed triple's human labels, composed here from the
+/// stored axes; the client renders them as-is.
+fn sandbox_label(mode: &str) -> &'static str {
     match mode {
-        ApprovalMode::AutoReview => "Approve for me (Auto-review outside workspace)",
-        ApprovalMode::FullAccess => "Full access (no permission prompts)",
-        ApprovalMode::Workspace => "Workspace (default)",
+        "read-only" => "Read-only",
+        "danger-full-access" => "Danger full access",
+        _ => "Workspace write (default)",
+    }
+}
+
+fn approval_policy_label(policy: &Value) -> String {
+    match policy {
+        Value::String(text) if text == "never" => "Never".to_owned(),
+        Value::String(_) => "On request".to_owned(),
+        _ => "Granular".to_owned(),
+    }
+}
+
+fn reviewer_label(reviewer: &str) -> &'static str {
+    match reviewer {
+        "auto-review" => "Auto-review",
+        _ => "User",
     }
 }
 
@@ -363,7 +392,9 @@ mod tests {
                 { "id": "local", "transport": "stdio", "endpoint": "npx -y server-files" }
             ],
             "defaultWorkspace": "C:\\work\\proj",
-            "toolAccess": "Workspace (default)",
+            "sandboxMode": "workspace-write",
+            "approvalPolicy": "on-request",
+            "approvalsReviewer": "user",
             "hasProviders": true,
             "catalogLoaded": true,
             "catalogLoading": false,
@@ -407,28 +438,30 @@ mod tests {
         assert_eq!(lines[5]["tone"], json!("info"));
         assert_eq!(got[6], "");
         assert_eq!(got[7], "  Default workspace      C:\\work\\proj");
-        assert_eq!(got[8], "  Tool access            Workspace (default)");
-        assert_eq!(got[9], "");
-        assert!(got[10].starts_with("\u{2500}\u{2500} Providers "));
-        assert_eq!(got[11].trim_end(), "  PROVIDER  STATE  KEYS  TOOLS    KIND");
+        assert_eq!(got[8], "  Sandbox mode           Workspace write (default)");
+        assert_eq!(got[9], "  Approval policy        On request");
+        assert_eq!(got[10], "  Approvals reviewer     User");
+        assert_eq!(got[11], "");
+        assert!(got[12].starts_with("\u{2500}\u{2500} Providers "));
+        assert_eq!(got[13].trim_end(), "  PROVIDER  STATE  KEYS  TOOLS    KIND");
         assert!(
-            got[13].trim_end().starts_with("  mock") && got[13].contains("custom"),
+            got[15].trim_end().starts_with("  mock") && got[15].contains("custom"),
             "the mock row: {}",
-            got[13]
+            got[15]
         );
         assert!(
-            got[14].trim_end().starts_with("  other") && got[14].contains("catalog"),
+            got[16].trim_end().starts_with("  other") && got[16].contains("catalog"),
             "the other row: {}",
-            got[14]
+            got[16]
         );
         assert!(
             !got.iter()
                 .any(|line| line.starts_with("  Default ") && !line.contains("workspace")),
             "no default-model row anywhere: {got:?}"
         );
-        assert_eq!(got[16], "  Reasoning              default");
-        assert_eq!(got[17], "  Show reasoning         on");
-        assert_eq!(got[19], "Ready to run.");
+        assert_eq!(got[18], "  Reasoning              default");
+        assert_eq!(got[19], "  Show reasoning         on");
+        assert_eq!(got[21], "Ready to run.");
         assert_eq!(*tones.last().unwrap(), "success");
     }
 
@@ -438,7 +471,9 @@ mod tests {
         let report = json!({
             "mcpServers": [],
             "defaultWorkspace": null,
-            "toolAccess": "Full access (no permission prompts)",
+            "sandboxMode": "workspace-write",
+            "approvalPolicy": "never",
+            "approvalsReviewer": "user",
             "hasProviders": false,
             "catalogLoaded": false,
             "catalogLoading": false,
@@ -455,9 +490,9 @@ mod tests {
             got[5],
             "  Default workspace      (choose when opening OpenButler)"
         );
-        assert_eq!(got[10], "No provider is configured.");
-        assert_eq!(got[11], "Add one with: openbutler providers add <provider>");
-        assert_eq!(lines[10]["tone"], json!("warn"));
+        assert_eq!(got[12], "No provider is configured.");
+        assert_eq!(got[13], "Add one with: openbutler providers add <provider>");
+        assert_eq!(lines[12]["tone"], json!("warn"));
         assert!(!got.iter().any(|line| line.contains("Reasoning")));
     }
 }

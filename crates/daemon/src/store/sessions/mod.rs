@@ -24,6 +24,9 @@ pub struct SessionWrite {
     pub(crate) provider_id: String,
     pub(crate) model_id: String,
     pub(crate) has_user_message: bool,
+    pub(crate) sandbox_mode: Option<String>,
+    pub(crate) approval_policy: Option<String>,
+    pub(crate) approvals_reviewer: Option<String>,
     pub(crate) created_at_ms: i64,
     pub(crate) updated_at_ms: i64,
     pub(crate) last_activity_at_ms: Option<i64>,
@@ -40,9 +43,10 @@ pub(crate) fn insert_rows(connection: &Connection, write: &SessionWrite) -> Resu
         .execute(
             "INSERT INTO openbutler_sessions
              (session_id, workspace_root, project_json, title, preview, provider_id, model_id,
-              has_user_message, created_at_ms, updated_at_ms, last_activity_at_ms,
+              has_user_message, sandbox_mode, approval_policy, approvals_reviewer,
+              created_at_ms, updated_at_ms, last_activity_at_ms,
               meta_json, conversation_json, conversation_archive_json)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
              ON CONFLICT(session_id) DO UPDATE SET
                 workspace_root = excluded.workspace_root,
                 project_json = excluded.project_json,
@@ -51,6 +55,9 @@ pub(crate) fn insert_rows(connection: &Connection, write: &SessionWrite) -> Resu
                 provider_id = excluded.provider_id,
                 model_id = excluded.model_id,
                 has_user_message = excluded.has_user_message,
+                sandbox_mode = excluded.sandbox_mode,
+                approval_policy = excluded.approval_policy,
+                approvals_reviewer = excluded.approvals_reviewer,
                 created_at_ms = excluded.created_at_ms,
                 updated_at_ms = excluded.updated_at_ms,
                 last_activity_at_ms = excluded.last_activity_at_ms,
@@ -66,6 +73,9 @@ pub(crate) fn insert_rows(connection: &Connection, write: &SessionWrite) -> Resu
                 write.provider_id,
                 write.model_id,
                 write.has_user_message,
+                write.sandbox_mode,
+                write.approval_policy,
+                write.approvals_reviewer,
                 write.created_at_ms,
                 write.updated_at_ms,
                 write.last_activity_at_ms,

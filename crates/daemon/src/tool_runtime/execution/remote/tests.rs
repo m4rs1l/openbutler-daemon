@@ -3,7 +3,7 @@
 use super::grep::parse_grep_line;
 use super::scope::resolve_abs;
 use super::*;
-use crate::settings::ApprovalMode;
+use crate::settings::PolicyTriple;
 use crate::tool_runtime::catalog::native_definition;
 use openbutler_protocol::job::{JobOutput, JobResult};
 use std::sync::{Arc, Mutex};
@@ -75,7 +75,7 @@ async fn a_flooding_origin_cannot_grow_output_past_the_cap() {
     let definition = native_definition("shell", &dir, None).expect("definition");
     let context = ToolCallContext::new(
         json!({ "command": "flood" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Client,
         dir.clone(),
@@ -225,7 +225,7 @@ async fn shell_chunks_reach_the_sink_before_the_result() {
     let sink = Arc::new(RecordingSink::default());
     let context = ToolCallContext::new(
         json!({ "command": "flood" }),
-        ApprovalMode::Workspace,
+        PolicyTriple::WORKSPACE,
         dir.clone(),
         ExecutionHost::Client,
         dir.clone(),
